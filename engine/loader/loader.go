@@ -93,7 +93,7 @@ func (l *loader) Load(path string) (model.Model, error) {
 		return nil, fmt.Errorf("failed to load %s: %w", path, err)
 	}
 
-	m, _ := l.importedToModel(imported)
+	m := l.importedToModel(imported)
 
 	l.mu.Lock()
 	l.modelCache[path] = m

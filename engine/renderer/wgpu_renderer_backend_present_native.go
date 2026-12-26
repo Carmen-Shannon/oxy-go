@@ -10,8 +10,9 @@ import "github.com/Carmen-Shannon/webgpu/wgpu"
 // browser implementation.
 
 // presentState exists on native builds only so the shared backend struct's
-// presentState field has a type to reference. It is never instantiated: the
-// field is always nil and every js present hook is a no-op.
+// presentState field has a type to reference. It is never instantiated on
+// native builds: jsPresentCleanup keeps the field nil and the remaining js
+// present hooks are no-ops.
 type presentState struct{}
 
 func (b *wgpuRendererBackendImpl) jsPresentConfigure(width, height int) {}
@@ -23,4 +24,6 @@ func (b *wgpuRendererBackendImpl) jsPresentTargets(swapchainView *wgpu.TextureVi
 func (b *wgpuRendererBackendImpl) jsPresentPass(encoder *wgpu.CommandEncoder, canvasView *wgpu.TextureView) {
 }
 
-func (b *wgpuRendererBackendImpl) jsPresentCleanup() {}
+func (b *wgpuRendererBackendImpl) jsPresentCleanup() {
+	b.presentState = nil
+}

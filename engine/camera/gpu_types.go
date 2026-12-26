@@ -46,6 +46,6 @@ func (g *GPUCameraUniform) Marshal() []byte {
 	for i := range 3 {
 		binary.LittleEndian.PutUint32(buf[128+i*4:], math.Float32bits(g.CameraPosition[i]))
 	}
-	binary.LittleEndian.PutUint32(buf[140:], 0)
+	binary.LittleEndian.PutUint32(buf[140:], math.Float32bits(g._pad))
 	return buf
 }

@@ -462,7 +462,7 @@ const (
 // These qualify individual bindings within a material provider group. They appear
 // as the optional fourth argument of an @oxy:provider annotation when the provider
 // identity is "material", telling the loader which texture or sampler role each
-// binding fulfils without relying on variable-name string matching.
+// binding fulfills without relying on variable-name string matching.
 
 const (
 	// AnnotationArgDiffuseTexture identifies a diffuse / base-color texture binding.

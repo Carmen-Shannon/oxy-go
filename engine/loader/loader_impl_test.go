@@ -52,25 +52,22 @@ func (suite *loaderImplTest) TestResolveBackend() {
 
 func (suite *loaderImplTest) TestImportedToModel() {
 	suite.Run("returns non-nil model for empty imported model", func() {
-		result, err := suite.l.importedToModel(&model.ImportedModel{Name: "empty"})
-		suite.NoError(err)
+		result := suite.l.importedToModel(&model.ImportedModel{Name: "empty"})
 		suite.NotNil(result)
 	})
 
 	suite.Run("static model when no skeleton", func() {
-		result, err := suite.l.importedToModel(&model.ImportedModel{Name: "static"})
-		suite.NoError(err)
+		result := suite.l.importedToModel(&model.ImportedModel{Name: "static"})
 		suite.False(result.Skinned())
 	})
 
 	suite.Run("skinned model when skeleton has bones", func() {
-		result, err := suite.l.importedToModel(&model.ImportedModel{
+		result := suite.l.importedToModel(&model.ImportedModel{
 			Name: "skinned",
 			Skeleton: &model.Skeleton{
 				Bones: []model.Bone{{Name: "root"}},
 			},
 		})
-		suite.NoError(err)
 		suite.True(result.Skinned())
 	})
 
@@ -89,8 +86,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 			},
 			Materials: nil,
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.True(result.Skinned())
 		suite.Greater(len(result.VertexData()), 0)
 	})
@@ -109,8 +105,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 				},
 			},
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.Equal(4, result.IndexCount())
 	})
 
@@ -128,8 +123,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 				},
 			},
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.Equal(4, result.IndexCount())
 	})
 
@@ -138,8 +132,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 			Name:      "with-mat",
 			Materials: []common.ImportedMaterial{{Name: "mat0"}},
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.Len(result.RenderMaterials(), 1)
 	})
 
@@ -156,8 +149,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 				},
 			},
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.Equal([3]float32{-1, -2, -3}, result.BoundingMin())
 		suite.Equal([3]float32{4, 5, 6}, result.BoundingMax())
 	})
@@ -170,8 +162,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 				{Vertices: verts, Indices: indices},
 			},
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.Greater(result.LODCount(), 1)
 	})
 
@@ -184,8 +175,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 				{Vertices: verts, Indices: indices},
 			},
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.Equal(1, result.LODCount())
 	})
 
@@ -200,8 +190,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 				{Vertices: verts, Indices: indices},
 			},
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.Greater(result.LODCount(), 1)
 	})
 
@@ -216,8 +205,7 @@ func (suite *loaderImplTest) TestImportedToModel() {
 				{Vertices: verts, Indices: indices},
 			},
 		}
-		result, err := suite.l.importedToModel(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModel(imported)
 		suite.Equal(3, result.LODCount())
 	})
 }

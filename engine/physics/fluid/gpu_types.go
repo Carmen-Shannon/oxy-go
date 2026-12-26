@@ -160,7 +160,6 @@ func (g *GPUFluidTuningParams) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.SurfaceTension))
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.Reserved))
-	off += 4
 
 	return buf
 }
@@ -396,7 +395,6 @@ func (g *GPUFluidBodySDFHeader) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[off:], g.SampleOffset)
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:], g.Pad1)
-	off += 4
 
 	return buf
 }
@@ -550,7 +548,6 @@ func (g *GPUFluidRefractionParams) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.Enabled))
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.MinThickness))
-	off += 4
 
 	return buf
 }

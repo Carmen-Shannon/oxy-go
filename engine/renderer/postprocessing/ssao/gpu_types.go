@@ -139,7 +139,7 @@ func (p *GPUSSAOParams) Marshal() []byte {
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(p.GBufferScale))
 	off += 4
-	binary.LittleEndian.PutUint32(buf[off:off+4], 0) // _pad
+	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(p._pad))
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(p.CameraPosition[0]))
 	off += 4
@@ -147,6 +147,6 @@ func (p *GPUSSAOParams) Marshal() []byte {
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(p.CameraPosition[2]))
 	off += 4
-	binary.LittleEndian.PutUint32(buf[off:off+4], 0) // _pad2
+	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(p._pad2))
 	return buf
 }

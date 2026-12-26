@@ -135,7 +135,6 @@ type scene struct {
 	// bone_particle_update shader after animator compute to transform particles
 	// through the current bone matrices.
 	boneParticleUpdateGroups []*boneParticleUpdateGroup
-	boneUpdateGPUReady       bool // true once the bone_update pipeline is registered
 
 	// Per-skinned-collider update state. Each skinned mesh collider gets a
 	// meshColliderUpdateGroup that dispatches the mesh-collider-skin and
@@ -1787,7 +1786,7 @@ func (s *scene) initShadowMap(shadowVertShader, shadowSkinnedVertShader shader.S
 
 	// Compute 2D grid atlas dimensions.
 	// Worst case: every GPU light is a point light needing 6 atlas slots.
-	totalSlots := int(s.lightHandler.MaxGPULights()) * 6
+	totalSlots := s.lightHandler.MaxGPULights() * 6
 	tileSize := sh.LightShadowTileSize()
 
 	// Cap grid dimensions at GPU texture limits.
@@ -3201,13 +3200,12 @@ func (s *scene) initFluid() {
 	// createFluidBuffer creates an individual shared fluid buffer with the given
 	// usage (always OR'd with CopyDst so staged writes can upload to it) and
 	// registers it on the shared provider at the given binding.
-	createFluidBuffer := func(binding int, size uint64, usage wgpu.BufferUsage) *wgpu.Buffer {
+	createFluidBuffer := func(binding int, size uint64, usage wgpu.BufferUsage) {
 		if size < 4 {
 			size = 4
 		}
 		buf := s.r.CreateBuffer(fmt.Sprintf("fluid_buffer_%d", binding), size, usage|wgpu.BufferUsageCopyDst)
 		fl.Buffers().SetBuffer(binding, buf)
-		return buf
 	}
 
 	// Create every fluid-owned canonical buffer explicitly rather than building a
@@ -3571,13 +3569,12 @@ func (s *scene) initFluidField() {
 	// with the given usage (always OR'd with CopyDst so staged writes can
 	// upload to it) and registers it on the shared provider at the given
 	// binding.
-	createFluidFieldBuffer := func(binding int, size uint64, usage wgpu.BufferUsage) *wgpu.Buffer {
+	createFluidFieldBuffer := func(binding int, size uint64, usage wgpu.BufferUsage) {
 		if size < 4 {
 			size = 4
 		}
 		buf := s.r.CreateBuffer(fmt.Sprintf("fluid_field_buffer_%d", binding), size, usage|wgpu.BufferUsageCopyDst)
 		ff.Buffers().SetBuffer(binding, buf)
-		return buf
 	}
 
 	createFluidFieldBuffer(fluid.BindingFluidFieldState, uint64(ff.CellCount())*2*16, wgpu.BufferUsageStorage)
@@ -5593,11 +5590,7 @@ func (s *scene) releaseResolutionDependentResources() {
 
 // (RegisterPipelines checks pipelineCache for existing keys). InitBindGroup
 // reuses existing layouts and buffers.
-//
-// Parameters:
-//   - w: new width in pixels
-//   - h: new height in pixels
-func (s *scene) resizePostProcessing(w, h int) {
+func (s *scene) resizePostProcessing() {
 	if !s.postProcessingInitialized {
 		return
 	}

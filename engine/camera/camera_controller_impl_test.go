@@ -23,9 +23,8 @@ func (suite *cameraImplTest) TestLocalAxes() {
 			position: [3]float32{0, 0, 0},
 			target:   [3]float32{0, 0, 0},
 		}
-		rx, ry, rz, ux, uy, uz, fx, fy, fz := cc.localAxes()
+		rx, rz, ux, uy, uz, fx, fy, fz := cc.localAxes()
 		suite.Equal(float32(0), rx)
-		suite.Equal(float32(0), ry)
 		suite.Equal(float32(0), rz)
 		suite.Equal(float32(0), ux)
 		suite.Equal(float32(0), uy)
@@ -44,9 +43,8 @@ func (suite *cameraImplTest) TestLocalAxes() {
 			target:   [3]float32{0, 0, 0},
 			position: [3]float32{0, 250, 0},
 		}
-		rx, ry, rz, ux, uy, uz, fx, fy, fz := cc.localAxes()
+		rx, rz, ux, uy, uz, fx, fy, fz := cc.localAxes()
 		suite.Equal(float32(0), rx)
-		suite.Equal(float32(0), ry)
 		suite.Equal(float32(0), rz)
 		suite.Equal(float32(0), ux)
 		suite.Equal(float32(0), uy)
@@ -65,7 +63,7 @@ func (suite *cameraImplTest) TestLocalAxes() {
 			elevation: float32(math.Pi / 6),
 		}
 		cc.updatePosition()
-		rx, _, rz, _, uy, _, fx, fy, fz := cc.localAxes()
+		rx, rz, _, uy, _, fx, fy, fz := cc.localAxes()
 		suite.Greater(rx*rx+rz*rz, float32(0))
 		suite.Greater(uy, float32(0))
 		suite.Greater(fx*fx+fy*fy+fz*fz, float32(0))

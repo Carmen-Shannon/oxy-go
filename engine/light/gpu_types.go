@@ -167,7 +167,7 @@ func (c *GPUCSMCascade) Size() int {
 	return int(unsafe.Sizeof(*c))
 }
 
-// Marshal serialises GPUCSMCascade into an 80-byte little-endian buffer.
+// Marshal serializes GPUCSMCascade into an 80-byte little-endian buffer.
 func (c *GPUCSMCascade) Marshal() []byte {
 	buf := make([]byte, c.Size())
 	off := 0
@@ -210,12 +210,12 @@ type GPUCSMData struct {
 	Cascades          [2]GPUCSMCascade
 }
 
-// Size returns the byte size of the marshalled GPUCSMData buffer (always 192 bytes).
+// Size returns the byte size of the marshaled GPUCSMData buffer (always 192 bytes).
 func (g *GPUCSMData) Size() int {
 	return 32 + 2*(&GPUCSMCascade{}).Size()
 }
 
-// Marshal serialises GPUCSMData into a little-endian byte buffer of g.Size() bytes.
+// Marshal serializes GPUCSMData into a little-endian byte buffer of g.Size() bytes.
 // The header fields are written first, followed by each GPUCSMCascade block in order.
 func (g *GPUCSMData) Marshal() []byte {
 	buf := make([]byte, g.Size())
@@ -234,8 +234,10 @@ func (g *GPUCSMData) Marshal() []byte {
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(g.ShadowMaxDistance))
 	off += 4
-	// 2 padding floats (zeroed from make)
-	off += 8
+	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(g._pad0))
+	off += 4
+	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(g._pad1))
+	off += 4
 
 	// Per-cascade blocks
 	for i := range g.Cascades {
@@ -280,7 +282,7 @@ func (g *GPUCSMData) ComputeCascades(
 	}
 	nearPad := float32(1.0)
 
-	// ── Cascade 0: camera-centred sphere ───────────────────────────────
+	// ── Cascade 0: camera-centered sphere ───────────────────────────────
 	{
 		cx, cy, cz := cameraPosition[0], cameraPosition[1], cameraPosition[2]
 		sphereRadius := innerRadius
@@ -575,7 +577,7 @@ func (u *GPULightCullUniforms) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(u.Far))
 	off += 4
 	// _pad
-	binary.LittleEndian.PutUint32(buf[off:off+4], 0)
+	binary.LittleEndian.PutUint32(buf[off:off+4], u._pad)
 
 	return buf
 }

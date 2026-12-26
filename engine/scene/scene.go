@@ -440,7 +440,7 @@ func (s *scene) Resize(width, height int) {
 	s.mu.Unlock()
 
 	// Recreate resolution-dependent GPU resources (textures + bind groups).
-	s.resizePostProcessing(width, height)
+	s.resizePostProcessing()
 
 	// If the new tile count exceeds the allocated tile buffer capacity,
 	// re-init the Forward+ cull resources with larger buffers.
@@ -559,7 +559,7 @@ func (s *scene) PrepareGBuffer() {
 					}
 				}
 
-				_ = s.r.GBufferDrawCall(pipeKey, meshProvider, uint32(a.InstanceCount()), gbufferBindGroups)
+				_ = s.r.GBufferDrawCall(pipeKey, meshProvider, a.InstanceCount(), gbufferBindGroups)
 			}
 		}
 	}
@@ -1034,7 +1034,7 @@ func (s *scene) PrepareLights() {
 	lightsBGP := s.lightHandler.Bgp("lights")
 	rawLights := s.lightHandler.Lights()
 	lightsToMarshal := rawLights
-	if len(rawLights) > int(s.lightHandler.MaxGPULights()) {
+	if len(rawLights) > s.lightHandler.MaxGPULights() {
 		const lightSortEpsilon = float32(1e-4)
 		var eyeX, eyeY, eyeZ float32
 		if ctrl := s.cam.Controller(); ctrl != nil {
@@ -1962,10 +1962,10 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 	}
 
 	if anim.Lifecycle().State() == lifecycle.LifecycleStateRegistered {
-		anim.Lifecycle().SetState(lifecycle.LifecycleStateStarting)
+		_ = anim.Lifecycle().SetState(lifecycle.LifecycleStateStarting)
 	}
 	if anim.Lifecycle().State() == lifecycle.LifecycleStateStarting {
-		anim.Lifecycle().SetState(lifecycle.LifecycleStateRunning)
+		_ = anim.Lifecycle().SetState(lifecycle.LifecycleStateRunning)
 	}
 
 	// Capture initial transform from the GameObject BEFORE wiring the animator.
@@ -2011,10 +2011,10 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 		bodyIndex := ph.RegisterBody(obj.ID(), [3]float32{pos[0], pos[1], pos[2]}, [3]float32{rot[0], rot[1], rot[2]}, obj.RigidBody(), uint32(obj.AnimatorInstanceID()))
 
 		if ph.Lifecycle().State() == lifecycle.LifecycleStateRegistered {
-			ph.Lifecycle().SetState(lifecycle.LifecycleStateStarting)
+			_ = ph.Lifecycle().SetState(lifecycle.LifecycleStateStarting)
 		}
 		if ph.Lifecycle().State() == lifecycle.LifecycleStateStarting {
-			ph.Lifecycle().SetState(lifecycle.LifecycleStateRunning)
+			_ = ph.Lifecycle().SetState(lifecycle.LifecycleStateRunning)
 		}
 
 		// Ensure this animator has a sync group. Each unique Animator that
@@ -3729,7 +3729,7 @@ func (s *scene) DrawCalls() error {
 					}
 				}
 
-				if err := s.r.DrawCall(pipelineKey, meshProvider, uint32(a.InstanceCount()), bindGroups); err != nil {
+				if err := s.r.DrawCall(pipelineKey, meshProvider, a.InstanceCount(), bindGroups); err != nil {
 					return fmt.Errorf("draw call failed for animator in scene %q: %w", s.name, err)
 				}
 			}

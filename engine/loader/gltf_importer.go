@@ -179,9 +179,6 @@ func gltfExtractModelName(doc *gltfDocument, fallbackPath string) string {
 	}
 
 	// Try asset title from extras (not standard, but common)
-	if doc.Asset.Generator != "" {
-		// Asset.Generator is not a good name, skip
-	}
 
 	if fallbackPath != "" {
 		return fallbackPath

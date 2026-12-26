@@ -47,7 +47,7 @@ func (g *GPUMaterialParams) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[48:52], math.Float32bits(g.Metallic))
 	binary.LittleEndian.PutUint32(buf[52:56], math.Float32bits(g.Roughness))
 	binary.LittleEndian.PutUint32(buf[56:60], math.Float32bits(g.UseMRTexture))
-	// offsets 60-63: _pad left zero
+	binary.LittleEndian.PutUint32(buf[60:64], math.Float32bits(g._pad))
 	return buf
 }
 

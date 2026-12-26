@@ -257,7 +257,6 @@ func (g *GPUParticle) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.NormalY))
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.NormalZ))
-	off += 4
 
 	return buf
 }
@@ -429,7 +428,6 @@ func (g *GPUPhysicsGlobals) Marshal() []byte {
 
 	// Pad2 — u32 (4 bytes) of explicit zero padding
 	binary.LittleEndian.PutUint32(buf[off:], g.Pad2)
-	off += 4
 
 	return buf
 }

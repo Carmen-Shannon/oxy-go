@@ -13070,7 +13070,7 @@ func (suite *sceneImplTest) TestResizePostProcessingHappyPath() {
 		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 	})
 
 	suite.Run("calls initCSMShadowLitBindGroup when CSMAtlasTexture is non-nil", func() {
@@ -13091,7 +13091,7 @@ func (suite *sceneImplTest) TestResizePostProcessingHappyPath() {
 		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Twice()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
 
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 		suite.NotNil(shadowHandler.Bgp("csm_shadow_lit"))
 	})
 }
@@ -14375,7 +14375,7 @@ func (suite *sceneImplTest) TestResizePostProcessingGBufferEnabled() {
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 		suite.scene.lightHandler = lhMock
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 	})
 }
 
@@ -15679,7 +15679,7 @@ func (suite *sceneImplTest) TestResizePostProcessingCSMShadowLitBindGroup() {
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 		suite.scene.lightHandler = lhMock
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 	})
 }
 
@@ -15744,7 +15744,7 @@ func (suite *sceneImplTest) TestResizePostProcessingSSRCompositionCombinedPanic(
 		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 		suite.scene.lightHandler = lhMock
-		suite.Panics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.Panics(func() { suite.scene.resizePostProcessing() })
 	})
 
 	suite.Run("does not rebind composition when SSR texture view is nil", func() {
@@ -15799,7 +15799,7 @@ func (suite *sceneImplTest) TestResizePostProcessingSSRCompositionCombinedPanic(
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 		suite.scene.lightHandler = lhMock
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 		compBGP.AssertNotCalled(suite.T(), "SetTextureView", 2, mock.Anything)
 		suite.rendererMock.AssertNotCalled(suite.T(), "InitBindGroup", compBGP, mock.Anything, mock.Anything, mock.Anything)
 	})
@@ -16119,7 +16119,7 @@ func (suite *sceneImplTest) TestResizePostProcessingTAAEnabled() {
 		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 		suite.True(suite.scene.taaHandler.Enabled())
 	})
 }

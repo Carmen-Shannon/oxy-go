@@ -61,9 +61,9 @@ func (p *GPUCompositionParams) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[8:12], p.AutoExposureEnabled)
 	binary.LittleEndian.PutUint32(buf[12:16], p.BloomEnabled)
 	binary.LittleEndian.PutUint32(buf[16:20], math.Float32bits(p.BloomIntensity))
-	binary.LittleEndian.PutUint32(buf[20:24], 0) // _pad5
-	binary.LittleEndian.PutUint32(buf[24:28], 0) // _pad6
-	binary.LittleEndian.PutUint32(buf[28:32], 0) // _pad7
+	binary.LittleEndian.PutUint32(buf[20:24], p._pad5)
+	binary.LittleEndian.PutUint32(buf[24:28], p._pad6)
+	binary.LittleEndian.PutUint32(buf[28:32], p._pad7)
 	return buf
 }
 
@@ -169,8 +169,8 @@ func (p *GPUBloomParams) Size() int {
 func (p *GPUBloomParams) Marshal() []byte {
 	buf := make([]byte, p.Size())
 	binary.LittleEndian.PutUint32(buf[0:4], math.Float32bits(p.Threshold))
-	binary.LittleEndian.PutUint32(buf[4:8], 0)   // _pad0
-	binary.LittleEndian.PutUint32(buf[8:12], 0)  // _pad1
-	binary.LittleEndian.PutUint32(buf[12:16], 0) // _pad2
+	binary.LittleEndian.PutUint32(buf[4:8], p._pad0)
+	binary.LittleEndian.PutUint32(buf[8:12], p._pad1)
+	binary.LittleEndian.PutUint32(buf[12:16], p._pad2)
 	return buf
 }
