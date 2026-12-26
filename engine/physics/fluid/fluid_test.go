@@ -530,6 +530,55 @@ func (suite *fluidTest) TestStep() {
 			suite.Equal(wa[i].Data, wb[i].Data)
 		}
 	})
+
+	suite.Run("non-zero tuning coefficients stage the tuning params write", func() {
+		fl := fluid.NewFluid(
+			fluid.WithViscosity(0.1),
+			fluid.WithBoundaryRestitution(0.5),
+			fluid.WithSurfaceTension(0.2),
+		)
+		fl.Step(1.0/60.0, 0)
+
+		w, ok := findWrite(fl.StagedWriteData(), fluid.BindingFluidTuningParams)
+		suite.True(ok)
+		if !ok {
+			return
+		}
+		suite.Equal(uint64(0), w.Offset)
+		suite.Len(w.Data, 16)
+		suite.InDelta(0.1, float64(readFloat32(w.Data, 0)), 1e-6)
+		suite.InDelta(0.5, float64(readFloat32(w.Data, 4)), 1e-6)
+		suite.InDelta(0.2, float64(readFloat32(w.Data, 8)), 1e-6)
+	})
+
+	suite.Run("wave enabled steps stage and rotate the surface wave params write", func() {
+		fl := fluid.NewFluid(fluid.WithSurfaceWave(fluid.SurfaceWaveConfig{
+			Min: [2]float32{1, 2}, Max: [2]float32{5, 8}, Level: 3,
+			Speed: 7, Damping: 0.01, CellSize: 1, Injection: 0.002, MinImpactSpeed: 2,
+		}))
+		fl.Step(1.0/30.0, 2)
+
+		w, ok := findWrite(fl.StagedWriteData(), fluid.BindingSurfaceWaveParams)
+		suite.True(ok)
+		if !ok {
+			return
+		}
+		suite.Equal(uint64(0), w.Offset)
+		suite.Len(w.Data, 64)
+
+		suite.InDelta(1, float64(readFloat32(w.Data, 0)), 1e-6)
+		suite.InDelta(2, float64(readFloat32(w.Data, 4)), 1e-6)
+		suite.InDelta(1, float64(readFloat32(w.Data, 8)), 1e-6)
+		suite.InDelta(3, float64(readFloat32(w.Data, 12)), 1e-6)
+		suite.Equal(uint32(4), readUint32(w.Data, 16))
+		suite.Equal(uint32(6), readUint32(w.Data, 20))
+		suite.Equal(uint32(2), readUint32(w.Data, 24))
+		suite.Equal(uint32(0), readUint32(w.Data, 28))
+		suite.InDelta(7, float64(readFloat32(w.Data, 32)), 1e-6)
+		suite.InDelta(0.01, float64(readFloat32(w.Data, 36)), 1e-6)
+		suite.InDelta(1.0/30.0, float64(readFloat32(w.Data, 40)), 1e-6)
+		suite.InDelta(1, float64(readFloat32(w.Data, 44)), 1e-6)
+	})
 }
 
 func (suite *fluidTest) TestAccessors() {

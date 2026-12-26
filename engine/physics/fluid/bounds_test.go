@@ -121,6 +121,18 @@ func (suite *boundsTest) TestHeightmapNormal() {
 		suite.False(ok)
 	})
 
+	suite.Run("x below the origin returns not ok", func() {
+		hm := newLinearHeightmap()
+		_, ok := hm.Normal(-0.1, 1)
+		suite.False(ok)
+	})
+
+	suite.Run("z below the origin returns not ok", func() {
+		hm := newLinearHeightmap()
+		_, ok := hm.Normal(1, -0.1)
+		suite.False(ok)
+	})
+
 	suite.Run("invalid heightmap returns not ok", func() {
 		hm := newLinearHeightmap()
 		hm.CellSize = 0
@@ -564,6 +576,12 @@ func (suite *boundsTest) TestStaticSDF() {
 		suite.True(fl.StaticSDFSampleCount() > 0)
 	})
 
+	suite.Run("static collider builder option panics when the collider cannot bake", func() {
+		suite.Panics(func() {
+			fluid.NewFluid(fluid.WithStaticCollider(nil))
+		})
+	})
+
 	suite.Run("open single-triangle mesh keeps samples outside its aabb positive", func() {
 		mdl := buildTriangleModel()
 		fl := fluid.NewFluid(fluid.WithStaticSDFCellSize(0.5))
@@ -591,6 +609,124 @@ func (suite *boundsTest) TestStaticSDF() {
 
 		floorSample := sdfSample(writes, [3]float32{0.75, -0.5, 0})
 		suite.True(floorSample < 0)
+	})
+
+	suite.Run("model with fewer bytes than the vertex stride returns an error", func() {
+		mdl := model.NewModel(
+			model.WithVertexData(make([]byte, 16)),
+			model.WithIndexData(cubeIndices(0)),
+			model.WithIndexCount(36),
+			model.WithSkinned(false),
+		)
+		fl := fluid.NewFluid(fluid.WithStaticSDFCellSize(1.0))
+		err := fl.AddStaticCollider(mdl, identityMatrix())
+		suite.Error(err)
+		suite.Equal(0, fl.StaticSDFSampleCount())
+	})
+
+	suite.Run("index count larger than the index buffer truncates silently", func() {
+		mdl := model.NewModel(
+			model.WithVertexData(cubeVertices(64, [3]float32{-2, -2, -2}, [3]float32{2, 2, 2})),
+			model.WithIndexData(cubeIndices(0)[:12]),
+			model.WithIndexCount(36),
+			model.WithSkinned(false),
+		)
+		fl := fluid.NewFluid(fluid.WithStaticSDFCellSize(1.0))
+		suite.NoError(fl.AddStaticCollider(mdl, identityMatrix()))
+		suite.True(fl.StaticSDFSampleCount() > 0)
+	})
+
+	suite.Run("degenerate triangles are skipped", func() {
+		verts := [4][3]float32{
+			{0, 0, 0},
+			{1, 0, 0},
+			{2, 0, 0},
+			{0, 1, 0},
+		}
+		buf := make([]byte, 4*64)
+		for i, v := range verts {
+			off := i * 64
+			binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(v[0]))
+			binary.LittleEndian.PutUint32(buf[off+4:], math.Float32bits(v[1]))
+			binary.LittleEndian.PutUint32(buf[off+8:], math.Float32bits(v[2]))
+		}
+		idx := make([]byte, 0, 6*4)
+		for _, i := range [6]uint32{0, 1, 2, 0, 1, 3} {
+			var b [4]byte
+			binary.LittleEndian.PutUint32(b[:], i)
+			idx = append(idx, b[:]...)
+		}
+		mdl := model.NewModel(
+			model.WithVertexData(buf),
+			model.WithIndexData(idx),
+			model.WithIndexCount(6),
+			model.WithSkinned(false),
+		)
+		fl := fluid.NewFluid(fluid.WithStaticSDFCellSize(0.5))
+		suite.NoError(fl.AddStaticCollider(mdl, identityMatrix()))
+		suite.True(fl.StaticSDFSampleCount() > 0)
+	})
+
+	suite.Run("triangle with a later vertex below the first merges the minimum bound", func() {
+		verts := [3][3]float32{
+			{0, 0, 0},
+			{-1, 0, 0},
+			{0, 1, 0},
+		}
+		buf := make([]byte, 3*64)
+		for i, v := range verts {
+			off := i * 64
+			binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(v[0]))
+			binary.LittleEndian.PutUint32(buf[off+4:], math.Float32bits(v[1]))
+			binary.LittleEndian.PutUint32(buf[off+8:], math.Float32bits(v[2]))
+		}
+		idx := make([]byte, 0, 12)
+		for _, i := range [3]uint32{0, 1, 2} {
+			var b [4]byte
+			binary.LittleEndian.PutUint32(b[:], i)
+			idx = append(idx, b[:]...)
+		}
+		mdl := model.NewModel(
+			model.WithVertexData(buf),
+			model.WithIndexData(idx),
+			model.WithIndexCount(3),
+			model.WithSkinned(false),
+		)
+		fl := fluid.NewFluid(fluid.WithStaticSDFCellSize(1.0))
+		suite.NoError(fl.AddStaticCollider(mdl, identityMatrix()))
+		fl.Step(1.0/60.0, 0)
+
+		w, ok := findWrite(fl.StagedWriteData(), fluid.BindingGlobals)
+		suite.True(ok)
+		if !ok {
+			return
+		}
+		g := decodeGlobals(w.Data)
+		suite.InDelta(-1.6, float64(g.DomainMin[0]), 1e-6)
+	})
+
+	suite.Run("adding a second static collider merges bounds across colliders", func() {
+		cubeA := buildCubeModel([3]float32{-2, -2, -2}, [3]float32{2, 2, 2})
+		cubeB := buildCubeModel([3]float32{-2, -2, -2}, [3]float32{2, 2, 2})
+		transB := identityMatrix()
+		transB[12] = 5.0
+		transB[13] = -3.0
+
+		fl := fluid.NewFluid(fluid.WithStaticSDFCellSize(1.0))
+		suite.NoError(fl.AddStaticCollider(cubeA, identityMatrix()))
+		suite.NoError(fl.AddStaticCollider(cubeB, transB))
+		fl.Step(1.0/60.0, 0)
+
+		w, ok := findWrite(fl.StagedWriteData(), fluid.BindingGlobals)
+		suite.True(ok)
+		if !ok {
+			return
+		}
+		g := decodeGlobals(w.Data)
+		suite.InDelta(-2.6, float64(g.DomainMin[0]), 1e-6)
+		suite.InDelta(-5.6, float64(g.DomainMin[1]), 1e-6)
+		suite.InDelta(7.6, float64(g.DomainMax[0]), 1e-6)
+		suite.InDelta(2.6, float64(g.DomainMax[1]), 1e-6)
 	})
 }
 

@@ -1,9 +1,13 @@
 package fluid
 
 import (
+	"encoding/binary"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
 type fluidImplTest struct {
@@ -169,6 +173,17 @@ func (suite *fluidImplTest) TestConfigureSurfaceWave() {
 		suite.True(uint64(f.waveNX)*uint64(f.waveNZ) <= uint64(MaxSurfaceWaveCells))
 		suite.True(f.waveNX >= 1)
 		suite.True(f.waveNZ >= 1)
+	})
+
+	suite.Run("infinite cell size clamps the grid dimensions to one", func() {
+		f := &fluidImpl{waveConfig: SurfaceWaveConfig{
+			Min: [2]float32{0, 0}, Max: [2]float32{10, 10}, Level: 2,
+			CellSize: float32(math.Inf(1)),
+		}}
+		f.configureSurfaceWave()
+		suite.True(f.waveEnabled)
+		suite.Equal(uint32(1), f.waveNX)
+		suite.Equal(uint32(1), f.waveNZ)
 	})
 }
 
@@ -388,6 +403,50 @@ func (suite *fluidImplTest) TestResolveSolverIterations() {
 		}
 		suite.Equal(1, f.resolveSolverIterations(0.016, 1))
 	})
+
+	suite.Run("configured count below one clamps to one", func() {
+		f := &fluidImpl{solverIterations: 0}
+		suite.Equal(1, f.resolveSolverIterations(0.016, 0))
+	})
+
+	suite.Run("periodic burst fires and resets its hold timer", func() {
+		f := &fluidImpl{
+			solverIterations: 6,
+			sourceCount:      1,
+			sources:          []Source{{Kind: SourceKindBurst, Rate: 1, Jitter: 0.01}},
+			burstClocks:      []float32{0},
+			burstSince:       []float32{0.5},
+			burstFired:       []bool{false},
+		}
+		suite.Equal(6, f.resolveSolverIterations(0.016, 1))
+		suite.Equal(float32(0), f.burstSince[0])
+	})
+
+	suite.Run("periodic burst hold timer clamps at the adaptive hold window", func() {
+		f := &fluidImpl{
+			solverIterations: 6,
+			sourceCount:      1,
+			sources:          []Source{{Kind: SourceKindBurst, Rate: 1, Jitter: 10}},
+			burstClocks:      []float32{0},
+			burstSince:       []float32{0},
+			burstFired:       []bool{false},
+		}
+		suite.Equal(4, f.resolveSolverIterations(2, 1))
+		suite.Equal(float32(adaptiveBurstHoldSeconds), f.burstSince[0])
+	})
+
+	suite.Run("one-shot burst ramps its hold timer toward the hold window", func() {
+		f := &fluidImpl{
+			solverIterations: 6,
+			sourceCount:      1,
+			sources:          []Source{{Kind: SourceKindBurst, Rate: 1}},
+			burstClocks:      []float32{0},
+			burstSince:       []float32{0.8},
+			burstFired:       []bool{true},
+		}
+		suite.Equal(4, f.resolveSolverIterations(1, 1))
+		suite.Equal(float32(adaptiveBurstHoldSeconds), f.burstSince[0])
+	})
 }
 
 func (suite *fluidImplTest) TestSetSurfaceExtractionEnabled() {
@@ -410,4 +469,244 @@ func (suite *fluidImplTest) TestSetSurfaceDrawEnabled() {
 		f.SetSurfaceDrawEnabled(true)
 		suite.True(f.SurfaceDrawEnabled())
 	})
+}
+
+func (suite *fluidImplTest) TestComputeGridParams() {
+	suite.Run("zero kernel radius falls back to the default cell size", func() {
+		f := &fluidImpl{
+			maxGridCells: 1 << 20,
+			kernelRadius: 0,
+			domainMin:    [3]float32{0, 0, 0},
+			domainMax:    [3]float32{10, 10, 10},
+		}
+		f.computeGridParams()
+
+		suite.Equal(uint32(17*17*17), f.gridCellCount)
+		suite.InDelta(0.6, float64(f.gridParams.GridOrigin[3]), 1e-6)
+	})
+
+	suite.Run("zero max grid cells falls back to one", func() {
+		f := &fluidImpl{
+			maxGridCells: 0,
+			kernelRadius: 0.6,
+			domainMin:    [3]float32{0, 0, 0},
+			domainMax:    [3]float32{10, 10, 10},
+		}
+		f.computeGridParams()
+
+		suite.Equal(uint32(1), f.gridCellCount)
+		suite.Equal([4]uint32{1, 1, 1, 1}, f.gridParams.GridDims)
+	})
+}
+
+func (suite *fluidImplTest) TestFluidGridDims() {
+	suite.Run("zero extent clamps dimensions to one", func() {
+		dims, total := fluidGridDims([3]float32{0, 0, 0}, 0.6)
+		suite.Equal([3]uint32{1, 1, 1}, dims)
+		suite.Equal(uint64(1), total)
+	})
+
+	suite.Run("huge extent clamps dimensions and saturates the product", func() {
+		dims, total := fluidGridDims([3]float32{1e20, 1e20, 1e20}, 1e9)
+		suite.Equal([3]uint32{math.MaxUint32, math.MaxUint32, math.MaxUint32}, dims)
+		suite.Equal(uint64(math.MaxUint64), total)
+	})
+}
+
+func (suite *fluidImplTest) TestMulSaturating() {
+	suite.Run("overflow saturates at max uint64", func() {
+		suite.Equal(uint64(math.MaxUint64), mulSaturating(math.MaxUint64, 2))
+	})
+
+	suite.Run("product within range is exact", func() {
+		suite.Equal(uint64(12), mulSaturating(3, 4))
+	})
+}
+
+func (suite *fluidImplTest) TestStageStaticSDFWrites() {
+	suite.Run("no samples stage no writes", func() {
+		f := &fluidImpl{}
+		f.stageStaticSDFWrites()
+		suite.Empty(f.stagedWriteData)
+	})
+}
+
+func (suite *fluidImplTest) TestRecomputeDomainFallbacks() {
+	suite.Run("negative source radius and jitter clamp to zero", func() {
+		f := &fluidImpl{
+			kernelRadius: 0.6,
+			sources: []Source{{
+				Origin: [3]float32{1, 2, 3},
+				Radius: -1,
+				Jitter: -1,
+			}},
+		}
+		f.recomputeDomain()
+
+		suite.InDelta(0.4, float64(f.domainMin[0]), 1e-6)
+		suite.InDelta(1.4, float64(f.domainMin[1]), 1e-6)
+		suite.InDelta(2.4, float64(f.domainMin[2]), 1e-6)
+		suite.InDelta(1.6, float64(f.domainMax[0]), 1e-6)
+		suite.InDelta(2.6, float64(f.domainMax[1]), 1e-6)
+		suite.InDelta(3.6, float64(f.domainMax[2]), 1e-6)
+	})
+
+	suite.Run("zero kernel radius pads the derived domain with the default", func() {
+		f := &fluidImpl{
+			kernelRadius: 0,
+			sources:      []Source{{Origin: [3]float32{0, 0, 0}}},
+		}
+		f.recomputeDomain()
+
+		suite.InDelta(-0.6, float64(f.domainMin[0]), 1e-6)
+		suite.InDelta(0.6, float64(f.domainMax[0]), 1e-6)
+	})
+}
+
+func (suite *fluidImplTest) TestMergeDomainBounds() {
+	suite.Run("merges a point below the current minimum", func() {
+		min, max := mergeDomainBounds([3]float32{1, 1, 1}, [3]float32{3, 3, 3}, [3]float32{0, 2, 2})
+		suite.Equal([3]float32{0, 1, 1}, min)
+		suite.Equal([3]float32{3, 3, 3}, max)
+	})
+}
+
+func (suite *fluidImplTest) TestUpdateSurfaceParamsFallbacks() {
+	suite.Run("zero kernel radius and degenerate domain fall back to the hardcoded cell size", func() {
+		f := &fluidImpl{
+			kernelRadius:    0,
+			surfaceCellSize: 0,
+			domainMin:       [3]float32{0, 0, 0},
+			domainMax:       [3]float32{0, 0, 0},
+		}
+		f.updateSurfaceParams()
+
+		suite.Equal(27, f.surfaceCellCount)
+		suite.Equal(64, f.surfaceNodeCount)
+		suite.InDelta(0.3, float64(f.surfaceParams.Origin[3]), 1e-6)
+	})
+
+	suite.Run("huge extent saturates the surface dims and counts", func() {
+		f := &fluidImpl{
+			kernelRadius:    0.6,
+			surfaceCellSize: 1e9,
+			domainMin:       [3]float32{0, 0, 0},
+			domainMax:       [3]float32{1e20, 1e20, 1e20},
+		}
+		f.updateSurfaceParams()
+
+		suite.Equal(int(math.MaxInt64), f.surfaceCellCount)
+		suite.Equal(int(math.MaxInt64), f.surfaceNodeCount)
+		suite.Equal(uint32(math.MaxUint32), f.surfaceParams.Dims[0])
+	})
+}
+
+func (suite *fluidImplTest) TestBakeStaticSDFErrorFallbacks() {
+	suite.Run("no colliders returns an error", func() {
+		_, _, _, _, err := bakeStaticSDF(nil, 1.0, 1<<20)
+		suite.Error(err)
+	})
+
+	suite.Run("non-positive cell size returns an error", func() {
+		_, _, _, _, err := bakeStaticSDF([]staticCollider{{}}, 0, 1<<20)
+		suite.Error(err)
+	})
+
+	suite.Run("non-positive max samples falls back to the default", func() {
+		c := staticCollider{mdl: newFluidTriangleModel(), modelMatrix: fluidIdentityMatrix()}
+		samples, _, _, _, err := bakeStaticSDF([]staticCollider{c}, 0.5, 0)
+		suite.NoError(err)
+		suite.NotEmpty(samples)
+	})
+
+	suite.Run("infinite cell size clamps the grid to a single sample", func() {
+		c := staticCollider{mdl: newFluidTriangleModel(), modelMatrix: fluidIdentityMatrix()}
+		samples, params, _, _, err := bakeStaticSDF([]staticCollider{c}, float32(math.Inf(1)), 1<<20)
+		suite.NoError(err)
+		suite.Len(samples, 1)
+		suite.Equal(uint32(1), params.GridDims[3])
+	})
+}
+
+func (suite *fluidImplTest) TestSanitizeDefensiveFallbacks() {
+	suite.Run("infinite x cell size falls back to one", func() {
+		f := &fluidFieldImpl{
+			minX:         -math.MaxFloat32,
+			maxX:         math.MaxFloat32,
+			cellsX:       2,
+			minZ:         0,
+			maxZ:         1,
+			cellsZ:       1,
+			renderCellsX: 1,
+			renderCellsZ: 1,
+		}
+		f.sanitize()
+		suite.Equal(float32(1.0), f.cellSizeX)
+		suite.Equal(float32(1.0), f.cellSizeZ)
+	})
+
+	suite.Run("infinite z cell size falls back to one", func() {
+		f := &fluidFieldImpl{
+			minX:         0,
+			maxX:         1,
+			cellsX:       1,
+			minZ:         -math.MaxFloat32,
+			maxZ:         math.MaxFloat32,
+			cellsZ:       2,
+			renderCellsX: 1,
+			renderCellsZ: 1,
+		}
+		f.sanitize()
+		suite.Equal(float32(1.0), f.cellSizeX)
+		suite.Equal(float32(1.0), f.cellSizeZ)
+	})
+
+	suite.Run("nan shore fade depth falls back to the default", func() {
+		f := &fluidFieldImpl{
+			minX:           0,
+			maxX:           1,
+			cellsX:         1,
+			minZ:           0,
+			maxZ:           1,
+			cellsZ:         1,
+			renderCellsX:   1,
+			renderCellsZ:   1,
+			shoreFadeDepth: float32(math.NaN()),
+		}
+		f.sanitize()
+		suite.Equal(float32(0.75), f.shoreFadeDepth)
+	})
+}
+
+// newFluidTriangleModel builds a single non-watertight triangle model with a
+// 64-byte static vertex stride (position at bytes 0..12), lying in the YZ
+// plane at x=0 with y in [-1,1] and z in [-1,1].
+func newFluidTriangleModel() model.Model {
+	verts := [3][3]float32{
+		{0, -1, -1},
+		{0, 1, -1},
+		{0, 0, 1},
+	}
+
+	buf := make([]byte, 3*64)
+	for i, v := range verts {
+		off := i * 64
+		binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(v[0]))
+		binary.LittleEndian.PutUint32(buf[off+4:], math.Float32bits(v[1]))
+		binary.LittleEndian.PutUint32(buf[off+8:], math.Float32bits(v[2]))
+	}
+
+	idx := make([]byte, 0, 12)
+	for _, i := range [3]uint32{0, 1, 2} {
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], i)
+		idx = append(idx, b[:]...)
+	}
+
+	return model.NewModel(
+		model.WithVertexData(buf),
+		model.WithIndexData(idx),
+		model.WithIndexCount(3),
+		model.WithSkinned(false),
+	)
 }

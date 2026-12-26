@@ -208,6 +208,248 @@ func (suite *materialTest) TestProviderGetSet() {
 	})
 }
 
+// --- SetBaseColor ---
+
+func (suite *materialTest) TestSetBaseColor() {
+	suite.Run("should update the base color", func() {
+		suite.m.SetBaseColor([4]float32{0.1, 0.2, 0.3, 0.4})
+		suite.Equal([4]float32{0.1, 0.2, 0.3, 0.4}, suite.m.BaseColor())
+	})
+	suite.Run("should copy the supplied array", func() {
+		color := [4]float32{0.1, 0.2, 0.3, 0.4}
+		suite.m.SetBaseColor(color)
+		color[0] = 9.9
+		suite.Equal([4]float32{0.1, 0.2, 0.3, 0.4}, suite.m.BaseColor())
+	})
+}
+
+// --- SetMetallic ---
+
+func (suite *materialTest) TestSetMetallic() {
+	suite.Run("should map NaN to zero", func() {
+		suite.m.SetMetallic(float32(math.NaN()))
+		suite.InDelta(0.0, float64(suite.m.Metallic()), 1e-6)
+	})
+	suite.Run("should clamp values below zero to zero", func() {
+		suite.m.SetMetallic(-0.25)
+		suite.InDelta(0.0, float64(suite.m.Metallic()), 1e-6)
+	})
+	suite.Run("should clamp values above one to one", func() {
+		suite.m.SetMetallic(1.5)
+		suite.InDelta(1.0, float64(suite.m.Metallic()), 1e-6)
+	})
+	suite.Run("should pass through values within range", func() {
+		suite.m.SetMetallic(0.6)
+		suite.InDelta(0.6, float64(suite.m.Metallic()), 1e-6)
+	})
+}
+
+// --- SetRoughness ---
+
+func (suite *materialTest) TestSetRoughness() {
+	suite.Run("should map NaN to zero", func() {
+		suite.m.SetRoughness(float32(math.NaN()))
+		suite.InDelta(0.0, float64(suite.m.Roughness()), 1e-6)
+	})
+	suite.Run("should clamp values below zero to zero", func() {
+		suite.m.SetRoughness(-0.25)
+		suite.InDelta(0.0, float64(suite.m.Roughness()), 1e-6)
+	})
+	suite.Run("should clamp values above one to one", func() {
+		suite.m.SetRoughness(1.5)
+		suite.InDelta(1.0, float64(suite.m.Roughness()), 1e-6)
+	})
+	suite.Run("should pass through values within range", func() {
+		suite.m.SetRoughness(0.7)
+		suite.InDelta(0.7, float64(suite.m.Roughness()), 1e-6)
+	})
+}
+
+// --- SetAlphaCutoff ---
+
+func (suite *materialTest) TestSetAlphaCutoff() {
+	suite.Run("should map NaN to zero", func() {
+		suite.m.SetAlphaCutoff(float32(math.NaN()))
+		suite.InDelta(0.0, float64(suite.m.AlphaCutoff()), 1e-6)
+	})
+	suite.Run("should clamp values below zero to zero", func() {
+		suite.m.SetAlphaCutoff(-0.25)
+		suite.InDelta(0.0, float64(suite.m.AlphaCutoff()), 1e-6)
+	})
+	suite.Run("should clamp values above one to one", func() {
+		suite.m.SetAlphaCutoff(1.5)
+		suite.InDelta(1.0, float64(suite.m.AlphaCutoff()), 1e-6)
+	})
+	suite.Run("should pass through values within range", func() {
+		suite.m.SetAlphaCutoff(0.25)
+		suite.InDelta(0.25, float64(suite.m.AlphaCutoff()), 1e-6)
+	})
+}
+
+// --- SetDiffuseTexture ---
+
+func (suite *materialTest) TestSetDiffuseTexture() {
+	suite.Run("should set a non-nil diffuse texture", func() {
+		suite.m.SetDiffuseTexture(&common.ImportedTexture{})
+		suite.NotNil(suite.m.DiffuseTexture())
+	})
+	suite.Run("should clear the diffuse texture when set to nil", func() {
+		suite.m.SetDiffuseTexture(nil)
+		suite.Nil(suite.m.DiffuseTexture())
+	})
+}
+
+// --- SetNormalTexture ---
+
+func (suite *materialTest) TestSetNormalTexture() {
+	suite.Run("should set a non-nil normal texture", func() {
+		suite.m.SetNormalTexture(&common.ImportedTexture{})
+		suite.NotNil(suite.m.NormalTexture())
+	})
+	suite.Run("should clear the normal texture when set to nil", func() {
+		suite.m.SetNormalTexture(nil)
+		suite.Nil(suite.m.NormalTexture())
+	})
+}
+
+// --- SetMetallicRoughnessTexture ---
+
+func (suite *materialTest) TestSetMetallicRoughnessTexture() {
+	suite.Run("should set a non-nil metallic roughness texture", func() {
+		suite.m.SetMetallicRoughnessTexture(&common.ImportedTexture{})
+		suite.NotNil(suite.m.MetallicRoughnessTexture())
+	})
+	suite.Run("should clear the metallic roughness texture when set to nil", func() {
+		suite.m.SetMetallicRoughnessTexture(nil)
+		suite.Nil(suite.m.MetallicRoughnessTexture())
+	})
+}
+
+// --- InitializeParamsTarget ---
+
+func (suite *materialTest) TestInitializeParamsTarget() {
+	suite.Run("should return a full 64-byte write for a nil mr texture", func() {
+		provider := bind_group_provider.NewBindGroupProvider("params")
+		suite.m.SetBaseColor([4]float32{0.1, 0.2, 0.3, 0.4})
+		suite.m.SetMetallic(0.6)
+		suite.m.SetRoughness(0.7)
+		suite.m.SetAlphaCutoff(0.25)
+
+		write := suite.m.InitializeParamsTarget(provider, 2)
+
+		suite.Equal(provider, write.Provider)
+		suite.Equal(2, write.Binding)
+		suite.Equal(uint64(0), write.Offset)
+		suite.Len(write.Data, 64)
+		if len(write.Data) < 64 {
+			return
+		}
+		suite.InDelta(0.25, float64(float32LE(write.Data, 0)), 1e-6)
+		suite.InDelta(0.1, float64(float32LE(write.Data, 32)), 1e-6)
+		suite.InDelta(0.2, float64(float32LE(write.Data, 36)), 1e-6)
+		suite.InDelta(0.3, float64(float32LE(write.Data, 40)), 1e-6)
+		suite.InDelta(0.4, float64(float32LE(write.Data, 44)), 1e-6)
+		suite.InDelta(0.6, float64(float32LE(write.Data, 48)), 1e-6)
+		suite.InDelta(0.7, float64(float32LE(write.Data, 52)), 1e-6)
+		suite.InDelta(0.0, float64(float32LE(write.Data, 56)), 1e-6)
+	})
+
+	suite.Run("should mark UseMRTexture for a non-nil mr texture", func() {
+		provider := bind_group_provider.NewBindGroupProvider("params")
+		suite.m.SetMetallicRoughnessTexture(&common.ImportedTexture{})
+
+		write := suite.m.InitializeParamsTarget(provider, 2)
+
+		suite.Len(write.Data, 64)
+		if len(write.Data) < 64 {
+			return
+		}
+		suite.InDelta(1.0, float64(float32LE(write.Data, 56)), 1e-6)
+	})
+}
+
+// --- ParamsWrites ---
+
+func (suite *materialTest) TestParamsWrites() {
+	suite.Run("should return nil before the params target is initialized", func() {
+		suite.Nil(suite.m.ParamsWrites())
+	})
+
+	suite.Run("should stage three writes for the recorded target", func() {
+		provider := bind_group_provider.NewBindGroupProvider("params")
+		suite.m.SetBaseColor([4]float32{0.1, 0.2, 0.3, 0.4})
+		suite.m.SetMetallic(0.6)
+		suite.m.SetRoughness(0.7)
+		suite.m.SetAlphaCutoff(0.25)
+		suite.m.InitializeParamsTarget(provider, 3)
+
+		writes := suite.m.ParamsWrites()
+		suite.Len(writes, 3)
+		if len(writes) < 3 {
+			return
+		}
+
+		alpha := writes[0]
+		suite.Equal(provider, alpha.Provider)
+		suite.Equal(3, alpha.Binding)
+		suite.Equal(uint64(0), alpha.Offset)
+		suite.Len(alpha.Data, 4)
+		if len(alpha.Data) >= 4 {
+			suite.InDelta(0.25, float64(float32LE(alpha.Data, 0)), 1e-6)
+		}
+
+		scalars := writes[1]
+		suite.Equal(provider, scalars.Provider)
+		suite.Equal(3, scalars.Binding)
+		suite.Equal(uint64(32), scalars.Offset)
+		suite.Len(scalars.Data, 24)
+		if len(scalars.Data) >= 24 {
+			suite.InDelta(0.1, float64(float32LE(scalars.Data, 0)), 1e-6)
+			suite.InDelta(0.2, float64(float32LE(scalars.Data, 4)), 1e-6)
+			suite.InDelta(0.3, float64(float32LE(scalars.Data, 8)), 1e-6)
+			suite.InDelta(0.4, float64(float32LE(scalars.Data, 12)), 1e-6)
+			suite.InDelta(0.6, float64(float32LE(scalars.Data, 16)), 1e-6)
+			suite.InDelta(0.7, float64(float32LE(scalars.Data, 20)), 1e-6)
+		}
+
+		useMR := writes[2]
+		suite.Equal(provider, useMR.Provider)
+		suite.Equal(3, useMR.Binding)
+		suite.Equal(uint64(56), useMR.Offset)
+		suite.Len(useMR.Data, 4)
+		if len(useMR.Data) >= 4 {
+			suite.InDelta(0.0, float64(float32LE(useMR.Data, 0)), 1e-6)
+		}
+	})
+
+	suite.Run("should toggle UseMRTexture when the mr texture is set and cleared", func() {
+		provider := bind_group_provider.NewBindGroupProvider("params")
+		suite.m.SetMetallicRoughnessTexture(&common.ImportedTexture{})
+		suite.m.InitializeParamsTarget(provider, 1)
+
+		writes := suite.m.ParamsWrites()
+		suite.Len(writes, 3)
+		if len(writes) < 3 {
+			return
+		}
+		suite.Len(writes[2].Data, 4)
+		if len(writes[2].Data) >= 4 {
+			suite.InDelta(1.0, float64(float32LE(writes[2].Data, 0)), 1e-6)
+		}
+
+		suite.m.SetMetallicRoughnessTexture(nil)
+		writes = suite.m.ParamsWrites()
+		suite.Len(writes, 3)
+		if len(writes) < 3 {
+			return
+		}
+		suite.Len(writes[2].Data, 4)
+		if len(writes[2].Data) >= 4 {
+			suite.InDelta(0.0, float64(float32LE(writes[2].Data, 0)), 1e-6)
+		}
+	})
+}
+
 // --- GPUMaterialParams ---
 
 func (suite *materialTest) TestGPUMaterialParamsSize() {
@@ -320,4 +562,9 @@ func (suite *materialTest) TestEmbeddedWGSLSourcesNonEmpty() {
 	suite.Run("GPUEffectParamsSource should be non-empty", func() {
 		suite.NotEmpty(material.GPUEffectParamsSource)
 	})
+}
+
+// float32LE decodes a little-endian float32 at the given byte offset.
+func float32LE(buf []byte, offset int) float32 {
+	return math.Float32frombits(binary.LittleEndian.Uint32(buf[offset : offset+4]))
 }
