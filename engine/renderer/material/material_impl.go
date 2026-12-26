@@ -21,4 +21,6 @@ type material struct {
 	bindGroupProvider        bind_group_provider.BindGroupProvider
 	pipelineOpts             []any
 	providers                map[int]bind_group_provider.BindGroupProvider
+	paramsProvider           bind_group_provider.BindGroupProvider
+	paramsBinding            int
 }

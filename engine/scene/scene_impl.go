@@ -20,6 +20,7 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
+	"github.com/Carmen-Shannon/oxy-go/engine/physics/fluid"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/animator"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
@@ -46,6 +47,21 @@ type boneParticleUpdateGroup struct {
 	instanceIndex uint32
 }
 
+// meshColliderUpdateGroup tracks the GPU resources needed to skin and refit a
+// skinned mesh collider's BVH each frame. Each skinned collider gets its own
+// group with a skin BGP (binding the shared collider_data buffer, the animator's
+// scratch_matrices/model_data/bone_data buffers, and a per-collider params uniform)
+// and a refit BGP (collider_data plus its own params uniform).
+type meshColliderUpdateGroup struct {
+	skinBGP       bind_group_provider.BindGroupProvider
+	refitBGP      bind_group_provider.BindGroupProvider
+	colliderID    uint32
+	boneCount     uint32
+	instanceIndex uint32
+	triCount      uint32
+	nodeCount     uint32
+}
+
 // drawCacheKey uniquely identifies a cached bind group slice for one
 // (animator, material pipeline) pair.
 type drawCacheKey struct {
@@ -64,8 +80,45 @@ type scene struct {
 	animatorPool map[model.Model][]animator.Animator
 	registry     map[uint64]game_object.GameObject // non-ephemeral objects by ID
 	nextID       uint64
+	usedIDs      map[uint64]struct{} // tracks all issued IDs including ephemeral and removed objects so IDs are never reused
 
 	physicsHandler physics.Physics
+
+	fluidHandler     fluid.Fluid
+	fluidInitialized bool
+	fluidAccumulator float32
+
+	// Fluid surface extraction state. The surface_density/surface_mesh compute
+	// stages populate the surface vertex buffer and indirect draw args; the lit
+	// and shadow identity bind groups feed the surface mesh render and shadow
+	// passes, and fluidSurfaceLitKey names the registered lit render pipeline.
+	fluidSurfaceMaterial       material.Material
+	fluidSurfaceAirMaterial    material.Material
+	fluidSurfaceInstanceBGP    bind_group_provider.BindGroupProvider
+	fluidSurfaceShadowBGP      bind_group_provider.BindGroupProvider
+	fluidSurfaceLitKey         string
+	fluidSurfaceShadowKey      string
+	fluidSurfacePrepassKey     string
+	fluidSurfacePrepassPoolBGP bind_group_provider.BindGroupProvider
+	fluidSurfacePrepassAirBGP  bind_group_provider.BindGroupProvider
+
+	// Far-field shallow-water surface state. The fluid-field compute stages
+	// advance a two-slice heightfield grid and tessellate a render mesh, which
+	// is drawn with the shared local fluid lit pipeline in FluidSurface mode 3.
+	fluidFieldHandler     fluid.FluidField
+	fluidFieldInitialized bool
+	fluidFieldAccumulator float32
+	fluidFieldMaterial    material.Material
+	fluidFieldPrepassBGP  bind_group_provider.BindGroupProvider
+
+	// Screen-space fluid refraction snapshot textures. The opaque HDR color and
+	// depth are copied each frame before the translucent fluid surface draws so
+	// the lit fragment shader can refract the scene behind the water and apply
+	// depth-based absorption in group 6 bindings 4 and 5.
+	fluidRefractionColorView *wgpu.TextureView
+	fluidRefractionColorTex  *wgpu.Texture
+	fluidRefractionDepthView *wgpu.TextureView
+	fluidRefractionDepthTex  *wgpu.Texture
 
 	// Per-animator sync dispatch state. Each unique Animator that has physics
 	// bodies gets its own group with a dedicated sync_map buffer and AnimationData
@@ -83,6 +136,12 @@ type scene struct {
 	// through the current bone matrices.
 	boneParticleUpdateGroups []*boneParticleUpdateGroup
 	boneUpdateGPUReady       bool // true once the bone_update pipeline is registered
+
+	// Per-skinned-collider update state. Each skinned mesh collider gets a
+	// meshColliderUpdateGroup that dispatches the mesh-collider-skin and
+	// mesh-collider-refit shaders after animator compute to skin the collider's
+	// triangles and refit its BVH from the current bone matrices.
+	meshColliderUpdateGroups []*meshColliderUpdateGroup
 
 	cam camera.Camera
 	r   renderer.Renderer
@@ -156,6 +215,83 @@ type scene struct {
 	// consumed directly by the serial draw loop each frame.
 	drawBindGroupCache map[drawCacheKey][]bind_group_provider.BindGroupProvider
 	drawCacheDirty     bool
+
+	// materialGPUStates records the per-material GPU group metadata captured
+	// during initMaterialGPU so texture replacement can rebuild bind groups in
+	// place without re-scanning shader declarations.
+	materialGPUStates map[material.Material]*materialGPUState
+}
+
+// materialGroupGPUState captures the per-group GPU metadata needed to rebuild a
+// material bind group in place when its textures are replaced.
+type materialGroupGPUState struct {
+	groupIdx      int
+	provider      bind_group_provider.BindGroupProvider
+	bindingRoles  map[int]shader.AnnotationArg
+	paramsBinding int
+}
+
+// materialGPUState records the fragment shader and per-group metadata for a
+// material whose GPU resources were initialized by initMaterialGPU.
+type materialGPUState struct {
+	providerName   string
+	fragmentShader shader.Shader
+	groups         []materialGroupGPUState
+}
+
+// allocateID returns a fresh, never-before-issued object ID. The caller must
+// either hold s.mu or be in a construction-time context where no concurrent
+// access is possible. It lazily initializes usedIDs, normalizes nextID to at
+// least 1, and skips any candidate ID that has already been issued (tracked in
+// usedIDs) or is currently present in the registry (which is also recorded as
+// used before continuing). The chosen ID is recorded in usedIDs so it is never
+// reused, including after the object is removed.
+//
+// Returns:
+//   - uint64: a new object ID
+func (s *scene) allocateID() uint64 {
+	if s.usedIDs == nil {
+		s.usedIDs = make(map[uint64]struct{})
+	}
+	if s.nextID == 0 {
+		s.nextID = 1
+	}
+	for {
+		id := s.nextID
+		s.nextID++
+		if _, used := s.usedIDs[id]; used {
+			continue
+		}
+		if _, exists := s.registry[id]; exists {
+			s.usedIDs[id] = struct{}{}
+			continue
+		}
+		s.usedIDs[id] = struct{}{}
+		return id
+	}
+}
+
+// reserveID validates and records an explicitly supplied object ID, panicking if
+// the ID is zero or has already been issued (tracked in usedIDs) or is currently
+// present in the registry. The caller must either hold s.mu or be in a
+// construction-time context where no concurrent access is possible.
+//
+// Parameters:
+//   - id: the explicit object ID to reserve
+func (s *scene) reserveID(id uint64) {
+	if id == 0 {
+		panic("scene: object ID 0 is reserved for automatic assignment")
+	}
+	if s.usedIDs == nil {
+		s.usedIDs = make(map[uint64]struct{})
+	}
+	if _, used := s.usedIDs[id]; used {
+		panic(fmt.Sprintf("scene: object ID %d is already in use", id))
+	}
+	if _, exists := s.registry[id]; exists {
+		panic(fmt.Sprintf("scene: object ID %d is already in use", id))
+	}
+	s.usedIDs[id] = struct{}{}
 }
 
 // sceneLifecycleChildren snapshots the current scene lifecycle children.
@@ -412,6 +548,36 @@ func (s *scene) releasePhysicsResources() {
 		group.bgp.Release()
 	}
 	s.boneParticleUpdateGroups = nil
+
+	for _, group := range s.meshColliderUpdateGroups {
+		if group == nil {
+			continue
+		}
+		if group.skinBGP != nil {
+			for slot := 0; slot < 2; slot++ {
+				group.skinBGP.SetSlot(slot)
+				group.skinBGP.SetBuffer(0, nil)
+				group.skinBGP.SetBuffer(2, nil)
+				group.skinBGP.SetBuffer(3, nil)
+				group.skinBGP.SetBuffer(4, nil)
+			}
+			// The params uniform is shared across slots; clear slot 1's reference
+			// so Release only releases it once.
+			group.skinBGP.SetSlot(1)
+			group.skinBGP.SetBuffer(1, nil)
+			group.skinBGP.Release()
+		}
+		if group.refitBGP != nil {
+			for slot := 0; slot < 2; slot++ {
+				group.refitBGP.SetSlot(slot)
+				group.refitBGP.SetBuffer(0, nil)
+			}
+			group.refitBGP.SetSlot(1)
+			group.refitBGP.SetBuffer(1, nil)
+			group.refitBGP.Release()
+		}
+	}
+	s.meshColliderUpdateGroups = nil
 
 	ph := s.physicsHandler
 	if ph == nil {
@@ -671,6 +837,237 @@ func (s *scene) shadowPipelineKey(skinned bool, mode model.ShadowCullMode) strin
 		tag = "none"
 	}
 	return s.lightHandler.ShadowHandler().PipelineKey(prefix + tag)
+}
+
+// drawFluidGBuffer issues the fluid surface mesh draw into the active G-Buffer
+// pass. It is a no-op unless the fluid handler is initialized, the surface
+// material and instance bind group providers are configured, and the G-Buffer
+// pass is enabled.
+func (s *scene) drawFluidGBuffer() {
+	if s.fluidHandler == nil || !s.fluidInitialized || s.fluidSurfaceMaterial == nil || s.fluidSurfaceInstanceBGP == nil {
+		return
+	}
+	if toggle, ok := s.fluidHandler.(interface{ SurfaceDrawEnabled() bool }); ok && !toggle.SurfaceDrawEnabled() {
+		return
+	}
+	if s.gBufferHandler == nil || !s.gBufferHandler.Enabled() {
+		return
+	}
+	pipeKey := s.gBufferHandler.PipelineKey("static")
+	if pipeKey == "" {
+		return
+	}
+	cameraBGP := s.cam.BindGroupProvider()
+	matBGP := s.fluidSurfaceMaterial.BindGroupProvider()
+	mesh := s.fluidHandler.SurfaceMeshProvider()
+	indirect := s.fluidHandler.Buffers().Buffer(fluid.BindingSurfaceIndirect)
+	if cameraBGP == nil || matBGP == nil || mesh == nil || indirect == nil {
+		return
+	}
+	bindGroups := []bind_group_provider.BindGroupProvider{
+		cameraBGP, s.fluidSurfaceInstanceBGP, matBGP,
+	}
+	_ = s.r.GBufferDrawCallIndirect(pipeKey, mesh, indirect, bindGroups)
+	if s.fluidSurfaceAirMaterial != nil {
+		airIndirect := s.fluidHandler.Buffers().Buffer(fluid.BindingSurfaceIndirectAir)
+		if airIndirect != nil {
+			_ = s.r.GBufferDrawCallIndirect(pipeKey, mesh, airIndirect, bindGroups)
+		}
+	}
+}
+
+// drawFluidForward issues the fluid surface mesh draw into the active forward
+// lit pass.
+//
+// The translucent surface renders in four passes. A per-bucket depth prepass
+// (pool, then air) writes only the nearest depth for each bucket, and the
+// blended color pass then matches that depth exactly (depth Equal, no depth
+// write). This prevents overlapping pool/floating sheets in the same bucket
+// from double-blending in arbitrary triangle order — the pool/air split is a
+// height split and cannot order surfaces that share a bucket.
+//
+// Returns:
+//   - error: a wrapped error when the surface draw call fails
+func (s *scene) drawFluidForward() error {
+	if s.fluidHandler == nil || !s.fluidInitialized || s.fluidSurfaceMaterial == nil || s.fluidSurfaceInstanceBGP == nil || s.fluidSurfaceLitKey == "" || s.fluidSurfacePrepassKey == "" || s.fluidSurfacePrepassPoolBGP == nil {
+		return nil
+	}
+	if s.fluidSurfaceAirMaterial != nil && s.fluidSurfacePrepassAirBGP == nil {
+		return nil
+	}
+	if toggle, ok := s.fluidHandler.(interface{ SurfaceDrawEnabled() bool }); ok && !toggle.SurfaceDrawEnabled() {
+		return nil
+	}
+	if s.lightHandler == nil || !s.lightHandler.Enabled() {
+		return nil
+	}
+	sh := s.lightHandler.ShadowHandler()
+	if sh == nil {
+		return nil
+	}
+	cameraBGP := s.cam.BindGroupProvider()
+	matBGP := s.fluidSurfaceMaterial.BindGroupProvider()
+	lightsBGP := s.lightHandler.Bgp("lights")
+	shadowBGP := sh.Bgp("csm_shadow_lit")
+	tilesBGP := s.lightHandler.Bgp("tile_lit")
+	ssaoBGP := s.lightHandler.Bgp("ssao_lit")
+	mesh := s.fluidHandler.SurfaceMeshProvider()
+	indirect := s.fluidHandler.Buffers().Buffer(fluid.BindingSurfaceIndirect)
+	if cameraBGP == nil || matBGP == nil || lightsBGP == nil || shadowBGP == nil || tilesBGP == nil || ssaoBGP == nil || mesh == nil || indirect == nil {
+		return nil
+	}
+	prepassKey := s.fluidSurfacePrepassKey
+
+	// Snapshot the opaque HDR color/depth before the translucent fluid surface
+	// draws so the lit shader can refract the scene behind the water. The
+	// renderer implements SnapshotHDRTextures as an optional capability; when
+	// unavailable the refraction bindings keep their fallback views.
+	if ch := s.compositionHandler; ch != nil && ch.Enabled() && s.fluidRefractionColorTex != nil && s.fluidRefractionDepthTex != nil {
+		if snap, ok := s.r.(interface {
+			SnapshotHDRTextures(*wgpu.Texture, *wgpu.Texture, uint32, uint32)
+		}); ok {
+			srcColor := ch.HDRTexture()
+			if srcColor != nil {
+				snap.SnapshotHDRTextures(srcColor, s.fluidRefractionColorTex, uint32(s.screenWidth), uint32(s.screenHeight))
+			}
+		}
+	}
+
+	// Draw the far-field fluid field before the local fluid pool so the local
+	// pool's refraction snapshot includes the far-field surface. The far-field
+	// surface is drawn only when a fluid field handler is initialized; otherwise
+	// the snapshot behavior is unchanged.
+	if s.fluidFieldHandler != nil && s.fluidFieldInitialized {
+		if err := s.drawFluidFieldForward(cameraBGP, lightsBGP, shadowBGP, tilesBGP, ssaoBGP); err != nil {
+			return err
+		}
+		// Refresh the HDR color snapshot so the local pool refraction
+		// destination includes the far-field color. Depth is intentionally left
+		// as the opaque lakebed/terrain snapshot.
+		if ch := s.compositionHandler; ch != nil && ch.Enabled() && s.fluidRefractionColorTex != nil {
+			if snap, ok := s.r.(interface {
+				SnapshotHDRTextures(*wgpu.Texture, *wgpu.Texture, uint32, uint32)
+			}); ok {
+				srcColor := ch.HDRTexture()
+				if srcColor != nil {
+					snap.SnapshotHDRTextures(srcColor, s.fluidRefractionColorTex, uint32(s.screenWidth), uint32(s.screenHeight))
+				}
+			}
+		}
+	}
+
+	prepassBindGroups := []bind_group_provider.BindGroupProvider{
+		cameraBGP, s.fluidSurfaceInstanceBGP, s.fluidSurfacePrepassPoolBGP,
+	}
+	if err := s.r.DrawCallIndirect(prepassKey, mesh, indirect, prepassBindGroups); err != nil {
+		return fmt.Errorf("fluid depth prepass failed in scene %q: %w", s.name, err)
+	}
+	bindGroups := []bind_group_provider.BindGroupProvider{
+		cameraBGP, s.fluidSurfaceInstanceBGP, matBGP, lightsBGP, shadowBGP, tilesBGP, ssaoBGP,
+	}
+	if err := s.r.DrawCallIndirect(s.fluidSurfaceLitKey, mesh, indirect, bindGroups); err != nil {
+		return fmt.Errorf("fluid draw call failed in scene %q: %w", s.name, err)
+	}
+	if s.fluidSurfaceAirMaterial != nil {
+		if ch := s.compositionHandler; ch != nil && ch.Enabled() && s.fluidRefractionColorTex != nil {
+			if snap, ok := s.r.(interface {
+				SnapshotHDRTextures(*wgpu.Texture, *wgpu.Texture, uint32, uint32)
+			}); ok {
+				srcColor := ch.HDRTexture()
+				if srcColor != nil {
+					snap.SnapshotHDRTextures(srcColor, s.fluidRefractionColorTex, uint32(s.screenWidth), uint32(s.screenHeight))
+				}
+			}
+		}
+	}
+	if s.fluidSurfaceAirMaterial != nil {
+		airBGP := s.fluidSurfaceAirMaterial.BindGroupProvider()
+		airIndirect := s.fluidHandler.Buffers().Buffer(fluid.BindingSurfaceIndirectAir)
+		if airBGP != nil && airIndirect != nil && s.fluidSurfacePrepassAirBGP != nil {
+			airPrepassBindGroups := []bind_group_provider.BindGroupProvider{
+				cameraBGP, s.fluidSurfaceInstanceBGP, s.fluidSurfacePrepassAirBGP,
+			}
+			if err := s.r.DrawCallIndirect(prepassKey, mesh, airIndirect, airPrepassBindGroups); err != nil {
+				return fmt.Errorf("fluid air depth prepass failed in scene %q: %w", s.name, err)
+			}
+			airBindGroups := []bind_group_provider.BindGroupProvider{
+				cameraBGP, s.fluidSurfaceInstanceBGP, airBGP, lightsBGP, shadowBGP, tilesBGP, ssaoBGP,
+			}
+			if err := s.r.DrawCallIndirect(s.fluidSurfaceLitKey, mesh, airIndirect, airBindGroups); err != nil {
+				return fmt.Errorf("fluid air draw call failed in scene %q: %w", s.name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// drawFluidFieldForward issues the far-field fluid surface draw into the
+// active forward lit pass, reusing the local fluid depth-prepass and lit
+// pipelines. The far-field surface is excluded from SSR and contact shadows
+// via its material params and keeps the local fluid's opaque depth snapshot.
+//
+// Parameters:
+//   - cameraBGP: the camera bind group provider
+//   - lightsBGP: the Forward+ light header/array bind group provider
+//   - shadowBGP: the CSM shadow bind group provider
+//   - tilesBGP: the Forward+ tile bind group provider
+//   - ssaoBGP: the SSAO/refraction bind group provider
+//
+// Returns:
+//   - error: a wrapped error when a far-field draw call fails
+func (s *scene) drawFluidFieldForward(cameraBGP, lightsBGP, shadowBGP, tilesBGP, ssaoBGP bind_group_provider.BindGroupProvider) error {
+	if s.fluidFieldHandler == nil || !s.fluidFieldInitialized || s.fluidFieldMaterial == nil || s.fluidFieldPrepassBGP == nil || s.fluidSurfaceInstanceBGP == nil || s.fluidSurfaceLitKey == "" || s.fluidSurfacePrepassKey == "" {
+		return nil
+	}
+	ff := s.fluidFieldHandler
+	mesh := ff.MeshProvider()
+	if mesh == nil {
+		return nil
+	}
+
+	if err := s.r.DrawCall(s.fluidSurfacePrepassKey, mesh, 1, []bind_group_provider.BindGroupProvider{cameraBGP, s.fluidSurfaceInstanceBGP, s.fluidFieldPrepassBGP}); err != nil {
+		return fmt.Errorf("fluid field depth prepass failed in scene %q: %w", s.name, err)
+	}
+	if err := s.r.DrawCall(s.fluidSurfaceLitKey, mesh, 1, []bind_group_provider.BindGroupProvider{cameraBGP, s.fluidSurfaceInstanceBGP, s.fluidFieldMaterial.BindGroupProvider(), lightsBGP, shadowBGP, tilesBGP, ssaoBGP}); err != nil {
+		return fmt.Errorf("fluid field draw call failed in scene %q: %w", s.name, err)
+	}
+	return nil
+}
+
+// drawFluidShadow issues the fluid surface mesh draw into the active shadow
+// atlas pass for the given shadow target.
+//
+// Parameters:
+//   - targetBGP: the shadow target bind group provider (cascade or atlas tile)
+func (s *scene) drawFluidShadow(targetBGP bind_group_provider.BindGroupProvider) {
+	if targetBGP == nil || s.fluidHandler == nil || !s.fluidInitialized || s.fluidSurfaceShadowBGP == nil {
+		return
+	}
+	if toggle, ok := s.fluidHandler.(interface{ SurfaceDrawEnabled() bool }); ok && !toggle.SurfaceDrawEnabled() {
+		return
+	}
+	if s.lightHandler == nil || !s.lightHandler.Enabled() {
+		return
+	}
+	pipeKey := s.fluidSurfaceShadowKey
+	if pipeKey == "" {
+		return
+	}
+	mesh := s.fluidHandler.SurfaceMeshProvider()
+	indirect := s.fluidHandler.Buffers().Buffer(fluid.BindingSurfaceIndirect)
+	if mesh == nil || indirect == nil {
+		return
+	}
+	bindGroups := []bind_group_provider.BindGroupProvider{
+		targetBGP, s.fluidSurfaceShadowBGP,
+	}
+	_ = s.r.ShadowDrawCallIndirect(pipeKey, mesh, indirect, bindGroups)
+	if s.fluidSurfaceAirMaterial != nil {
+		airIndirect := s.fluidHandler.Buffers().Buffer(fluid.BindingSurfaceIndirectAir)
+		if airIndirect != nil {
+			_ = s.r.ShadowDrawCallIndirect(pipeKey, mesh, airIndirect, bindGroups)
+		}
+	}
 }
 
 // shadowAnimatorBindGroup returns the animator bind group provider expected by
@@ -946,36 +1343,57 @@ func (s *scene) initSSAOLitBindGroup(litFragmentShader shader.Shader) {
 	}
 
 	bgp := s.lightHandler.Bgp("ssao_lit")
+	if bgp == nil {
+		return
+	}
+
 	desc := litFragmentShader.BindGroupLayoutDescriptor(ssaoGroup)
+
+	// Test whether a binding exists in the bind group layout descriptor.
+	hasBinding := func(binding uint32) bool {
+		for _, e := range desc.Entries {
+			if e.Binding == binding {
+				return true
+			}
+		}
+		return false
+	}
 
 	// Determine whether SSAO is enabled and the blurred texture is available.
 	ssaoReady := s.ssaoHandler.Enabled() &&
 		s.ssaoHandler.BlurredTextureView() != nil && s.ssaoHandler.LinearSampler() != nil
 
 	if ssaoReady {
-		// Bind the real blurred SSAO texture and linear sampler.
+		// Bind the real blurred SSAO texture and linear sampler. Fluid refraction
+		// bindings 4 and 5 are handled after the loop.
 		for _, entry := range desc.Entries {
 			binding := int(entry.Binding)
 			if entry.Texture.SampleType != wgpu.TextureSampleTypeBindingNotUsed {
-				bgp.SetTextureView(binding, s.ssaoHandler.BlurredTextureView())
+				if binding != 4 && binding != 5 {
+					bgp.SetTextureView(binding, s.ssaoHandler.BlurredTextureView())
+				}
 			}
 			if entry.Sampler.Type != wgpu.SamplerBindingTypeBindingNotUsed {
 				bgp.SetSampler(binding, s.ssaoHandler.LinearSampler())
 			}
 		}
+
 	} else {
-		// Create a 1×1 white fallback texture (ao=1.0, no darkening).
+		// Create a 1×1 white fallback texture (ao=1.0, no darkening). Fluid
+		// refraction bindings 4 and 5 are handled after the loop so the
+		// disabled-SSAO path keeps a single InitTextureView call.
 		for _, entry := range desc.Entries {
 			binding := int(entry.Binding)
 			if entry.Texture.SampleType != wgpu.TextureSampleTypeBindingNotUsed {
-				fallback := common.TextureStagingData{
-					Pixels: []byte{255, 255, 255, 255},
-					Width:  1,
-					Height: 1,
-					Linear: true,
-				}
-				if err := s.r.InitTextureView(bgp, binding, fallback); err != nil {
-					panic(fmt.Sprintf("scene: failed to init SSAO fallback texture: %v", err))
+				if binding != 4 && binding != 5 {
+					if err := s.r.InitTextureView(bgp, binding, common.TextureStagingData{
+						Pixels: []byte{255, 255, 255, 255},
+						Width:  1,
+						Height: 1,
+						Linear: true,
+					}); err != nil {
+						panic(fmt.Sprintf("scene: failed to init SSAO fallback texture: %v", err))
+					}
 				}
 			}
 			if entry.Sampler.Type != wgpu.SamplerBindingTypeBindingNotUsed {
@@ -995,10 +1413,108 @@ func (s *scene) initSSAOLitBindGroup(litFragmentShader shader.Shader) {
 				}
 			}
 		}
+
 	}
 
-	if err := s.r.InitBindGroup(bgp, desc, nil, nil); err != nil {
+	// Bind fluid refraction snapshots or fallbacks (bindings 4 and 5) only when
+	// the concrete renderer provides the optional 1×1 fallback views. Mock
+	// renderers do not implement these methods, so they skip these bindings.
+	if hasBinding(4) || hasBinding(5) {
+		fb, ok := s.r.(interface {
+			FluidFallbackColorView() *wgpu.TextureView
+			FluidFallbackDepthView() *wgpu.TextureView
+		})
+		if ok {
+			if hasBinding(4) {
+				if s.fluidRefractionColorView != nil {
+					bgp.SetTextureView(4, s.fluidRefractionColorView)
+				} else if v := fb.FluidFallbackColorView(); v != nil {
+					bgp.SetTextureView(4, v)
+				}
+			}
+			if hasBinding(5) {
+				if s.fluidRefractionDepthView != nil {
+					bgp.SetTextureView(5, s.fluidRefractionDepthView)
+				} else if sh := s.lightHandler.ShadowHandler(); sh != nil && sh.CSMAtlasTextureView() != nil {
+					bgp.SetTextureView(5, sh.CSMAtlasTextureView())
+				} else if v := fb.FluidFallbackDepthView(); v != nil {
+					bgp.SetTextureView(5, v)
+				}
+			}
+		}
+	}
+
+	// Group 6 bindings 2 and 3 are fluid-only (surface gradient storage and
+	// surface grid params). Before fluid initialization they need correctly
+	// sized fallback buffers so the shared lit pipeline validates; initFluid
+	// swaps in the real fluid buffers once the fluid handler is initialized.
+	sizeOverrides := map[int]uint64{
+		2: 16,
+		3: uint64((&fluid.GPUFluidSurfaceParams{}).Size()),
+		6: uint64((&fluid.GPUFluidRefractionParams{}).Size()),
+	}
+	if err := s.r.InitBindGroup(bgp, desc, nil, sizeOverrides); err != nil {
 		panic(fmt.Sprintf("scene: failed to init SSAO lit bind group: %v", err))
+	}
+}
+
+// initFluidRefractionTextures creates the resolution-sized snapshot textures
+// used by the fluid refraction composite (HDR color + Depth32Float copy).
+func (s *scene) initFluidRefractionTextures() {
+	w, h := s.screenWidth, s.screenHeight
+	if w <= 0 || h <= 0 || s.r == nil {
+		return
+	}
+	colorView, colorTex, _, _, depthView, depthTex := s.r.CreateCompositionTextures(w, h, 1)
+	s.fluidRefractionColorView = colorView
+	s.fluidRefractionColorTex = colorTex
+	s.fluidRefractionDepthView = depthView
+	s.fluidRefractionDepthTex = depthTex
+}
+
+// updateFluidRefractionParams uploads the per-frame fluid refraction uniform
+// (inverse view-projection, screen size, and tuning) to the lit SSAO bind group.
+func (s *scene) updateFluidRefractionParams(vp [16]float32) {
+	if s.lightHandler == nil || s.compositionHandler == nil || !s.compositionHandler.Enabled() || s.fluidRefractionColorTex == nil || s.fluidRefractionDepthTex == nil {
+		return
+	}
+	ssaoBGP := s.lightHandler.Bgp("ssao_lit")
+	if ssaoBGP == nil {
+		return
+	}
+	paramBuf := ssaoBGP.Buffer(6)
+	if paramBuf == nil {
+		return
+	}
+	var invVP [16]float32
+	common.Invert4(invVP[:], vp[:])
+	params := fluid.GPUFluidRefractionParams{
+		InvViewProj:        invVP,
+		ScreenSize:         [2]float32{float32(s.screenWidth), float32(s.screenHeight)},
+		RefractionStrength: 0.8,
+		AbsorptionStrength: 1.0,
+		SoftDistance:       0.05,
+		MaxThickness:       4.0,
+		MinThickness:       3.75,
+		Enabled:            1.0,
+	}
+	s.r.WriteRawBuffer(paramBuf, 0, params.Marshal())
+}
+
+// rebindFluidSSAOLit rebinds the shared lit SSAO group 6 with the current fluid
+// refraction snapshot textures while preserving the existing buffers/bindings.
+func (s *scene) rebindFluidSSAOLit(litFrag shader.Shader) {
+	if s.lightHandler == nil || litFrag == nil || s.fluidRefractionColorView == nil || s.fluidRefractionDepthView == nil {
+		return
+	}
+	ssaoLitBGP := s.lightHandler.Bgp("ssao_lit")
+	if ssaoLitBGP == nil {
+		return
+	}
+	ssaoLitBGP.SetTextureView(4, s.fluidRefractionColorView)
+	ssaoLitBGP.SetTextureView(5, s.fluidRefractionDepthView)
+	if err := s.r.InitBindGroup(ssaoLitBGP, litFrag.BindGroupLayoutDescriptor(6), nil, nil); err != nil {
+		panic(fmt.Sprintf("scene: failed to rebind fluid SSAO lit bind group: %v", err))
 	}
 }
 
@@ -2417,7 +2933,7 @@ func (s *scene) initPhysics() {
 		{"grid_insert", "engine/physics/assets/grid-insert.wgsl"},
 		{"collision", "engine/physics/assets/collision-reaction.wgsl"},
 		{"momenta", "engine/physics/assets/compute-momenta.wgsl"},
-		{"integrate", "engine/physics/assets/integrate.wgsl"},
+		{"integrate", "engine/physics/assets/rigid-body-integrate.wgsl"},
 		{"sync", "engine/physics/assets/physics-sync.wgsl"},
 	}
 
@@ -2434,14 +2950,16 @@ func (s *scene) initPhysics() {
 		shader.AnnotationArgPhysicsGrid:       2,
 		shader.AnnotationArgPhysicsGlobals:    3,
 		shader.AnnotationArgPhysicsGridParams: 4,
+		shader.AnnotationArgPhysicsBodyProps:  6,
 	}
 
 	// Manually declared WGSL bindings (atomic types not expressible via annotations)
 	// are matched by their variable name from the parsed shader source.
 	manualVarBufferIndex := map[string]int{
-		"aabb":     5, // AABB atomics (6 × atomic<u32>)
-		"grid":     2, // atomic view of the grid cell buffer
-		"sync_map": 7, // sync mapping (body index → animator instance ID)
+		"aabb":          5, // AABB atomics (6 × atomic<u32>)
+		"grid":          2, // atomic view of the grid cell buffer
+		"sync_map":      7, // sync mapping (body index → animator instance ID)
+		"collider_data": 8, // mesh collider BVH + reordered triangle data
 	}
 
 	// Derive per-shader binding→canonical buffer index maps from declarations and
@@ -2501,9 +3019,17 @@ func (s *scene) initPhysics() {
 		Buffer: wgpu.BufferBindingLayout{Type: wgpu.BufferBindingTypeStorage, MinBindingSize: 4},
 	}
 
+	// The mesh collider data buffer (canonical binding 8) is staged by
+	// RegisterMeshCollider and will only be bound to stages that declare
+	// collider_data once the collision traversal shader is added.
+	collected[8] = wgpu.BindGroupLayoutEntry{
+		Binding: 8, Visibility: wgpu.ShaderStageCompute,
+		Buffer: wgpu.BufferBindingLayout{Type: wgpu.BufferBindingTypeStorage, MinBindingSize: 4},
+	}
+
 	// Assemble the buffers BGP descriptor from collected entries, sorted by binding.
 	buffersEntries := make([]wgpu.BindGroupLayoutEntry, 0, len(collected))
-	for i := range 8 {
+	for i := range 9 {
 		if e, ok := collected[i]; ok {
 			buffersEntries = append(buffersEntries, e)
 		}
@@ -2524,8 +3050,10 @@ func (s *scene) initPhysics() {
 		2: maxGridCells * uint64((&physics.GPUGridCell{}).Size()),
 		3: uint64((&physics.GPUPhysicsGlobals{}).Size()),
 		4: uint64((&physics.GPUGridParams{}).Size()),
-		5: 24,            // aabbAtomics: 6 × u32 (no struct type)
-		7: maxBodies * 4, // syncMapping: u32 per body
+		5: 24,                                                   // aabbAtomics: 6 × u32 (no struct type)
+		6: maxBodies * uint64((&physics.GPUBodyProps{}).Size()), // per-body material props (friction/bounce/rolling resistance)
+		7: maxBodies * 4,                                        // syncMapping: u32 per body
+		8: uint64(ph.MaxMeshColliderWords()) * 4,                // meshCollider data: packed BVH + triangle words
 	}
 
 	buffersUsageOverrides := map[int]wgpu.BufferUsage{
@@ -2579,11 +3107,687 @@ func (s *scene) initPhysics() {
 		ph.SetPipelineKey("bone_update", boneUpdatePipe.PipelineKey())
 	}
 
+	// Register the mesh collider skin and refit compute pipelines separately. Their
+	// BGPs are created per-collider in createMeshColliderUpdateGroup because they
+	// require buffers from both the physics handler and a specific Animator.
+	{
+		colliderSkinShader := shader.NewShader("physics_collider_skin", shader.ShaderTypeCompute,
+			"engine/physics/assets/mesh-collider-skin.wgsl", shader.WithInjections(s.injections))
+		colliderSkinPipe := pipeline.NewPipeline(colliderSkinShader.Key(), pipeline.PipelineTypeCompute,
+			pipeline.WithComputeShader(colliderSkinShader))
+		if err := s.r.RegisterPipelines(colliderSkinPipe); err != nil {
+			panic(fmt.Sprintf("scene: failed to register collider_skin pipeline: %v", err))
+		}
+		ph.SetPipelineKey("collider_skin", colliderSkinPipe.PipelineKey())
+
+		colliderRefitShader := shader.NewShader("physics_collider_refit", shader.ShaderTypeCompute,
+			"engine/physics/assets/mesh-collider-refit.wgsl", shader.WithInjections(s.injections))
+		colliderRefitPipe := pipeline.NewPipeline(colliderRefitShader.Key(), pipeline.PipelineTypeCompute,
+			pipeline.WithComputeShader(colliderRefitShader))
+		if err := s.r.RegisterPipelines(colliderRefitPipe); err != nil {
+			panic(fmt.Sprintf("scene: failed to register collider_refit pipeline: %v", err))
+		}
+		ph.SetPipelineKey("collider_refit", colliderRefitPipe.PipelineKey())
+	}
+
 	// Create a staging buffer for GPU→CPU readback of body positions and quaternions.
 	// Sized for the full body buffer so any number of bodies up to maxBodies can be read back.
 	stagingSize := maxBodies * uint64((&physics.GPUBody{}).Size())
 	stagingBuf := s.r.CreateBuffer("physics_staging", stagingSize, wgpu.BufferUsageMapRead|wgpu.BufferUsageCopyDst)
 	ph.SetStagingBuffer(stagingBuf)
+}
+
+// initFluid creates GPU buffers, bind groups, and compute pipelines for the
+// fluid PBF solver. Called lazily on the first PrepareCompute after a fluid
+// handler is attached so staged AddParticles writes have a destination buffer.
+// Follows the same InitBindGroup + shared buffer + pipeline registration
+// pattern used by initPhysics. All fluid shaders use the canonical binding
+// indices directly, so no per-stage binding remapping is required.
+func (s *scene) initFluid() {
+	s.buildInjectionMap()
+	fl := s.fluidHandler
+
+	type stageEntry struct {
+		name string
+		path string
+	}
+
+	stages := []stageEntry{
+		{"spawn", "engine/physics/fluid/assets/fluid-spawn.wgsl"},
+		{"dispatch_args", "engine/physics/fluid/assets/fluid-dispatch-args.wgsl"},
+		{"predict", "engine/physics/fluid/assets/fluid-predict.wgsl"},
+		{"grid_clear", "engine/physics/fluid/assets/fluid-grid-clear.wgsl"},
+		{"grid_count", "engine/physics/fluid/assets/fluid-grid-count.wgsl"},
+		{"grid_scan", "engine/physics/fluid/assets/fluid-grid-scan.wgsl"},
+		{"grid_block_offsets", "engine/physics/fluid/assets/fluid-grid-block-offsets.wgsl"},
+		{"grid_finalize", "engine/physics/fluid/assets/fluid-grid-finalize.wgsl"},
+		{"grid_scatter", "engine/physics/fluid/assets/fluid-grid-scatter.wgsl"},
+		{"neighbor_build", "engine/physics/fluid/assets/fluid-neighbor-build.wgsl"},
+		{"density", "engine/physics/fluid/assets/fluid-density.wgsl"},
+		{"correct", "engine/physics/fluid/assets/fluid-correct.wgsl"},
+		{"apply_correct", "engine/physics/fluid/assets/fluid-apply-correct.wgsl"},
+		{"velocity", "engine/physics/fluid/assets/fluid-velocity.wgsl"},
+		{"wave_inject", "engine/physics/fluid/assets/fluid-wave-inject.wgsl"},
+		{"boundary", "engine/physics/fluid/assets/fluid-boundary.wgsl"},
+		{"despawn", "engine/physics/fluid/assets/fluid-despawn.wgsl"},
+		{"wave_step", "engine/physics/fluid/assets/fluid-wave-step.wgsl"},
+		{"surface_bounds_reset", "engine/physics/fluid/assets/fluid-surface-bounds-reset.wgsl"},
+		{"surface_bounds_reduce", "engine/physics/fluid/assets/fluid-surface-bounds-reduce.wgsl"},
+		{"surface_density", "engine/physics/fluid/assets/fluid-surface-density.wgsl"},
+		{"surface_smooth_x", "engine/physics/fluid/assets/fluid-surface-smooth-x.wgsl"},
+		{"surface_smooth", "engine/physics/fluid/assets/fluid-surface-smooth.wgsl"},
+		{"surface_gradient", "engine/physics/fluid/assets/fluid-surface-gradient.wgsl"},
+		{"surface_mesh", "engine/physics/fluid/assets/fluid-surface-mesh.wgsl"},
+		{"surface_mesh_finalize", "engine/physics/fluid/assets/fluid-surface-mesh-finalize.wgsl"},
+	}
+	if s.physicsHandler != nil {
+		stages = append(stages, stageEntry{"coupling", "engine/physics/fluid/assets/fluid-coupling.wgsl"})
+	}
+
+	shaders := make(map[string]shader.Shader, len(stages))
+	for _, st := range stages {
+		shaders[st.name] = shader.NewShader("fluid_"+st.name, shader.ShaderTypeCompute, st.path, shader.WithInjections(s.injections))
+	}
+
+	// minSampleBytes enforces a minimum of one sample (4 bytes) for sample-based
+	// bindings whose sample count may legitimately be 0.
+	minSampleBytes := func(samples int) uint64 {
+		if samples < 1 {
+			samples = 1
+		}
+		return uint64(samples) * 4
+	}
+
+	// createFluidBuffer creates an individual shared fluid buffer with the given
+	// usage (always OR'd with CopyDst so staged writes can upload to it) and
+	// registers it on the shared provider at the given binding.
+	createFluidBuffer := func(binding int, size uint64, usage wgpu.BufferUsage) *wgpu.Buffer {
+		if size < 4 {
+			size = 4
+		}
+		buf := s.r.CreateBuffer(fmt.Sprintf("fluid_buffer_%d", binding), size, usage|wgpu.BufferUsageCopyDst)
+		fl.Buffers().SetBuffer(binding, buf)
+		return buf
+	}
+
+	// Create every fluid-owned canonical buffer explicitly rather than building a
+	// single union bind group layout across all stages. A union layout would
+	// contain 17 storage buffers and exceed the per-stage storage buffer limit
+	// (8). Each buffer is created independently and later wired into each stage's
+	// bind group by binding index. External physics bindings (18 and 19) are
+	// intentionally not created here.
+	createFluidBuffer(fluid.BindingParticles, uint64(fl.MaxParticles())*uint64((&fluid.GPUFluidParticle{}).Size()), wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingGlobals, uint64((&fluid.GPUFluidGlobals{}).Size()), wgpu.BufferUsageUniform)
+	createFluidBuffer(fluid.BindingFluidTuningParams, uint64((&fluid.GPUFluidTuningParams{}).Size()), wgpu.BufferUsageUniform)
+	createFluidBuffer(fluid.BindingGridParams, uint64((&fluid.GPUFluidGridParams{}).Size()), wgpu.BufferUsageUniform)
+	createFluidBuffer(fluid.BindingGridCounts, uint64(fl.MaxGridCells())*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingGridStart, uint64(fl.MaxGridCells())*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingGridCursor, uint64(fl.MaxGridCells())*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSortedIndices, uint64(fl.MaxParticles())*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingDeltaPos, uint64(fl.MaxParticles())*16, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingGridBlockSums, uint64((fl.MaxGridCells()+255)/256)*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingStaticSDF, minSampleBytes(fl.StaticSDFSampleCount()), wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingStaticSDFParams, uint64((&fluid.GPUFluidSDFParams{}).Size()), wgpu.BufferUsageUniform)
+	createFluidBuffer(fluid.BindingHeightmap, minSampleBytes(fl.HeightmapSampleCount()), wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingHeightmapParams, uint64((&fluid.GPUFluidHeightmapParams{}).Size()), wgpu.BufferUsageUniform)
+	createFluidBuffer(fluid.BindingSources, uint64(fl.MaxSources())*uint64((&fluid.GPUFluidSource{}).Size()), wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingFreeList, uint64(fl.MaxParticles())*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingLifecycleCounters, 16, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingBodySDFHeaders, uint64(fl.MaxFluidBodies())*uint64((&fluid.GPUFluidBodySDFHeader{}).Size()), wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingBodySDFAtlas, minSampleBytes(fl.BodySDFAtlasSampleCount()), wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSurfaceParams, uint64((&fluid.GPUFluidSurfaceParams{}).Size()), wgpu.BufferUsageUniform)
+	createFluidBuffer(fluid.BindingSurfaceDensity, minSampleBytes(fl.SurfaceNodeCount()), wgpu.BufferUsageStorage)
+	surfaceNodeCount := fl.SurfaceNodeCount()
+	if surfaceNodeCount < 1 {
+		surfaceNodeCount = 1
+	}
+	createFluidBuffer(fluid.BindingSurfaceGradients, uint64(surfaceNodeCount)*16, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSurfaceSmoothedDensity, uint64(surfaceNodeCount)*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSurfaceVertices, uint64(fl.MaxSurfaceVertices())*64, wgpu.BufferUsageStorage|wgpu.BufferUsageVertex)
+	createFluidBuffer(fluid.BindingSurfaceIndirect, 20, wgpu.BufferUsageStorage|wgpu.BufferUsageIndirect)
+	createFluidBuffer(fluid.BindingGhostFraction, uint64(fl.MaxParticles())*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingDispatchArgs, 16, wgpu.BufferUsageStorage|wgpu.BufferUsageIndirect)
+	createFluidBuffer(fluid.BindingNeighborList, uint64(fl.MaxParticles())*uint64(fluid.NeighborListCapacity)*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingNeighborCounts, uint64(fl.MaxParticles())*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSurfaceWaveState, uint64(fluid.MaxSurfaceWaveCells)*3*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSurfaceWaveParams, uint64((&fluid.GPUFluidWaveParams{}).Size()), wgpu.BufferUsageUniform)
+	createFluidBuffer(fluid.BindingSurfaceWaveImpulse, uint64(fluid.MaxSurfaceWaveCells)*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSurfaceBounds, 32, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSurfaceMask, uint64(surfaceNodeCount)*4, wgpu.BufferUsageStorage)
+	createFluidBuffer(fluid.BindingSurfaceIndirectAir, 20, wgpu.BufferUsageStorage|wgpu.BufferUsageIndirect)
+
+	// Zero-initialize the wave state and impulse buffers. GPU buffers are not
+	// guaranteed initialized; garbage in the first rotation produced excessive
+	// rendering cost before the first wave step wrote valid height data.
+	waveStateBuf := fl.Buffers().Buffer(fluid.BindingSurfaceWaveState)
+	s.r.WriteRawBuffer(waveStateBuf, 0, make([]byte, uint64(fluid.MaxSurfaceWaveCells)*3*4))
+	waveImpulseBuf := fl.Buffers().Buffer(fluid.BindingSurfaceWaveImpulse)
+	s.r.WriteRawBuffer(waveImpulseBuf, 0, make([]byte, uint64(fluid.MaxSurfaceWaveCells)*4))
+
+	// Zero-initialize the tuning uniform so a skipped default tuning write (all
+	// values zero) still reads zeros on the GPU. The fluid solver only stages a
+	// tuning upload when at least one tuning value is nonzero.
+	tuningBuf := fl.Buffers().Buffer(fluid.BindingFluidTuningParams)
+	s.r.WriteRawBuffer(tuningBuf, 0, make([]byte, uint64((&fluid.GPUFluidTuningParams{}).Size())))
+
+	// Configure the fluid surface mesh provider. The surface_density and
+	// surface_mesh compute stages write vertices into the surface vertex buffer
+	// and the indirect draw args consumed by the lit render pipeline. The index
+	// buffer is an identity sequence (0..MaxSurfaceVertices-1) so the compute
+	// stages can drive draws purely through IndexCount.
+	vertexBuf := fl.Buffers().Buffer(fluid.BindingSurfaceVertices)
+	indexBuf := s.r.CreateBuffer("fluid_surface_indices", uint64(fl.MaxSurfaceVertices())*4, wgpu.BufferUsageIndex|wgpu.BufferUsageCopyDst)
+	indexData := make([]byte, fl.MaxSurfaceVertices()*4)
+	for i := 0; i < fl.MaxSurfaceVertices(); i++ {
+		binary.LittleEndian.PutUint32(indexData[i*4:(i+1)*4], uint32(i))
+	}
+	s.r.WriteRawBuffer(indexBuf, 0, indexData)
+
+	meshProvider := fl.SurfaceMeshProvider()
+	meshProvider.SetVertexBuffer(vertexBuf)
+	meshProvider.SetIndexBuffer(indexBuf)
+	meshProvider.SetIndexCount(fl.MaxSurfaceVertices())
+
+	// Zero the indirect draw args for both buckets. After reset the pool and air
+	// draws are empty (IndexCount = 0, InstanceCount = 0) until the
+	// surface_mesh/finalize dispatch fills them.
+	s.r.WriteBuffers([]bind_group_provider.BufferWrite{
+		{Provider: fl.Buffers(), Binding: fluid.BindingSurfaceIndirect, Offset: 0, Data: make([]byte, 20)},
+		{Provider: fl.Buffers(), Binding: fluid.BindingSurfaceIndirectAir, Offset: 0, Data: make([]byte, 20)},
+	})
+
+	// Create the fluid surface identity instance bind group for the lit vertex
+	// shader's group 1 (instance data). The mesh renders with an identity model
+	// matrix and zero instance flags.
+	fluidLitVert := shader.NewShader("fluid_surface_vert", shader.ShaderTypeVertex, "engine/light/assets/lit-vert.wgsl", shader.WithInjections(s.injections))
+	instanceBGP := bind_group_provider.NewBindGroupProvider("fluid_surface_instance")
+	if err := s.r.InitBindGroup(instanceBGP, fluidLitVert.BindGroupLayoutDescriptor(1), nil, map[int]uint64{0: uint64((&animator.GPUInstanceData{}).Size())}); err != nil {
+		panic(fmt.Sprintf("scene: failed to init fluid surface instance BGP: %v", err))
+	}
+	instanceData := animator.GPUInstanceData{Model: [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}
+	s.r.WriteRawBuffer(instanceBGP.Buffer(0), 0, instanceData.Marshal())
+	s.fluidSurfaceInstanceBGP = instanceBGP
+
+	// Create the fluid surface identity shadow bind group for the shadow depth
+	// vertex shader's group 1 (animation data). The mesh renders with unit scale
+	// and zero rotation/translation in the shadow pass.
+	fluidShadowVert := shader.NewShader("fluid_surface_shadow_vert", shader.ShaderTypeVertex, "engine/light/assets/shadow-depth-vert.wgsl", shader.WithInjections(s.injections))
+	shadowBGP := bind_group_provider.NewBindGroupProvider("fluid_surface_shadow_instance")
+	if err := s.r.InitBindGroup(shadowBGP, fluidShadowVert.BindGroupLayoutDescriptor(1), nil, map[int]uint64{0: uint64((&animator.GPUAnimationData{}).Size())}); err != nil {
+		panic(fmt.Sprintf("scene: failed to init fluid surface shadow BGP: %v", err))
+	}
+	shadowData := animator.GPUAnimationData{Scale: [3]float32{1, 1, 1}}
+	s.r.WriteRawBuffer(shadowBGP.Buffer(0), 0, shadowData.Marshal())
+	s.fluidSurfaceShadowBGP = shadowBGP
+
+	fluidShadowDepthVert := shader.NewShader("fluid_surface_shadow_depth_vert", shader.ShaderTypeVertex, "engine/light/assets/shadow-depth-fluid-vert.wgsl", shader.WithInjections(s.injections))
+	fluidShadowPipe := pipeline.NewPipeline("fluid_surface_shadow_depth", pipeline.PipelineTypeRender,
+		pipeline.WithVertexShader(fluidShadowDepthVert),
+		pipeline.WithCullMode(wgpu.CullModeNone),
+	)
+	if err := s.r.RegisterShadowDepthPipeline(fluidShadowPipe); err != nil {
+		panic(fmt.Sprintf("scene: failed to register fluid surface shadow depth pipeline: %v", err))
+	}
+	s.fluidSurfaceShadowKey = fluidShadowPipe.PipelineKey()
+
+	// Create the fluid surface water material and register the lit render pipeline.
+	fluidLitFrag := shader.NewShader("fluid_surface_frag", shader.ShaderTypeFragment, "engine/light/assets/lit-frag-csm.wgsl", shader.WithInjections(s.injections))
+	s.initFluidRefractionTextures()
+
+	// The wave overlay pool level, when configured, splits the translucent fluid
+	// forward draw into two layered passes: body/pool fragments below the split
+	// render first, then air/droplet fragments at/above it composite over them in
+	// a deterministic order.
+	var fluidSplitY float32
+	if levelProvider, ok := fl.(interface{ SurfaceWaveLevel() float32 }); ok {
+		if level := levelProvider.SurfaceWaveLevel(); level > 0 {
+			fluidSplitY = level + 0.5
+		}
+	}
+
+	waterMat := material.NewMaterial(
+		material.WithName("fluid_surface"),
+		material.WithPipelineKey("fluid_surface_lit"),
+		material.WithRoughness(0.15),
+		material.WithMetallic(0.0),
+	)
+	if err := s.initMaterialGPU(waterMat, fluidLitFrag, "fluid_surface_material"); err != nil {
+		panic(fmt.Sprintf("scene: failed to init fluid surface material: %v", err))
+	}
+	// The fluid surface opts out of screen-space contact shadows, which
+	// self-occlude on curved fluid surfaces; fluid self-shadowing is handled
+	// by the dedicated shadow caster depth bias pipeline. It also opts out of
+	// screen-space reflections, which otherwise sample the fluid G-Buffer and
+	// produce cell-grid artifacts.
+	// Fluid uses a cell-sized marching-tetrahedra shadow caster, so its
+	// receiving sample needs a full normal offset even at head-on sun angles
+	// (the shader's default max(1 - NdotL, 0) floor is zero when NdotL ~ 1).
+	// This suppresses cell-facet self-shadow acne on deforming surfaces while
+	// keeping the fluid as a normal CSM caster for other objects.
+	fluidMatParams := material.GPUMaterialParams{
+		AlphaCutoff:           waterMat.AlphaCutoff(),
+		ShadowNormalBiasScale: 1.5,
+		ContactShadowExcluded: 1.0,
+		ShadowNormalBiasFloor: 1.0,
+		SSRExcluded:           1.0,
+		FluidSurface:          1.0,
+		FluidClipMin:          -1e9,
+		FluidClipMax:          1e9,
+		BaseColor:             waterMat.BaseColor(),
+		Metallic:              waterMat.Metallic(),
+		Roughness:             waterMat.Roughness(),
+		UseMRTexture:          0,
+	}
+	if fluidSplitY > 0 {
+		fluidMatParams.FluidClipMax = fluidSplitY
+	}
+	s.r.WriteBuffers([]bind_group_provider.BufferWrite{{
+		Provider: waterMat.BindGroupProvider(),
+		Binding:  6,
+		Offset:   0,
+		Data:     fluidMatParams.Marshal(),
+	}})
+	fluidLitPipeline := pipeline.NewPipeline(waterMat.PipelineKey(), pipeline.PipelineTypeRender,
+		pipeline.WithVertexShader(fluidLitVert),
+		pipeline.WithFragmentShader(fluidLitFrag),
+		pipeline.WithBlendEnabled(true),
+		pipeline.WithDepthWriteEnabled(false),
+		pipeline.WithDepthCompare(wgpu.CompareFunctionEqual),
+		pipeline.WithCullMode(wgpu.CullModeBack))
+	if err := s.r.RegisterPipelines(fluidLitPipeline); err != nil {
+		panic(fmt.Sprintf("scene: failed to register fluid surface lit pipeline: %v", err))
+	}
+	s.fluidSurfaceMaterial = waterMat
+	s.fluidSurfaceLitKey = waterMat.PipelineKey()
+
+	// The air/droplet pass reuses the same lit pipeline (and therefore the same
+	// pipeline key) but clips fragments to at/above the split Y so the falling
+	// droplet and airborne splashes blend over the already-rendered pool.
+	if fluidSplitY > 0 {
+		airMat := material.NewMaterial(
+			material.WithName("fluid_surface_air"),
+			material.WithPipelineKey("fluid_surface_lit"),
+			material.WithRoughness(0.15),
+			material.WithMetallic(0.0),
+		)
+		if err := s.initMaterialGPU(airMat, fluidLitFrag, "fluid_surface_air_material"); err != nil {
+			panic(fmt.Sprintf("scene: failed to init fluid surface air material: %v", err))
+		}
+		airMatParams := material.GPUMaterialParams{
+			AlphaCutoff:           airMat.AlphaCutoff(),
+			ShadowNormalBiasScale: 1.5,
+			ContactShadowExcluded: 1.0,
+			ShadowNormalBiasFloor: 1.0,
+			SSRExcluded:           1.0,
+			FluidSurface:          2.0,
+			FluidClipMin:          fluidSplitY,
+			FluidClipMax:          1e9,
+			BaseColor:             airMat.BaseColor(),
+			Metallic:              airMat.Metallic(),
+			Roughness:             airMat.Roughness(),
+			UseMRTexture:          0,
+		}
+		s.r.WriteBuffers([]bind_group_provider.BufferWrite{{
+			Provider: airMat.BindGroupProvider(),
+			Binding:  6,
+			Offset:   0,
+			Data:     airMatParams.Marshal(),
+		}})
+		s.fluidSurfaceAirMaterial = airMat
+	}
+
+	// Register the per-bucket fluid depth prepass. The pool/air split is a
+	// height split and cannot order overlapping surfaces that fall in the same
+	// bucket, so the prepass writes the nearest depth for each bucket (Less,
+	// depth write) and the blended color pass then matches that depth exactly
+	// (Equal, no depth write) to avoid double-blending in arbitrary triangle
+	// order. Pool and air each get their own prepass draw so the layer order is
+	// preserved: pool color renders before air color.
+	fluidPrepassVert := shader.NewShader("fluid_surface_depth_prepass_vert", shader.ShaderTypeVertex, "engine/light/assets/fluid-depth-prepass-vert.wgsl", shader.WithInjections(s.injections))
+	fluidPrepassFrag := shader.NewShader("fluid_surface_depth_prepass_frag", shader.ShaderTypeFragment, "engine/light/assets/fluid-depth-prepass-frag.wgsl", shader.WithInjections(s.injections))
+	fluidPrepassPipe := pipeline.NewPipeline("fluid_surface_depth_prepass", pipeline.PipelineTypeRender,
+		pipeline.WithVertexShader(fluidPrepassVert),
+		pipeline.WithFragmentShader(fluidPrepassFrag),
+		pipeline.WithDepthWriteEnabled(true),
+		pipeline.WithDepthCompare(wgpu.CompareFunctionLess),
+		pipeline.WithCullMode(wgpu.CullModeBack),
+		pipeline.WithWriteMask(wgpu.ColorWriteMaskNone))
+	if err := s.r.RegisterPipelines(fluidPrepassPipe); err != nil {
+		panic(fmt.Sprintf("scene: failed to register fluid surface depth prepass pipeline: %v", err))
+	}
+	s.fluidSurfacePrepassKey = fluidPrepassPipe.PipelineKey()
+
+	// Prepass material bind groups contain only the material params uniform
+	// (binding 6), sharing the existing material parameter buffers.
+	prepassDesc := fluidPrepassFrag.BindGroupLayoutDescriptor(2)
+	poolPrepassBGP := bind_group_provider.NewBindGroupProvider("fluid_surface_prepass_pool_material")
+	poolPrepassBGP.SetBuffer(6, waterMat.BindGroupProvider().Buffer(6))
+	if err := s.r.InitBindGroup(poolPrepassBGP, prepassDesc, nil, nil); err != nil {
+		panic(fmt.Sprintf("scene: failed to init fluid pool prepass material BGP: %v", err))
+	}
+	s.fluidSurfacePrepassPoolBGP = poolPrepassBGP
+
+	if s.fluidSurfaceAirMaterial != nil {
+		airPrepassBGP := bind_group_provider.NewBindGroupProvider("fluid_surface_prepass_air_material")
+		airPrepassBGP.SetBuffer(6, s.fluidSurfaceAirMaterial.BindGroupProvider().Buffer(6))
+		if err := s.r.InitBindGroup(airPrepassBGP, prepassDesc, nil, nil); err != nil {
+			panic(fmt.Sprintf("scene: failed to init fluid air prepass material BGP: %v", err))
+		}
+		s.fluidSurfacePrepassAirBGP = airPrepassBGP
+	}
+
+	// Wire the shared fluid buffers from the buffers BGP into each per-stage BGP
+	// and create the bind groups. InitBindGroup skips buffer creation for
+	// bindings that already have a buffer set via SetBuffer. The spawn and
+	// coupling stages reference external physics buffers (rigid bodies and
+	// particles); when the physics handler is absent a dummy buffer is created
+	// via stage size overrides so the bind group layout stays valid.
+	ph := s.physicsHandler
+	for _, st := range stages {
+		sh := shaders[st.name]
+		bgp := fl.Bgp(st.name)
+		desc := sh.BindGroupLayoutDescriptor(0)
+		var stageSizeOverrides map[int]uint64
+		for _, entry := range desc.Entries {
+			switch int(entry.Binding) {
+			case fluid.BindingRigidBodies:
+				if ph != nil && ph.Buffers().Buffer(0) != nil {
+					bgp.SetBuffer(int(entry.Binding), ph.Buffers().Buffer(0))
+				} else {
+					if stageSizeOverrides == nil {
+						stageSizeOverrides = make(map[int]uint64)
+					}
+					stageSizeOverrides[int(entry.Binding)] = uint64((&physics.GPUBody{}).Size())
+				}
+			case fluid.BindingRigidParticles:
+				if ph != nil && ph.Buffers().Buffer(1) != nil {
+					bgp.SetBuffer(int(entry.Binding), ph.Buffers().Buffer(1))
+				} else {
+					if stageSizeOverrides == nil {
+						stageSizeOverrides = make(map[int]uint64)
+					}
+					stageSizeOverrides[int(entry.Binding)] = uint64((&physics.GPUParticle{}).Size())
+				}
+			default:
+				bgp.SetBuffer(int(entry.Binding), fl.Buffers().Buffer(int(entry.Binding)))
+			}
+		}
+		if err := s.r.InitBindGroup(bgp, desc, nil, stageSizeOverrides); err != nil {
+			panic(fmt.Sprintf("scene: failed to init fluid BGP %q: %v", st.name, err))
+		}
+	}
+
+	// Register compute pipelines and store their keys on the fluid handler.
+	for _, st := range stages {
+		sh := shaders[st.name]
+		p := pipeline.NewPipeline(sh.Key(), pipeline.PipelineTypeCompute, pipeline.WithComputeShader(sh))
+		if err := s.r.RegisterPipelines(p); err != nil {
+			panic(fmt.Sprintf("scene: failed to register fluid pipeline %q: %v", st.name, err))
+		}
+		fl.SetPipelineKey(st.name, p.PipelineKey())
+	}
+
+	// Rebind the lit SSAO group to the fluid surface gradient field and surface
+	// grid params so the forward lighting fragment shader can evaluate a smooth
+	// per-pixel normal for fluid fragments. The group was first created with
+	// fallback buffers by initSSAOLitBindGroup before fluid resources existed.
+	if s.lightHandler != nil {
+		if ssaoLitBGP := s.lightHandler.Bgp("ssao_lit"); ssaoLitBGP != nil {
+			ssaoLitBGP.SetBuffer(2, fl.Buffers().Buffer(fluid.BindingSurfaceGradients))
+			ssaoLitBGP.SetBuffer(3, fl.Buffers().Buffer(fluid.BindingSurfaceParams))
+			ssaoLitBGP.SetTextureView(4, s.fluidRefractionColorView)
+			ssaoLitBGP.SetTextureView(5, s.fluidRefractionDepthView)
+			desc := fluidLitFrag.BindGroupLayoutDescriptor(6)
+			if err := s.r.InitBindGroup(ssaoLitBGP, desc, nil, nil); err != nil {
+				panic(fmt.Sprintf("scene: failed to rebind fluid SSAO lit bind group: %v", err))
+			}
+		}
+	}
+
+	s.fluidInitialized = true
+}
+
+// initFluidField creates GPU buffers, bind groups, and compute pipelines for
+// the far-field shallow-water field solver. Called lazily on the first
+// PrepareCompute after a fluid field handler is attached and the local fluid
+// surface render pipeline is ready, so the staged initial state and globals
+// have a destination buffer. The far-field surface reuses the local fluid lit
+// and depth-prepass render pipelines with FluidSurface mode 3.
+func (s *scene) initFluidField() {
+	s.buildInjectionMap()
+
+	// The far-field surface reuses the local fluid render pipelines and
+	// instance bind group; return without initializing when they are not ready
+	// so this retries after the fluid handler initializes.
+	if s.fluidSurfaceLitKey == "" || s.fluidSurfaceInstanceBGP == nil || s.fluidSurfacePrepassKey == "" {
+		return
+	}
+	ff := s.fluidFieldHandler
+	if ff == nil {
+		return
+	}
+
+	// createFluidFieldBuffer creates an individual shared fluid-field buffer
+	// with the given usage (always OR'd with CopyDst so staged writes can
+	// upload to it) and registers it on the shared provider at the given
+	// binding.
+	createFluidFieldBuffer := func(binding int, size uint64, usage wgpu.BufferUsage) *wgpu.Buffer {
+		if size < 4 {
+			size = 4
+		}
+		buf := s.r.CreateBuffer(fmt.Sprintf("fluid_field_buffer_%d", binding), size, usage|wgpu.BufferUsageCopyDst)
+		ff.Buffers().SetBuffer(binding, buf)
+		return buf
+	}
+
+	createFluidFieldBuffer(fluid.BindingFluidFieldState, uint64(ff.CellCount())*2*16, wgpu.BufferUsageStorage)
+	createFluidFieldBuffer(fluid.BindingFluidFieldGlobals, uint64((&fluid.GPUFluidFieldGlobals{}).Size()), wgpu.BufferUsageUniform)
+	createFluidFieldBuffer(fluid.BindingFluidFieldVertices, uint64(ff.RenderVertexCount())*64, wgpu.BufferUsageStorage|wgpu.BufferUsageVertex)
+
+	// Configure the fluid-field render mesh provider. The mesh_update compute
+	// stage writes vertices into the vertex buffer; the index buffer is a static
+	// triangle grid over the render cells so the mesh can be drawn directly.
+	vertexBuf := ff.Buffers().Buffer(fluid.BindingFluidFieldVertices)
+	indexBuf := s.r.CreateBuffer("fluid_field_indices", uint64(ff.RenderIndexCount())*4, wgpu.BufferUsageIndex|wgpu.BufferUsageCopyDst)
+	renderNodesX := ff.RenderCellsX() + 1
+	renderNodesZ := ff.RenderCellsZ() + 1
+	indexData := make([]byte, ff.RenderIndexCount()*4)
+	idx := 0
+	for iz := 0; iz < renderNodesZ-1; iz++ {
+		for ix := 0; ix < renderNodesX-1; ix++ {
+			v00 := uint32(iz*renderNodesX + ix)
+			v10 := v00 + 1
+			v01 := v00 + uint32(renderNodesX)
+			v11 := v01 + 1
+			binary.LittleEndian.PutUint32(indexData[idx*4:(idx+1)*4], v00)
+			idx++
+			binary.LittleEndian.PutUint32(indexData[idx*4:(idx+1)*4], v01)
+			idx++
+			binary.LittleEndian.PutUint32(indexData[idx*4:(idx+1)*4], v10)
+			idx++
+			binary.LittleEndian.PutUint32(indexData[idx*4:(idx+1)*4], v10)
+			idx++
+			binary.LittleEndian.PutUint32(indexData[idx*4:(idx+1)*4], v01)
+			idx++
+			binary.LittleEndian.PutUint32(indexData[idx*4:(idx+1)*4], v11)
+			idx++
+		}
+	}
+	s.r.WriteRawBuffer(indexBuf, 0, indexData)
+
+	meshProvider := ff.MeshProvider()
+	meshProvider.SetVertexBuffer(vertexBuf)
+	meshProvider.SetIndexBuffer(indexBuf)
+	meshProvider.SetIndexCount(ff.RenderIndexCount())
+
+	// Drain and upload the initial staged fluid-field writes (initial state and
+	// globals) so the first dispatch reads valid data.
+	if writes := ff.StagedWriteData(); len(writes) > 0 {
+		s.r.WriteBuffers(writes)
+	}
+
+	// Create the shallow-water step and mesh update compute pipelines. Both
+	// stages share the fluid-field state/globals buffers; the mesh stage also
+	// writes the render vertex buffer at binding 2.
+	type stageEntry struct {
+		name string
+		path string
+	}
+	stages := []stageEntry{
+		{"swe_step", "engine/physics/fluid/assets/fluid-field-swe-step.wgsl"},
+		{"mesh_update", "engine/physics/fluid/assets/fluid-field-mesh.wgsl"},
+	}
+	shaders := make(map[string]shader.Shader, len(stages))
+	for _, st := range stages {
+		shaders[st.name] = shader.NewShader("fluid_field_"+st.name, shader.ShaderTypeCompute, st.path, shader.WithInjections(s.injections))
+	}
+	for _, st := range stages {
+		sh := shaders[st.name]
+		bgp := ff.Bgp(st.name)
+		desc := sh.BindGroupLayoutDescriptor(0)
+		for _, entry := range desc.Entries {
+			bgp.SetBuffer(int(entry.Binding), ff.Buffers().Buffer(int(entry.Binding)))
+		}
+		if err := s.r.InitBindGroup(bgp, desc, nil, nil); err != nil {
+			panic(fmt.Sprintf("scene: failed to init fluid field BGP %q: %v", st.name, err))
+		}
+	}
+	for _, st := range stages {
+		sh := shaders[st.name]
+		p := pipeline.NewPipeline(sh.Key(), pipeline.PipelineTypeCompute, pipeline.WithComputeShader(sh))
+		if err := s.r.RegisterPipelines(p); err != nil {
+			panic(fmt.Sprintf("scene: failed to register fluid field pipeline %q: %v", st.name, err))
+		}
+		ff.SetPipelineKey(st.name, p.PipelineKey())
+	}
+
+	// Create the far-field fluid material reusing the local fluid lit pipeline
+	// key. FluidSurface mode 3 selects the far-field branch in lit-frag-csm.wgsl,
+	// which keeps the vertex normal and per-vertex color/opacity and is never
+	// clipped by the local fluid wave-level split.
+	fluidLitFrag := shader.NewShader("fluid_field_surface_frag", shader.ShaderTypeFragment, "engine/light/assets/lit-frag-csm.wgsl", shader.WithInjections(s.injections))
+	fluidMat := material.NewMaterial(
+		material.WithName("fluid_field_surface"),
+		material.WithPipelineKey(s.fluidSurfaceLitKey),
+		// The heightfield has no resolved high-frequency ripples, so higher
+		// roughness avoids a blown-out mirror sun glint and spreads specular
+		// over the waves.
+		material.WithRoughness(0.34),
+		material.WithMetallic(0.0),
+	)
+	if err := s.initMaterialGPU(fluidMat, fluidLitFrag, "fluid_field_material"); err != nil {
+		panic(fmt.Sprintf("scene: failed to init fluid field surface material: %v", err))
+	}
+	// The far-field surface opts out of screen-space contact shadows and SSR,
+	// matching the local fluid surface, and uses FluidSurface mode 3 with the
+	// full Y range so it is never clipped by local wave-level splits.
+	fluidMatParams := material.GPUMaterialParams{
+		AlphaCutoff:           fluidMat.AlphaCutoff(),
+		ShadowNormalBiasScale: 1.5,
+		ContactShadowExcluded: 1.0,
+		ShadowNormalBiasFloor: 1.0,
+		SSRExcluded:           1.0,
+		FluidSurface:          3.0,
+		FluidClipMin:          -1e9,
+		FluidClipMax:          1e9,
+		BaseColor:             fluidMat.BaseColor(),
+		Metallic:              fluidMat.Metallic(),
+		Roughness:             fluidMat.Roughness(),
+		UseMRTexture:          0,
+	}
+	s.r.WriteBuffers([]bind_group_provider.BufferWrite{{
+		Provider: fluidMat.BindGroupProvider(),
+		Binding:  6,
+		Offset:   0,
+		Data:     fluidMatParams.Marshal(),
+	}})
+
+	// Prepass material bind group contains only the material params uniform
+	// (binding 6), sharing the far-field fluid material parameter buffer.
+	fluidFieldPrepassFrag := shader.NewShader("fluid_field_surface_depth_prepass_frag", shader.ShaderTypeFragment, "engine/light/assets/fluid-depth-prepass-frag.wgsl", shader.WithInjections(s.injections))
+	fluidFieldPrepassBGP := bind_group_provider.NewBindGroupProvider("fluid_field_prepass_material")
+	fluidFieldPrepassBGP.SetBuffer(6, fluidMat.BindGroupProvider().Buffer(6))
+	if err := s.r.InitBindGroup(fluidFieldPrepassBGP, fluidFieldPrepassFrag.BindGroupLayoutDescriptor(2), nil, nil); err != nil {
+		panic(fmt.Sprintf("scene: failed to init fluid field prepass material BGP: %v", err))
+	}
+
+	s.fluidFieldMaterial = fluidMat
+	s.fluidFieldPrepassBGP = fluidFieldPrepassBGP
+	s.fluidFieldInitialized = true
+}
+
+// dispatchFluidField advances the far-field shallow-water field by one fixed
+// timestep and dispatches its compute stages. The shallow-water step runs only
+// when at least one substep accumulated; the mesh update stage always runs so
+// the render mesh reflects the latest state.
+//
+// Parameters:
+//   - deltaTime: elapsed time since the last frame in seconds
+func (s *scene) dispatchFluidField(deltaTime float32) {
+	ff := s.fluidFieldHandler
+	if ff == nil || !s.fluidFieldInitialized {
+		return
+	}
+
+	fixedDt := float32(1.0 / 60.0)
+	if s.physicsHandler != nil {
+		if dt := s.physicsHandler.FixedDt(); dt > 0 {
+			fixedDt = dt
+		}
+	}
+
+	s.fluidFieldAccumulator += deltaTime
+	const maxSubsteps = 4
+	substeps := 0
+	for s.fluidFieldAccumulator >= fixedDt && substeps < maxSubsteps {
+		s.fluidFieldAccumulator -= fixedDt
+		substeps++
+	}
+	if s.fluidFieldAccumulator > fixedDt {
+		s.fluidFieldAccumulator = fixedDt
+	}
+
+	if substeps > 0 {
+		ff.Step(fixedDt, substeps)
+	}
+	if writes := ff.StagedWriteData(); len(writes) > 0 {
+		s.r.WriteBuffers(writes)
+	}
+
+	// fluidFieldGroups computes the number of work groups needed to cover
+	// itemCount invocations for the shader behind the given pipeline key. The
+	// workgroup size is read from the parsed WGSL source, not hardcoded.
+	fluidFieldGroups := func(pipeKey string, itemCount uint32) [3]uint32 {
+		pipe := s.r.Pipeline(pipeKey)
+		if pipe == nil {
+			return [3]uint32{1, 1, 1}
+		}
+		shdr := pipe.Shader(shader.ShaderTypeCompute)
+		if shdr == nil {
+			return [3]uint32{1, 1, 1}
+		}
+		wgSize := shdr.WorkgroupSize()
+		xSize := wgSize[0]
+		if xSize == 0 {
+			xSize = 1
+		}
+		groups := (itemCount + xSize - 1) / xSize
+		if groups == 0 {
+			groups = 1
+		}
+		return [3]uint32{groups, 1, 1}
+	}
+
+	if substeps > 0 {
+		sweKey := ff.PipelineKey("swe_step")
+		s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+			{PipelineKey: sweKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ff.Bgp("swe_step")}}, WorkGroupCount: fluidFieldGroups(sweKey, uint32(ff.CellCount()))},
+		})
+	}
+	meshKey := ff.PipelineKey("mesh_update")
+	s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+		{PipelineKey: meshKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ff.Bgp("mesh_update")}}, WorkGroupCount: fluidFieldGroups(meshKey, uint32(ff.RenderVertexCount()))},
+	})
 }
 
 // initPhysicsSyncGroup creates a per-animator sync bind group provider for the
@@ -2813,12 +4017,14 @@ func (s *scene) createBoneParticleUpdateGroup(anim animator.Animator, bodyIndex 
 		panic(fmt.Sprintf("scene: failed to init bone particle update BGP: %v", err))
 	}
 
-	// Upload the constant params uniform (does not change frame-to-frame).
-	paramsData := make([]byte, 16)
+	// Upload the initial params uniform; bytes 16..31 hold delta_time (f32) and
+	// three padding u32s that are updated per frame in PrepareCompute.
+	paramsData := make([]byte, 32)
 	binary.LittleEndian.PutUint32(paramsData[0:4], particleStart)
 	binary.LittleEndian.PutUint32(paramsData[4:8], particleCount)
 	binary.LittleEndian.PutUint32(paramsData[8:12], boneCount)
 	binary.LittleEndian.PutUint32(paramsData[12:16], instanceIndex)
+	// bytes 16..31 are delta_time (f32) + 3 padding u32s; updated per frame in PrepareCompute.
 	s.r.WriteBuffers([]bind_group_provider.BufferWrite{
 		{Provider: bgp, Binding: 3, Offset: 0, Data: paramsData},
 	})
@@ -2829,6 +4035,141 @@ func (s *scene) createBoneParticleUpdateGroup(anim animator.Animator, bodyIndex 
 		particleCount: particleCount,
 		boneCount:     boneCount,
 		instanceIndex: instanceIndex,
+	})
+}
+
+// createMeshColliderUpdateGroup sets up per-skinned-collider bind group providers
+// for the mesh-collider-skin and mesh-collider-refit compute shaders. The skin BGP
+// wires the shared collider_data buffer from the physics handler (binding 8) with
+// the scratch_matrices (binding 5), model_data (binding 6), and bone_data (binding 2)
+// buffers from the Animator's compute bind group. A small uniform at binding 1
+// carries the collider id, bone count, and animator instance index. The refit BGP
+// binds only the collider_data buffer and its own params uniform. Caller must hold
+// s.mu write lock.
+//
+// Parameters:
+//   - anim: the skeletal Animator owning the bone matrices
+//   - colliderID: the mesh collider ID returned by RegisterMeshCollider
+//   - mdl: the Model with skeleton data (for bone count)
+//   - instanceIndex: the Animator instance slot for scratch_matrices indexing
+func (s *scene) createMeshColliderUpdateGroup(anim animator.Animator, colliderID int, mdl model.Model, instanceIndex uint32) {
+	ph := s.physicsHandler
+
+	triangles, nodes, ok := ph.MeshColliderSizes(colliderID)
+	if !ok || triangles == 0 || nodes == 0 {
+		return
+	}
+
+	boneCount := uint32(len(mdl.Skeleton().Bones))
+	if boneCount == 0 {
+		return
+	}
+
+	// scratch_matrices lives at binding 5, model_data at binding 6, and
+	// bone_data at binding 2 in the skeletal-compute shader's BGP. These are
+	// manually-declared WGSL bindings (no @oxy:group annotation).
+	const scratchBinding = 5
+	const modelDataBinding = 6
+	const boneDataBinding = 2
+
+	currentSlot := s.r.CurrentFrameSlot()
+
+	skinLabel := fmt.Sprintf("mesh_collider_skin_%d", len(s.meshColliderUpdateGroups))
+	skinBGP := bind_group_provider.NewBindGroupProvider(skinLabel)
+
+	refitLabel := fmt.Sprintf("mesh_collider_refit_%d", len(s.meshColliderUpdateGroups))
+	refitBGP := bind_group_provider.NewBindGroupProvider(refitLabel)
+
+	// Resolve the pipeline shaders for their bind group layout descriptors.
+	skinKey := ph.PipelineKey("collider_skin")
+	skinPipe := s.r.Pipeline(skinKey)
+	if skinPipe == nil {
+		panic("scene: collider_skin pipeline not registered")
+	}
+	skinDesc := skinPipe.Shader(shader.ShaderTypeCompute).BindGroupLayoutDescriptor(0)
+
+	refitKey := ph.PipelineKey("collider_refit")
+	refitPipe := s.r.Pipeline(refitKey)
+	if refitPipe == nil {
+		panic("scene: collider_refit pipeline not registered")
+	}
+	refitDesc := refitPipe.Shader(shader.ShaderTypeCompute).BindGroupLayoutDescriptor(0)
+
+	animCompute := anim.ComputeBindGroupProvider()
+
+	// Grab the animator buffers for both frame slots. scratch_matrices is shared
+	// across slots; model_data and bone_data are per-slot.
+	animCompute.SetSlot(0)
+	scratch := animCompute.Buffer(scratchBinding)
+	model0 := animCompute.Buffer(modelDataBinding)
+	bone0 := animCompute.Buffer(boneDataBinding)
+	animCompute.SetSlot(1)
+	model1 := animCompute.Buffer(modelDataBinding)
+	bone1 := animCompute.Buffer(boneDataBinding)
+	animCompute.SetSlot(currentSlot)
+
+	colliderBuf := ph.Buffers().Buffer(8)
+
+	// Initialize skin BGP slot 0, letting InitBindGroup create the params uniform.
+	skinBGP.SetSlot(0)
+	skinBGP.SetBuffer(0, colliderBuf)
+	skinBGP.SetBuffer(2, scratch)
+	skinBGP.SetBuffer(3, model0)
+	skinBGP.SetBuffer(4, bone0)
+	if err := s.r.InitBindGroup(skinBGP, skinDesc, nil, nil); err != nil {
+		panic(fmt.Sprintf("scene: failed to init mesh collider skin BGP: %v", err))
+	}
+	paramsBuf := skinBGP.Buffer(1)
+
+	// Initialize skin BGP slot 1 sharing the params uniform across both slots.
+	skinBGP.SetSlot(1)
+	skinBGP.SetBuffer(0, colliderBuf)
+	skinBGP.SetBuffer(1, paramsBuf)
+	skinBGP.SetBuffer(2, scratch)
+	skinBGP.SetBuffer(3, model1)
+	skinBGP.SetBuffer(4, bone1)
+	if err := s.r.InitBindGroup(skinBGP, skinDesc, nil, nil); err != nil {
+		panic(fmt.Sprintf("scene: failed to init mesh collider skin BGP slot 1: %v", err))
+	}
+
+	// Initialize refit BGP slots, sharing its own params uniform across slots.
+	refitBGP.SetSlot(0)
+	refitBGP.SetBuffer(0, colliderBuf)
+	if err := s.r.InitBindGroup(refitBGP, refitDesc, nil, nil); err != nil {
+		panic(fmt.Sprintf("scene: failed to init mesh collider refit BGP: %v", err))
+	}
+	refitParams := refitBGP.Buffer(1)
+	refitBGP.SetSlot(1)
+	refitBGP.SetBuffer(0, colliderBuf)
+	refitBGP.SetBuffer(1, refitParams)
+	if err := s.r.InitBindGroup(refitBGP, refitDesc, nil, nil); err != nil {
+		panic(fmt.Sprintf("scene: failed to init mesh collider refit BGP slot 1: %v", err))
+	}
+
+	// Write the ColliderUpdateParams uniform for both providers. The params
+	// buffers are shared across frame slots, so one write per provider covers
+	// both slots.
+	paramsData := make([]byte, 16)
+	binary.LittleEndian.PutUint32(paramsData[0:4], uint32(colliderID))
+	binary.LittleEndian.PutUint32(paramsData[4:8], boneCount)
+	binary.LittleEndian.PutUint32(paramsData[8:12], instanceIndex)
+	s.r.WriteBuffers([]bind_group_provider.BufferWrite{
+		{Provider: skinBGP, Binding: 1, Offset: 0, Data: paramsData},
+		{Provider: refitBGP, Binding: 1, Offset: 0, Data: paramsData},
+	})
+
+	// Restore active slots on the new providers.
+	skinBGP.SetSlot(currentSlot)
+	refitBGP.SetSlot(currentSlot)
+
+	s.meshColliderUpdateGroups = append(s.meshColliderUpdateGroups, &meshColliderUpdateGroup{
+		skinBGP:       skinBGP,
+		refitBGP:      refitBGP,
+		colliderID:    uint32(colliderID),
+		boneCount:     boneCount,
+		instanceIndex: instanceIndex,
+		triCount:      triangles,
+		nodeCount:     nodes,
 	})
 }
 
@@ -2872,6 +4213,14 @@ func (s *scene) initMaterialGPU(mat material.Material, fragmentShader shader.Sha
 
 	if len(materialGroups) == 0 {
 		return nil
+	}
+
+	if s.materialGPUStates == nil {
+		s.materialGPUStates = make(map[material.Material]*materialGPUState)
+	}
+	state := &materialGPUState{
+		providerName:   providerName,
+		fragmentShader: fragmentShader,
 	}
 
 	// Sort group indices so the lowest group (typically the texture group) becomes the
@@ -3020,6 +4369,18 @@ func (s *scene) initMaterialGPU(mat material.Material, fragmentShader shader.Sha
 				break
 			}
 		}
+
+		bindingRolesCopy := make(map[int]shader.AnnotationArg, len(gi.bindingRoles))
+		for binding, role := range gi.bindingRoles {
+			bindingRolesCopy[binding] = role
+		}
+		state.groups = append(state.groups, materialGroupGPUState{
+			groupIdx:      groupIdx,
+			provider:      provider,
+			bindingRoles:  bindingRolesCopy,
+			paramsBinding: paramsBinding,
+		})
+
 		var sizeOverrides map[int]uint64
 		if paramsBinding >= 0 {
 			sizeOverrides = map[int]uint64{
@@ -3032,10 +4393,8 @@ func (s *scene) initMaterialGPU(mat material.Material, fragmentShader shader.Sha
 		}
 
 		if paramsBinding >= 0 {
-			params := material.GPUMaterialParams{AlphaCutoff: mat.AlphaCutoff()}
-			s.r.WriteBuffers([]bind_group_provider.BufferWrite{
-				{Provider: provider, Binding: paramsBinding, Offset: 0, Data: params.Marshal()},
-			})
+			write := mat.InitializeParamsTarget(provider, paramsBinding)
+			s.r.WriteBuffers([]bind_group_provider.BufferWrite{write})
 		}
 
 		// First material group becomes the primary BindGroupProvider for backward compat.
@@ -3046,7 +4405,241 @@ func (s *scene) initMaterialGPU(mat material.Material, fragmentShader shader.Sha
 		mat.SetProvider(groupIdx, provider)
 	}
 
+	s.materialGPUStates[mat] = state
 	return nil
+}
+
+// refreshMaterialTextures re-uploads the material's diffuse, normal, and
+// metallic-roughness texture bindings (or their fallback textures when a texture
+// is nil), rebuilds the affected material bind groups in place, and uploads the
+// material's scalar params including UseMRTexture. The material must have been
+// initialized on this scene via initMaterialGPU. The caller must hold s.mu.
+//
+// Parameters:
+//   - mat: the material whose textures to replace
+//
+// Returns:
+//   - error: an error if the material is not initialized, a texture fails to
+//     decode, or GPU resource replacement fails
+func (s *scene) refreshMaterialTextures(mat material.Material) error {
+	state := s.materialGPUStates[mat]
+	if state == nil {
+		return fmt.Errorf("scene: material %q is not initialized on this scene", mat.Name())
+	}
+
+	// Read the current texture pointers once so the refresh observes a
+	// consistent snapshot of the material's texture slots.
+	textures := map[shader.AnnotationArg]*common.ImportedTexture{
+		shader.AnnotationArgDiffuseTexture:           mat.DiffuseTexture(),
+		shader.AnnotationArgNormalTexture:            mat.NormalTexture(),
+		shader.AnnotationArgMetallicRoughnessTexture: mat.MetallicRoughnessTexture(),
+	}
+
+	// Default sampler settings, matching the fallback sampler created by
+	// initMaterialGPU for bindings without explicit SamplerData.
+	defaultSampler := common.SamplerStagingData{
+		AddressModeU:  wgpu.AddressModeRepeat,
+		AddressModeV:  wgpu.AddressModeRepeat,
+		AddressModeW:  wgpu.AddressModeRepeat,
+		MagFilter:     wgpu.FilterModeLinear,
+		MinFilter:     wgpu.FilterModeLinear,
+		MipmapFilter:  wgpu.MipmapFilterModeLinear,
+		LodMinClamp:   0,
+		LodMaxClamp:   32,
+		MaxAnisotropy: 1,
+	}
+
+	// Texture role → paired sampler role, matching initMaterialGPU.
+	samplerRoleByTexture := map[shader.AnnotationArg]shader.AnnotationArg{
+		shader.AnnotationArgDiffuseTexture:           shader.AnnotationArgDiffuseSampler,
+		shader.AnnotationArgNormalTexture:            shader.AnnotationArgNormalSampler,
+		shader.AnnotationArgMetallicRoughnessTexture: shader.AnnotationArgMetallicRoughnessSampler,
+	}
+	textureRoleBySampler := make(map[shader.AnnotationArg]shader.AnnotationArg, len(samplerRoleByTexture))
+	for texRole, samplerRole := range samplerRoleByTexture {
+		textureRoleBySampler[samplerRole] = texRole
+	}
+
+	for _, group := range state.groups {
+		descriptor := state.fragmentShader.BindGroupLayoutDescriptor(group.groupIdx)
+
+		roleToBinding := make(map[shader.AnnotationArg]int)
+		for binding, role := range group.bindingRoles {
+			roleToBinding[role] = binding
+		}
+
+		// Pre-decode every non-nil material texture bound by this group before
+		// any GPU state is mutated, so a decode failure aborts without a
+		// partially-updated bind group.
+		decoded := make(map[shader.AnnotationArg]common.TextureStagingData)
+		for texRole, tex := range textures {
+			if tex == nil {
+				continue
+			}
+			if _, bound := roleToBinding[texRole]; !bound {
+				continue
+			}
+			pixels, width, height, err := tex.Decode()
+			if err != nil {
+				return fmt.Errorf("scene: failed to decode %s texture for material %q: %w", texRole, mat.Name(), err)
+			}
+			isLinear := texRole == shader.AnnotationArgNormalTexture || texRole == shader.AnnotationArgMetallicRoughnessTexture
+			decoded[texRole] = common.TextureStagingData{
+				Pixels: pixels,
+				Width:  width,
+				Height: height,
+				Linear: isLinear,
+			}
+		}
+
+		// Build the replacement staging data and capture the resources being
+		// replaced before mutating the provider.
+		textureStaging := make(map[int]common.TextureStagingData)
+		samplerStaging := make(map[int]common.SamplerStagingData)
+		oldBindGroup := group.provider.BindGroup()
+		oldTextureViews := make(map[int]*wgpu.TextureView)
+		oldSamplers := make(map[int]*wgpu.Sampler)
+
+		for _, entry := range descriptor.Entries {
+			binding := int(entry.Binding)
+			isTexture := entry.Texture.SampleType != wgpu.TextureSampleTypeBindingNotUsed
+			isSampler := entry.Sampler.Type != wgpu.SamplerBindingTypeBindingNotUsed
+
+			if isTexture {
+				oldTextureViews[binding] = group.provider.TextureView(binding)
+				role := group.bindingRoles[binding]
+				if staging, ok := decoded[role]; ok {
+					textureStaging[binding] = staging
+				} else {
+					textureStaging[binding] = fallbackTextureStaging(role, mat)
+				}
+			} else if isSampler {
+				oldSamplers[binding] = group.provider.Sampler(binding)
+				role := group.bindingRoles[binding]
+				samplerData := defaultSampler
+				if texRole, ok := textureRoleBySampler[role]; ok {
+					if tex := textures[texRole]; tex != nil && tex.SamplerData != nil {
+						samplerData = *tex.SamplerData
+					}
+				}
+				samplerStaging[binding] = samplerData
+			}
+		}
+
+		// Install the new texture views and samplers on the existing provider.
+		// On any failure the old bind group remains the active one and still
+		// references the captured old resources, so releasing them here would be
+		// unsafe; the caller receives the wrapped error instead.
+		for _, entry := range descriptor.Entries {
+			binding := int(entry.Binding)
+			if staging, ok := textureStaging[binding]; ok {
+				if err := s.r.InitTextureView(group.provider, binding, staging); err != nil {
+					return fmt.Errorf("scene: failed to replace texture view at binding %d for material %q: %w", binding, mat.Name(), err)
+				}
+			}
+			if samplerData, ok := samplerStaging[binding]; ok {
+				if err := s.r.InitSampler(group.provider, binding, samplerData); err != nil {
+					return fmt.Errorf("scene: failed to replace sampler at binding %d for material %q: %w", binding, mat.Name(), err)
+				}
+			}
+		}
+
+		var sizeOverrides map[int]uint64
+		if group.paramsBinding >= 0 {
+			sizeOverrides = map[int]uint64{
+				group.paramsBinding: uint64((&material.GPUMaterialParams{}).Size()),
+			}
+		}
+
+		if err := s.r.InitBindGroup(group.provider, descriptor, nil, sizeOverrides); err != nil {
+			return fmt.Errorf("scene: failed to rebuild material bind group %d for material %q: %w", group.groupIdx, mat.Name(), err)
+		}
+
+		// The replacement bind group is now live on the provider. Release the
+		// replaced resources in dependency order: bind group, then texture
+		// views, then samplers.
+		releaseMaterialGPUResources(oldBindGroup, oldTextureViews, oldSamplers)
+	}
+
+	// Upload scalar params plus the UseMRTexture flag. The partial writes update
+	// only the material surface ranges, preserving renderer flags at offsets 4-31.
+	if writes := mat.ParamsWrites(); len(writes) > 0 {
+		s.r.WriteBuffers(writes)
+	}
+
+	return nil
+}
+
+// fallbackTextureStaging builds a 1×1 fallback texture staging buffer for a
+// material texture binding that has no user-supplied texture. Normal maps fall
+// back to a flat tangent-space normal, metallic-roughness falls back to the
+// material's scalar roughness/metallic encoded into the G/B channels, and all
+// other roles fall back to opaque white.
+//
+// Parameters:
+//   - role: the binding role of the texture
+//   - mat: the material whose scalar metallic/roughness seed the fallback
+//
+// Returns:
+//   - common.TextureStagingData: the 1×1 fallback staging data
+func fallbackTextureStaging(role shader.AnnotationArg, mat material.Material) common.TextureStagingData {
+	var pixel [4]byte
+	switch role {
+	case shader.AnnotationArgNormalTexture:
+		pixel = [4]byte{128, 128, 255, 255}
+	case shader.AnnotationArgMetallicRoughnessTexture:
+		roughByte := byte(mat.Roughness() * 255)
+		metalByte := byte(mat.Metallic() * 255)
+		pixel = [4]byte{0, roughByte, metalByte, 255}
+	default:
+		pixel = [4]byte{255, 255, 255, 255}
+	}
+	isLinear := role == shader.AnnotationArgNormalTexture || role == shader.AnnotationArgMetallicRoughnessTexture
+	return common.TextureStagingData{
+		Pixels: pixel[:],
+		Width:  1,
+		Height: 1,
+		Linear: isLinear,
+	}
+}
+
+// releaseMaterialGPUResources releases the replaced material GPU resources in
+// dependency order: bind group first, then texture views, then samplers. Each
+// handle is released at most once, so duplicate pointers across bindings are
+// skipped.
+//
+// Parameters:
+//   - bindGroup: the replaced bind group, or nil
+//   - textureViews: the replaced texture views keyed by binding
+//   - samplers: the replaced samplers keyed by binding
+func releaseMaterialGPUResources(bindGroup *wgpu.BindGroup, textureViews map[int]*wgpu.TextureView, samplers map[int]*wgpu.Sampler) {
+	if bindGroup != nil {
+		bindGroup.Release()
+	}
+
+	releasedViews := make(map[*wgpu.TextureView]struct{}, len(textureViews))
+	for _, view := range textureViews {
+		if view == nil {
+			continue
+		}
+		if _, released := releasedViews[view]; released {
+			continue
+		}
+		view.Release()
+		releasedViews[view] = struct{}{}
+	}
+
+	releasedSamplers := make(map[*wgpu.Sampler]struct{}, len(samplers))
+	for _, sampler := range samplers {
+		if sampler == nil {
+			continue
+		}
+		if _, released := releasedSamplers[sampler]; released {
+			continue
+		}
+		sampler.Release()
+		releasedSamplers[sampler] = struct{}{}
+	}
 }
 
 // createAnimator creates a new Animator for the given Model and registers lifecycle
@@ -3412,34 +5005,44 @@ func (s *scene) initAnimatorGPU(anim animator.Animator, computeShader, vertexSha
 	// The shader guards access via hiz_mip_count == 0.
 	hiZBGP := anim.HiZBindGroupProvider()
 	if hiZBGP != nil {
-		var hizView, maxHizView *wgpu.TextureView
+		hizViews := [2]*wgpu.TextureView{}
+		maxHizViews := [2]*wgpu.TextureView{}
 		if s.lightHandler != nil {
 			if ssrH := s.ssrHandler; ssrH != nil {
-				hizView = ssrH.HiZTextureView()
-				maxHizView = ssrH.HiZMaxTextureView()
+				for slot := range 2 {
+					ssrH.SetSlot(slot)
+					hizViews[slot] = ssrH.HiZTextureView()
+					maxHizViews[slot] = ssrH.HiZMaxTextureView()
+				}
+				ssrH.SetSlot(0)
 			}
 		}
-		if hizView == nil {
-			hizView = s.hizFallbackView
-		}
-		if maxHizView == nil {
-			maxHizView = s.hizFallbackView
-		}
-		if hizView != nil && maxHizView != nil {
-			hiZDesc := computeShader.BindGroupLayoutDescriptor(1)
+		var hiZDesc wgpu.BindGroupLayoutDescriptor
+		hiZDescSet := false
+		for slot := range 2 {
+			hizView := hizViews[slot]
+			if hizView == nil {
+				hizView = s.hizFallbackView
+			}
+			maxHizView := maxHizViews[slot]
+			if maxHizView == nil {
+				maxHizView = s.hizFallbackView
+			}
+			if hizView == nil || maxHizView == nil {
+				continue
+			}
+			if !hiZDescSet {
+				hiZDesc = computeShader.BindGroupLayoutDescriptor(1)
+				hiZDescSet = true
+			}
+			hiZBGP.SetSlot(slot)
 			hiZBGP.SetTextureView(0, hizView)
 			hiZBGP.SetTextureView(1, maxHizView)
 			if err := s.r.InitBindGroup(hiZBGP, hiZDesc, nil, nil); err != nil {
-				panic(fmt.Sprintf("scene: failed to init Hi-Z BGP for model %q: %v", mdl.Name(), err))
+				panic(fmt.Sprintf("scene: failed to init Hi-Z BGP slot %d for model %q: %v", slot, mdl.Name(), err))
 			}
-			hiZBGP.SetSlot(1)
-			hiZBGP.SetTextureView(0, hizView)
-			hiZBGP.SetTextureView(1, maxHizView)
-			if err := s.r.InitBindGroup(hiZBGP, hiZDesc, nil, nil); err != nil {
-				panic(fmt.Sprintf("scene: failed to init Hi-Z BGP slot 1 for model %q: %v", mdl.Name(), err))
-			}
-			hiZBGP.SetSlot(0)
 		}
+		hiZBGP.SetSlot(0)
 	}
 
 	shadowBuf := s.r.CreateBuffer("shadow_indirect", 20, wgpu.BufferUsageIndirect|wgpu.BufferUsageCopyDst)
@@ -3610,6 +5213,23 @@ func releaseSharedBufferBindGroupProvider(provider bind_group_provider.BindGroup
 		provider.SetBuffers(nil)
 	}
 
+	provider.Release()
+}
+
+// releaseSharedTextureViewBindGroupProvider clears shared texture view references
+// before releasing provider-owned bind groups and layout.
+//
+// Parameters:
+//   - provider: bind group provider that may reference externally-owned texture views
+func releaseSharedTextureViewBindGroupProvider(provider bind_group_provider.BindGroupProvider) {
+	if provider == nil {
+		return
+	}
+	for slot := 0; slot < 2; slot++ {
+		provider.SetSlot(slot)
+		provider.SetTextureViews(nil)
+	}
+	provider.SetSlot(0)
 	provider.Release()
 }
 
@@ -3952,6 +5572,23 @@ func (s *scene) releaseResolutionDependentResources() {
 			}
 		}
 	}
+
+	if s.fluidRefractionColorView != nil {
+		s.fluidRefractionColorView.Release()
+	}
+	if s.fluidRefractionColorTex != nil {
+		s.fluidRefractionColorTex.Release()
+	}
+	if s.fluidRefractionDepthView != nil {
+		s.fluidRefractionDepthView.Release()
+	}
+	if s.fluidRefractionDepthTex != nil {
+		s.fluidRefractionDepthTex.Release()
+	}
+	s.fluidRefractionColorView = nil
+	s.fluidRefractionColorTex = nil
+	s.fluidRefractionDepthView = nil
+	s.fluidRefractionDepthTex = nil
 }
 
 // (RegisterPipelines checks pipelineCache for existing keys). InitBindGroup
@@ -3990,6 +5627,10 @@ func (s *scene) resizePostProcessing(w, h int) {
 
 	if s.compositionHandler.Enabled() {
 		s.initComposition()
+	}
+	if s.fluidInitialized && s.compositionHandler.Enabled() {
+		s.initFluidRefractionTextures()
+		s.rebindFluidSSAOLit(litFragShader)
 	}
 	if s.ssrHandler.Enabled() {
 		s.initSSR()
@@ -4052,6 +5693,10 @@ func (s *scene) pruneAnimator(a animator.Animator) {
 	}
 	delete(s.shadowAnimationProviders, a)
 
+	// The Hi-Z provider binds scene/SSR-owned texture views; clear those
+	// references before releasing so Release only frees animator-owned resources.
+	releaseSharedTextureViewBindGroupProvider(a.HiZBindGroupProvider())
+
 	// Release animator GPU resources (compute + output BGPs, both slots).
 	a.Release()
 
@@ -4059,6 +5704,7 @@ func (s *scene) pruneAnimator(a animator.Animator) {
 	delete(s.instanceLookup, a)
 	delete(s.lodLevelCache, a)
 
+	s.drawCacheDirty = true
 	// Notify the shadow system to re-render next frame, clearing any stale atlas entries.
 	if sh := s.lightHandler.ShadowHandler(); sh != nil {
 		sh.MarkAllDirty()

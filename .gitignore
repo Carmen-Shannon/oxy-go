@@ -4,3 +4,4 @@
 **/mocks/
 *.out
 .vscode/
+server/

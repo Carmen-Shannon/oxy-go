@@ -29,6 +29,17 @@ struct FragmentInput {
 
 struct MaterialParams {
     alpha_cutoff: f32,
+    shadow_normal_bias_scale: f32,
+    contact_shadow_excluded: f32,
+    shadow_normal_bias_floor: f32,
+    ssr_excluded: f32,
+    fluid_surface: f32,
+    fluid_clip_min: f32,
+    fluid_clip_max: f32,
+    base_color: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    use_mr_texture: f32,
 }
 
 // ── Bind groups ────────────────────────────────────────────────────
@@ -52,11 +63,11 @@ struct MaterialParams {
 fn fs_main(in: FragmentInput) -> GBufferOutput {
     let tex_color = textureSample(diffuse_texture, diffuse_sampler, in.uv);
 
-    if (tex_color.a < material_params.alpha_cutoff) {
+    if (tex_color.a * material_params.base_color.a < material_params.alpha_cutoff) {
         discard;
     }
 
-    let albedo = tex_color.rgb * in.color.rgb;
+    let albedo = tex_color.rgb * in.color.rgb * material_params.base_color.rgb;
 
     // Normal mapping: reconstruct TBN and transform the sampled normal.
     let normal_sample = textureSample(normal_texture, normal_sampler, in.uv).rgb;
@@ -73,11 +84,15 @@ fn fs_main(in: FragmentInput) -> GBufferOutput {
 
     // Metallic-roughness sampling.
     let mr_sample = textureSample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
-    let roughness = mr_sample.g;
-    let metallic = mr_sample.b;
+    let roughness = saturate(select(material_params.roughness,
+        mr_sample.g * material_params.roughness, material_params.use_mr_texture >= 0.5));
+    let metallic = saturate(select(material_params.metallic,
+        mr_sample.b * material_params.metallic, material_params.use_mr_texture >= 0.5));
 
     var out: GBufferOutput;
-    out.normal = vec4<f32>(normal * 0.5 + 0.5, roughness);
+    // Negative roughness is the SSR-exclusion sentinel (SSR skips roughness < 0).
+    let stored_roughness = select(roughness, -max(roughness, 0.001), material_params.ssr_excluded >= 0.5);
+    out.normal = vec4<f32>(normal * 0.5 + 0.5, stored_roughness);
     out.albedo = vec4<f32>(albedo, metallic);
     return out;
 }

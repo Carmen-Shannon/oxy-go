@@ -83,7 +83,8 @@ type Engine interface {
 
 	// Run starts the main engine loop and blocks until the engine quits.
 	// Blocking behavior is build-specific: native builds run the window message
-	// loop, while GOOS=js builds wait on the quit channel.
+	// loop, while GOOS=js builds wait on the quit channel and then keep the
+	// wasm runtime alive after shutdown.
 	Run()
 
 	// Quit signals all engine goroutines to stop and shuts down the engine.

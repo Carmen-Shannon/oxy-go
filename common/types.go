@@ -9,7 +9,6 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
-	"os"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 )
@@ -28,6 +27,9 @@ type TextureStagingData struct {
 	// on the GPU. When true the texture is created with RGBA8Unorm instead of
 	// RGBA8UnormSrgb.
 	Linear bool
+	// Depth indicates that the texture is a Depth32Float texture rather than an
+	// RGBA8 color texture. Used to create 1x1 depth fallback views.
+	Depth bool
 }
 
 // SamplerStagingData holds the configuration for a sampler binding pending GPU creation.
@@ -115,7 +117,7 @@ type ImportedTexture struct {
 }
 
 // Decode decodes the texture to raw RGBA pixel data.
-// Uses either embedded Data bytes or loads from Path on disk.
+// Uses either embedded Data bytes or loads from Path via ReadFile (filesystem natively, fetch in the browser).
 // Supports PNG and JPEG formats.
 // Reference: https://pkg.go.dev/image
 //
@@ -138,13 +140,12 @@ func (t *ImportedTexture) Decode() ([]byte, uint32, uint32, error) {
 			return nil, 0, 0, fmt.Errorf("failed to decode embedded image: %w", err)
 		}
 	} else if t.Path != "" {
-		file, fileErr := os.Open(t.Path)
-		if fileErr != nil {
-			return nil, 0, 0, fmt.Errorf("failed to open texture file %s: %w", t.Path, fileErr)
+		data, readErr := ReadFile(t.Path)
+		if readErr != nil {
+			return nil, 0, 0, fmt.Errorf("failed to read texture file %s: %w", t.Path, readErr)
 		}
-		defer file.Close()
 
-		img, _, err = image.Decode(file)
+		img, _, err = image.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("failed to decode texture file %s: %w", t.Path, err)
 		}

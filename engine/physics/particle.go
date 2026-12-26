@@ -384,6 +384,42 @@ func AssignBoneIndices(particles []Particle, src model.Model) {
 				m[1]*mx + m[5]*my + m[9]*mz + m[13],
 				m[2]*mx + m[6]*my + m[10]*mz + m[14],
 			}
+
+			// Transform the model-space surface normal into bone-local space using the
+			// inverse-transpose of the upper-left 3x3 of the inverse bind matrix.
+			// Normals transform by the inverse-transpose: n' = cofactor(A) * n / det(A),
+			// where A is the upper-left 3x3 (column-major in m) and det is its determinant.
+			// A zero-length normal (interior voxel) is left untouched.
+			nx, ny, nz := particles[i].SurfaceNormal[0], particles[i].SurfaceNormal[1], particles[i].SurfaceNormal[2]
+			if nx != 0 || ny != 0 || nz != 0 {
+				a00, a01, a02 := m[0], m[4], m[8]
+				a10, a11, a12 := m[1], m[5], m[9]
+				a20, a21, a22 := m[2], m[6], m[10]
+
+				c00 := a11*a22 - a12*a21
+				c01 := a12*a20 - a10*a22
+				c02 := a10*a21 - a11*a20
+				c10 := a02*a21 - a01*a22
+				c11 := a00*a22 - a02*a20
+				c12 := a01*a20 - a00*a21
+				c20 := a01*a12 - a02*a11
+				c21 := a02*a10 - a00*a12
+				c22 := a00*a11 - a01*a10
+
+				det := a00*c00 + a01*c01 + a02*c02
+				if math.Abs(float64(det)) > 1e-10 {
+					tnx := (c00*nx + c01*ny + c02*nz) / det
+					tny := (c10*nx + c11*ny + c12*nz) / det
+					tnz := (c20*nx + c21*ny + c22*nz) / det
+					tLen := float32(math.Sqrt(float64(tnx*tnx + tny*tny + tnz*tnz)))
+					if tLen > 1e-8 {
+						tnx /= tLen
+						tny /= tLen
+						tnz /= tLen
+						particles[i].SurfaceNormal = [3]float32{tnx, tny, tnz}
+					}
+				}
+			}
 		}
 	}
 }

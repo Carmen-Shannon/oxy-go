@@ -1,6 +1,5 @@
+// GridCell is a single spatial-grid cell. `head` is the head particle index of
+// this cell's linked list; 0xFFFFFFFF (EMPTY) marks an empty list.
 struct GridCell {
-    indices_0: vec4<u32>,
-    indices_1: vec4<u32>,
-    indices_2: vec4<u32>,
-    indices_3: vec4<u32>,
+    head: u32,
 };

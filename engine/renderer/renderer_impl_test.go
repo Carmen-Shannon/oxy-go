@@ -278,6 +278,17 @@ func (suite *rendererImplTest) TestDispatchComputeBatch() {
 			{PipelineKey: "missing", Providers: nil, WorkGroupCount: [3]uint32{2, 2, 2}},
 		})
 	})
+	suite.Run("should forward indirect buffer and offset to the backend entry", func() {
+		mockPipeline := pipeline_mocks.NewMockPipeline(suite.T())
+		suite.r.SetPipeline("indirect", mockPipeline)
+		indirect := new(wgpu.Buffer)
+		suite.backendMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(e []renderer.ComputeDispatchEntry) bool {
+			return len(e) == 1 && e[0].Pipeline == mockPipeline && e[0].IndirectBuffer == indirect && e[0].IndirectOffset == 12
+		})).Return().Once()
+		suite.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+			{PipelineKey: "indirect", WorkGroupCount: [3]uint32{1, 1, 1}, IndirectBuffer: indirect, IndirectOffset: 12},
+		})
+	})
 }
 
 // --- DrawCall ---

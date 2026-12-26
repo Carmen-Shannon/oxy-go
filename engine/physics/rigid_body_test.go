@@ -39,6 +39,16 @@ func (suite *rigidBodyTest) TestNewRigidBody() {
 		suite.InDelta(float32(0.3), rb.Friction(), 1e-6)
 	})
 
+	suite.Run("RollingResistance defaults to 0.05", func() {
+		rb := physics.NewRigidBody()
+		suite.InDelta(float32(0.05), rb.RollingResistance(), 1e-6)
+	})
+
+	suite.Run("WithRollingResistance sets rolling resistance", func() {
+		rb := physics.NewRigidBody(physics.WithRollingResistance(0.04))
+		suite.InDelta(float32(0.04), rb.RollingResistance(), 1e-6)
+	})
+
 	suite.Run("zero mass not kinematic becomes static", func() {
 		rb := physics.NewRigidBody(physics.WithMass(0))
 		suite.True(rb.Static())
@@ -61,6 +71,13 @@ func (suite *rigidBodyTest) TestFriction() {
 	suite.Run("returns configured friction value", func() {
 		rb := physics.NewRigidBody(physics.WithFriction(0.2))
 		suite.InDelta(float32(0.2), rb.Friction(), 1e-6)
+	})
+}
+
+func (suite *rigidBodyTest) TestRollingResistance() {
+	suite.Run("returns configured rolling resistance value", func() {
+		rb := physics.NewRigidBody(physics.WithRollingResistance(0.03))
+		suite.InDelta(float32(0.03), rb.RollingResistance(), 1e-6)
 	})
 }
 
@@ -116,6 +133,14 @@ func (suite *rigidBodyTest) TestSetFriction() {
 		rb := physics.NewRigidBody()
 		rb.SetFriction(0.1)
 		suite.InDelta(float32(0.1), rb.Friction(), 1e-6)
+	})
+}
+
+func (suite *rigidBodyTest) TestSetRollingResistance() {
+	suite.Run("set then get", func() {
+		rb := physics.NewRigidBody()
+		rb.SetRollingResistance(0.02)
+		suite.InDelta(float32(0.02), rb.RollingResistance(), 1e-6)
 	})
 }
 

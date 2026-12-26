@@ -31,6 +31,7 @@ func (s *stubRigidBody) Mass() float32                        { return 0 }
 func (s *stubRigidBody) InverseMass() float32                 { return 0 }
 func (s *stubRigidBody) Bounce() float32                      { return 0 }
 func (s *stubRigidBody) Friction() float32                    { return 0 }
+func (s *stubRigidBody) RollingResistance() float32           { return 0 }
 func (s *stubRigidBody) InverseInertiaTensorBody() [9]float32 { return [9]float32{} }
 func (s *stubRigidBody) Active() bool                         { return false }
 func (s *stubRigidBody) Static() bool                         { return false }
@@ -44,6 +45,7 @@ func (s *stubRigidBody) SetMass(_ float32)                    {}
 func (s *stubRigidBody) SetInverseMass(_ float32)             {}
 func (s *stubRigidBody) SetBounce(_ float32)                  {}
 func (s *stubRigidBody) SetFriction(_ float32)                {}
+func (s *stubRigidBody) SetRollingResistance(_ float32)       {}
 func (s *stubRigidBody) SetActive(_ bool)                     {}
 func (s *stubRigidBody) SetStatic(_ bool)                     {}
 func (s *stubRigidBody) SetKinematic(_ bool)                  {}

@@ -28,6 +28,13 @@ type ComputeDispatch struct {
 	PipelineKey    string
 	Providers      []ComputeGroupProvider
 	WorkGroupCount [3]uint32
+	// IndirectBuffer, when non-nil, causes the backend to perform an indirect
+	// workgroup dispatch using the workgroup counts stored at IndirectOffset.
+	IndirectBuffer *wgpu.Buffer
+	// IndirectOffset is the byte offset into IndirectBuffer where the indirect
+	// dispatch workgroup counts are stored. When IndirectBuffer is nil, the
+	// backend dispatches directly using WorkGroupCount.
+	IndirectOffset uint64
 }
 
 // ComputeDispatchEntry is the resolved form of ComputeDispatch used between
@@ -36,6 +43,13 @@ type ComputeDispatchEntry struct {
 	Pipeline       pipeline.Pipeline
 	Providers      []ComputeGroupProvider
 	WorkGroupCount [3]uint32
+	// IndirectBuffer, when non-nil, causes the backend to perform an indirect
+	// workgroup dispatch using the workgroup counts stored at IndirectOffset.
+	IndirectBuffer *wgpu.Buffer
+	// IndirectOffset is the byte offset into IndirectBuffer where the indirect
+	// dispatch workgroup counts are stored. When IndirectBuffer is nil, the
+	// backend dispatches directly using WorkGroupCount.
+	IndirectOffset uint64
 }
 
 // Renderer defines the interface for the rendering system.
@@ -802,6 +816,8 @@ func (r *renderer) DispatchComputeBatch(dispatches []ComputeDispatch) {
 			Pipeline:       p,
 			Providers:      d.Providers,
 			WorkGroupCount: d.WorkGroupCount,
+			IndirectBuffer: d.IndirectBuffer,
+			IndirectOffset: d.IndirectOffset,
 		})
 	}
 	r.mu.Unlock()
@@ -960,6 +976,56 @@ func (r *renderer) BeginHDRFrame(colorView, resolveView, depthView *wgpu.Texture
 
 func (r *renderer) CreateCompositionTextures(width, height int, sampleCount uint32) (hdrView *wgpu.TextureView, hdrTex *wgpu.Texture, msaaView *wgpu.TextureView, msaaTex *wgpu.Texture, depthView *wgpu.TextureView, depthTex *wgpu.Texture) {
 	return r.backend.CreateCompositionTextures(width, height, sampleCount)
+}
+
+// SnapshotHDRTextures ends the current HDR render pass, copies the HDR color
+// texture, and resumes the HDR pass with LoadOpLoad. It is an optional
+// capability used by the scene's fluid refraction path; backends that do not
+// implement it are ignored.
+func (r *renderer) SnapshotHDRTextures(srcColor, dstColor *wgpu.Texture, width, height uint32) {
+	if snap, ok := r.backend.(interface {
+		SnapshotHDRTextures(*wgpu.Texture, *wgpu.Texture, uint32, uint32)
+	}); ok {
+		snap.SnapshotHDRTextures(srcColor, dstColor, width, height)
+	}
+}
+
+// SnapshotGBufferDepth ends the current G-buffer pass, copies the opaque
+// single-sample G-buffer depth texture, and resumes the pass with LoadOpLoad.
+// It is an optional capability used by the scene's fluid refraction path;
+// backends that do not implement it are ignored.
+func (r *renderer) SnapshotGBufferDepth(srcDepth, dstDepth *wgpu.Texture, width, height uint32) {
+	if snap, ok := r.backend.(interface {
+		SnapshotGBufferDepth(*wgpu.Texture, *wgpu.Texture, uint32, uint32)
+	}); ok {
+		snap.SnapshotGBufferDepth(srcDepth, dstDepth, width, height)
+	}
+}
+
+// FluidFallbackColorView returns the backend's lazy 1×1 fluid refraction color
+// fallback view, or nil when the backend does not implement the optional
+// capability (e.g. mock backends in tests).
+//
+// Returns:
+//   - the 1×1 fallback color texture view, or nil if unsupported
+func (r *renderer) FluidFallbackColorView() *wgpu.TextureView {
+	if fb, ok := r.backend.(interface{ FluidFallbackColorView() *wgpu.TextureView }); ok {
+		return fb.FluidFallbackColorView()
+	}
+	return nil
+}
+
+// FluidFallbackDepthView returns the backend's lazy 1×1 fluid refraction depth
+// fallback view, or nil when the backend does not implement the optional
+// capability (e.g. mock backends in tests).
+//
+// Returns:
+//   - the 1×1 fallback depth texture view, or nil if unsupported
+func (r *renderer) FluidFallbackDepthView() *wgpu.TextureView {
+	if fb, ok := r.backend.(interface{ FluidFallbackDepthView() *wgpu.TextureView }); ok {
+		return fb.FluidFallbackDepthView()
+	}
+	return nil
 }
 
 func (r *renderer) CreateSSRTextures(width, height int) (ssrView *wgpu.TextureView, ssrTex *wgpu.Texture) {

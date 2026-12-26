@@ -11,6 +11,7 @@ import (
 	game_object_mocks "github.com/Carmen-Shannon/oxy-go/engine/game_object/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
+	"github.com/Carmen-Shannon/oxy-go/engine/physics/fluid"
 	renderer_mocks "github.com/Carmen-Shannon/oxy-go/engine/renderer/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/taa"
 	"github.com/Carmen-Shannon/oxy-go/engine/scene"
@@ -364,5 +365,49 @@ func (suite *sceneTest) TestWithTAAHandler() {
 		handler := taa.NewHandler(taa.WithTAAScreenSize(800, 600))
 		s := scene.NewScene("taa-test", cam, r, scene.WithTAAHandler(handler))
 		suite.NotNil(s)
+	})
+}
+
+func (suite *sceneTest) TestFluidHandler() {
+	suite.Run("default fluid handler is nil", func() {
+		suite.Nil(suite.scene.FluidHandler())
+	})
+}
+
+func (suite *sceneTest) TestWithFluidHandler() {
+	suite.Run("attaches the handler to the scene", func() {
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().BindGroupProvider().Return(nil).Maybe()
+		r := renderer_mocks.NewMockRenderer(suite.T())
+		r.EXPECT().SetInjections(mock.Anything).Return().Maybe()
+		r.EXPECT().CreateHiZTextures(mock.Anything, mock.Anything).Return(nil, nil, nil, nil, 0).Maybe()
+		fl := fluid.NewFluid()
+		s := scene.NewScene("fluid-test", cam, r, scene.WithFluidHandler(fl))
+		suite.Equal(fl, s.FluidHandler())
+	})
+
+	suite.Run("nil handler leaves the handler nil", func() {
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().BindGroupProvider().Return(nil).Maybe()
+		r := renderer_mocks.NewMockRenderer(suite.T())
+		r.EXPECT().SetInjections(mock.Anything).Return().Maybe()
+		r.EXPECT().CreateHiZTextures(mock.Anything, mock.Anything).Return(nil, nil, nil, nil, 0).Maybe()
+		s := scene.NewScene("fluid-nil-test", cam, r, scene.WithFluidHandler(nil))
+		suite.Nil(s.FluidHandler())
+	})
+}
+
+func (suite *sceneTest) TestSetFluidHandler() {
+	suite.Run("sets a non-nil handler", func() {
+		fl := fluid.NewFluid()
+		suite.scene.SetFluidHandler(fl)
+		suite.Equal(fl, suite.scene.FluidHandler())
+	})
+
+	suite.Run("clears the handler with nil", func() {
+		fl := fluid.NewFluid()
+		suite.scene.SetFluidHandler(fl)
+		suite.scene.SetFluidHandler(nil)
+		suite.Nil(suite.scene.FluidHandler())
 	})
 }

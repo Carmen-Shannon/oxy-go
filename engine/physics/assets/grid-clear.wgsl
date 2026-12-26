@@ -1,13 +1,12 @@
 // Grid clear — Stage 2a of the GPU rigid body pipeline
 //
-// Runs one invocation per grid cell. Fills every cell's 16 particle-index
-// slots with the empty sentinel 0xFFFFFFFF. This must complete before
-// the grid insert dispatch.
+// Runs one invocation per grid cell. Sets every cell's linked-list head to the
+// empty sentinel 0xFFFFFFFF. This must complete before the grid insert dispatch.
 //
 // Reference: GPU Gems 3, Chapter 29 §29.2.4 — Grid Generation
 //
 // Binding layout (3 bindings):
-//   @binding(0) storage, read_write — GridCell array   (cleared to sentinel)
+//   @binding(0) storage, read_write — GridCell array   (head cleared to sentinel)
 //   @binding(1) storage, read       — GridParams       (grid_dims.w = total cell count)
 //   @binding(2) uniform             — PhysicsGlobals   (reserved for future use)
 
@@ -28,8 +27,5 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
 
-    grid[idx].indices_0 = vec4<u32>(EMPTY, EMPTY, EMPTY, EMPTY);
-    grid[idx].indices_1 = vec4<u32>(EMPTY, EMPTY, EMPTY, EMPTY);
-    grid[idx].indices_2 = vec4<u32>(EMPTY, EMPTY, EMPTY, EMPTY);
-    grid[idx].indices_3 = vec4<u32>(EMPTY, EMPTY, EMPTY, EMPTY);
+    grid[idx].head = EMPTY;
 }

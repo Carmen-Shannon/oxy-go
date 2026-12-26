@@ -40,6 +40,13 @@ type physicsImpl struct {
 	slotsPerCell uint32
 	bodyIdxMask  uint32
 
+	meshColliderCount    int
+	maxMeshColliderWords int
+	colliderWordOffset   int
+
+	meshColliderTriCounts  []uint32
+	meshColliderNodeCounts []uint32
+
 	gravity [3]float32
 
 	boundaryPlanes  [6][4]float32

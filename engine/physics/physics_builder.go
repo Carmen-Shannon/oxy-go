@@ -78,6 +78,27 @@ func WithMaxGridCells(maxGridCells int) PhysicsBuilderOption {
 	}
 }
 
+// WithMaxMeshColliderWords sets the capacity of the mesh collider storage buffer in
+// uint32 words. Values <= 0 are ignored, and any positive value below the header
+// minimum (meshColliderHeaderWords) is clamped up to that minimum.
+//
+// Parameters:
+//   - words: maximum collider buffer capacity in uint32 words
+//
+// Returns:
+//   - PhysicsBuilderOption: a function that applies the max mesh collider words option to a physicsImpl
+func WithMaxMeshColliderWords(words int) PhysicsBuilderOption {
+	return func(p *physicsImpl) {
+		if words <= 0 {
+			return
+		}
+		if words < meshColliderHeaderWords {
+			words = meshColliderHeaderWords
+		}
+		p.maxMeshColliderWords = words
+	}
+}
+
 // WithSpringCoeff sets the DEM spring coefficient used in particle collision response.
 // Higher values produce stiffer collisions.
 //
@@ -193,7 +214,11 @@ func NewPhysics(options ...PhysicsBuilderOption) Physics {
 		shearCoeff:   0.5,
 		slotsPerCell: 16,
 		bodyIdxMask:  0xFFFFFF,
-		lc:           lifecycle.NewLifecycle(),
+
+		maxMeshColliderWords: 1 << 20,
+		colliderWordOffset:   meshColliderHeaderWords,
+
+		lc: lifecycle.NewLifecycle(),
 	}
 	for _, opt := range options {
 		opt(r)

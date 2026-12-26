@@ -20,6 +20,7 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
+	"github.com/Carmen-Shannon/oxy-go/engine/physics/fluid"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/animator"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/gbuffer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
@@ -122,6 +123,16 @@ func NewPreProcessor() PreProcessor {
 			AnnotationArgPhysicsGrid:           {Source: physics.GPUGridCellSource, Type: "GridCell"},
 			AnnotationArgPhysicsGlobals:        {Source: physics.GPUPhysicsGlobalsSource, Type: "PhysicsGlobals"},
 			AnnotationArgPhysicsGridParams:     {Source: physics.GPUGridParamsSource, Type: "GridParams"},
+			AnnotationArgPhysicsBodyProps:      {Source: physics.GPUBodyPropsSource, Type: "BodyProps"},
+			AnnotationArgFluidParticle:         {Source: fluid.GPUFluidParticleSource, Type: "FluidParticle"},
+			AnnotationArgFluidGlobals:          {Source: fluid.GPUFluidGlobalsSource, Type: "FluidGlobals"},
+			AnnotationArgFluidGridParams:       {Source: fluid.GPUFluidGridParamsSource, Type: "FluidGridParams"},
+			AnnotationArgFluidSDFParams:        {Source: fluid.GPUFluidSDFParamsSource, Type: "FluidSDFParams"},
+			AnnotationArgFluidHeightmapParams:  {Source: fluid.GPUFluidHeightmapParamsSource, Type: "FluidHeightmapParams"},
+			AnnotationArgFluidSource:           {Source: fluid.GPUFluidSourceSource, Type: "FluidSource"},
+			AnnotationArgFluidBodySDFHeader:    {Source: fluid.GPUFluidBodySDFHeaderSource, Type: "FluidBodySDFHeader"},
+			AnnotationArgFluidSurfaceParams:    {Source: fluid.GPUFluidSurfaceParamsSource, Type: "FluidSurfaceParams"},
+			AnnotationArgFluidTuningParams:     {Source: fluid.GPUFluidTuningParamsSource, Type: "FluidTuningParams"},
 			AnnotationArgGBufferOutput:         {Source: gbuffer.GPUGBufferOutputSource, Type: "GBufferOutput"},
 			annotationArgSSAOParams:            {Source: ssao.GPUSSAOParamsSource, Type: "SSAOParams"},
 			annotationArgBlurParams:            {Source: ssao.GPUBlurParamsSource, Type: "BlurParams"},

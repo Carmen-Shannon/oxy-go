@@ -87,6 +87,14 @@ func (suite *preProcessorTest) TestProcess() {
 		suite.Contains(out, "var<storage, read> myVar: array<CameraUniform>;")
 	})
 
+	suite.Run("physics_body_props resolves to BodyProps struct type", func() {
+		pp := shader.NewPreProcessor()
+		src := "@oxy: group 0 6 storage_read bodyProps physics_body_props"
+		out, err := pp.Process(src)
+		suite.NoError(err)
+		suite.Contains(out, "@group(0) @binding(6) var<storage, read> bodyProps: BodyProps;")
+	})
+
 	suite.Run("inject annotation generates const", func() {
 		pp := shader.NewPreProcessor()
 		src := "@oxy: inject MY_CONST u32 max_bones"

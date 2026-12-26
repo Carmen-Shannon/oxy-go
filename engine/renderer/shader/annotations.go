@@ -209,6 +209,50 @@ const (
 	// Source: engine/physics/assets/grid-params.wgsl
 	AnnotationArgPhysicsGridParams AnnotationArg = "physics_grid_params"
 
+	// AnnotationArgPhysicsBodyProps identifies the BodyProps struct holding per-body
+	// friction/bounce/rolling-resistance material properties for the contact model.
+	// Source: engine/physics/assets/body-props.wgsl
+	AnnotationArgPhysicsBodyProps AnnotationArg = "physics_body_props"
+
+	// AnnotationArgFluidParticle identifies the FluidParticle struct for particle-based fluid simulation.
+	// Source: engine/physics/fluid/assets/fluid-particle.wgsl
+	AnnotationArgFluidParticle AnnotationArg = "fluid_particle"
+
+	// AnnotationArgFluidGlobals identifies the FluidGlobals struct for fluid simulation parameters.
+	// Source: engine/physics/fluid/assets/fluid-globals.wgsl
+	AnnotationArgFluidGlobals AnnotationArg = "fluid_globals"
+
+	// AnnotationArgFluidGridParams identifies the FluidGridParams struct for GPU-writable fluid grid origin and dimensions.
+	// Source: engine/physics/fluid/assets/fluid-grid-params.wgsl
+	AnnotationArgFluidGridParams AnnotationArg = "fluid_grid_params"
+
+	// AnnotationArgFluidSDFParams identifies the FluidSDFParams struct for baked static SDF grid parameters shared by the boundary stage.
+	// Source: engine/physics/fluid/assets/fluid-sdf-params.wgsl
+	AnnotationArgFluidSDFParams AnnotationArg = "fluid_sdf_params"
+
+	// AnnotationArgFluidHeightmapParams identifies the FluidHeightmapParams struct for heightmap grid parameters shared by the boundary stage.
+	// Source: engine/physics/fluid/assets/fluid-heightmap-params.wgsl
+	AnnotationArgFluidHeightmapParams AnnotationArg = "fluid_heightmap_params"
+
+	// AnnotationArgFluidSource identifies the FluidSource struct for a single particle source.
+	// Source: engine/physics/fluid/assets/fluid-source.wgsl
+	AnnotationArgFluidSource AnnotationArg = "fluid_source"
+
+	// AnnotationArgFluidBodySDFHeader identifies the FluidBodySDFHeader struct for SDF fluid body data.
+	// Source: engine/physics/fluid/assets/fluid-body-sdf-header.wgsl
+	AnnotationArgFluidBodySDFHeader AnnotationArg = "fluid_body_sdf_header"
+
+	// AnnotationArgFluidSurfaceParams identifies the FluidSurfaceParams struct for fluid surface rendering parameters.
+	// Source: engine/physics/fluid/assets/fluid-surface-params.wgsl
+	AnnotationArgFluidSurfaceParams AnnotationArg = "fluid_surface_params"
+
+	// AnnotationArgFluidTuningParams identifies the FluidTuningParams struct for fluid solver tuning values (viscosity, boundary restitution, surface tension).
+	// Source: engine/physics/fluid/assets/fluid-tuning-params.wgsl
+	AnnotationArgFluidTuningParams AnnotationArg = "fluid_tuning_params"
+
+	// AnnotationArgFluidSurfaceGradients identifies the fluid surface gradient storage buffer binding role.
+	AnnotationArgFluidSurfaceGradients AnnotationArg = "fluid_surface_gradients"
+
 	// AnnotationArgGBufferOutput identifies the GBufferOutput struct for the G-Buffer MRT fragment shader.
 	// Source: engine/light/assets/gbuffer-output.wgsl
 	AnnotationArgGBufferOutput AnnotationArg = "gbuffer_output"
@@ -561,6 +605,16 @@ var validStructTypes = []AnnotationArg{
 	AnnotationArgPhysicsGrid,
 	AnnotationArgPhysicsGlobals,
 	AnnotationArgPhysicsGridParams,
+	AnnotationArgPhysicsBodyProps,
+	AnnotationArgFluidParticle,
+	AnnotationArgFluidGlobals,
+	AnnotationArgFluidGridParams,
+	AnnotationArgFluidSDFParams,
+	AnnotationArgFluidHeightmapParams,
+	AnnotationArgFluidSource,
+	AnnotationArgFluidBodySDFHeader,
+	AnnotationArgFluidSurfaceParams,
+	AnnotationArgFluidTuningParams,
 	AnnotationArgGBufferOutput,
 	annotationArgSSAOParams,
 	annotationArgBlurParams,
@@ -633,6 +687,8 @@ var validBindingRoles = []AnnotationArg{
 	AnnotationArgContactShadowTexture,
 	AnnotationArgContactShadowSampler,
 	AnnotationArgMaterialParams,
+	AnnotationArgFluidSurfaceGradients,
+	AnnotationArgFluidSurfaceParams,
 	AnnotationArgTAAHDRTexture,
 	AnnotationArgTAAHistoryTexture,
 	AnnotationArgTAADepth,

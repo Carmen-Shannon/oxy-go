@@ -1,10 +1,17 @@
 // Package material defines renderer material abstractions for surface shading and resource setup.
 //
 // Its primary interface is [Material], which models render surface properties and
-// GPU binding associations used by renderer initialization and draw paths.
+// GPU binding associations used by renderer initialization and draw paths. Scalar
+// surface properties (base color, metallic, roughness, alpha cutoff) and texture
+// references (diffuse, normal, metallic-roughness) are mutable via the setters on
+// [Material]; the scene uploads scalar updates through Scene.UpdateMaterial and
+// texture replacement through Scene.UpdateMaterialTextures.
 package material
 
 import (
+	"encoding/binary"
+	"math"
+
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 )
@@ -12,10 +19,12 @@ import (
 // Material defines the interface for a render material, encapsulating surface
 // properties, texture references, and GPU resource bindings needed for draw calls.
 //
-// Surface properties (name, base color, metallic, roughness, textures) are set at
-// load time and are read-only through this interface. GPU resource references
-// (pipeline key, bind group provider) are mutable so they can be configured after
-// construction during the Loader GPU-init phase.
+// Scalar surface properties (base color, metallic, roughness, alpha cutoff) are
+// mutable via their setters and uploaded to the GPU through Scene.UpdateMaterial.
+// Texture references (diffuse, normal, metallic-roughness) are replaceable via
+// their setters and uploaded to the GPU through Scene.UpdateMaterialTextures. GPU
+// resource references (pipeline key, bind group provider) are mutable so they can
+// be configured after construction during the Loader GPU-init phase.
 type Material interface {
 	common.Delegate[Material]
 
@@ -52,6 +61,35 @@ type Material interface {
 	//   - float32: the alpha cutoff threshold
 	AlphaCutoff() float32
 
+	// SetBaseColor updates the albedo/diffuse RGBA color of the material.
+	// The supplied array is copied, so later mutation of the caller's array
+	// does not affect the material.
+	//
+	// Parameters:
+	//   - color: the new base color as RGBA values
+	SetBaseColor(color [4]float32)
+
+	// SetMetallic updates the metallic factor of the material.
+	// The value is clamped to [0,1]; NaN is mapped to 0.
+	//
+	// Parameters:
+	//   - metallic: the new metallic factor (0.0 = dielectric, 1.0 = metal)
+	SetMetallic(metallic float32)
+
+	// SetRoughness updates the roughness factor of the material.
+	// The value is clamped to [0,1]; NaN is mapped to 0.
+	//
+	// Parameters:
+	//   - roughness: the new roughness factor (0.0 = smooth, 1.0 = rough)
+	SetRoughness(roughness float32)
+
+	// SetAlphaCutoff updates the alpha discard threshold for the material.
+	// The value is clamped to [0,1]; NaN is mapped to 0.
+	//
+	// Parameters:
+	//   - cutoff: the new alpha cutoff threshold
+	SetAlphaCutoff(cutoff float32)
+
 	// DiffuseTexture retrieves the diffuse/albedo texture data reference, or nil if none is set.
 	//
 	// Returns:
@@ -69,6 +107,36 @@ type Material interface {
 	// Returns:
 	//   - *common.ImportedTexture: the metallic-roughness texture, or nil
 	MetallicRoughnessTexture() *common.ImportedTexture
+
+	// SetDiffuseTexture replaces the diffuse/albedo texture reference. A nil
+	// texture clears the slot so the scene falls back to its default diffuse
+	// texture. Updating a texture only changes CPU-side material state; call
+	// Scene.UpdateMaterialTextures to upload the new texture and rebuild the GPU
+	// bindings.
+	//
+	// Parameters:
+	//   - tex: the new diffuse texture, or nil to restore the fallback
+	SetDiffuseTexture(tex *common.ImportedTexture)
+
+	// SetNormalTexture replaces the normal map texture reference. A nil texture
+	// clears the slot so the scene falls back to its default normal texture.
+	// Updating a texture only changes CPU-side material state; call
+	// Scene.UpdateMaterialTextures to upload the new texture and rebuild the GPU
+	// bindings.
+	//
+	// Parameters:
+	//   - tex: the new normal texture, or nil to restore the fallback
+	SetNormalTexture(tex *common.ImportedTexture)
+
+	// SetMetallicRoughnessTexture replaces the metallic-roughness texture
+	// reference. A nil texture clears the slot so the scene falls back to its
+	// default metallic-roughness texture. Updating a texture only changes
+	// CPU-side material state; call Scene.UpdateMaterialTextures to upload the
+	// new texture and rebuild the GPU bindings.
+	//
+	// Parameters:
+	//   - tex: the new metallic-roughness texture, or nil to restore the fallback
+	SetMetallicRoughnessTexture(tex *common.ImportedTexture)
 
 	// PipelineKey retrieves the key identifying the render pipeline this material uses.
 	//
@@ -120,6 +188,29 @@ type Material interface {
 	//   - group: the bind group index
 	//   - provider: the bind group provider to associate with the group
 	SetProvider(group int, provider bind_group_provider.BindGroupProvider)
+
+	// InitializeParamsTarget records the params uniform target (provider and
+	// binding) on the material and returns a full GPUMaterialParams write for
+	// the material's current scalar surface properties. Renderer flags in the
+	// uniform (offsets 4-31) are left zero for model materials.
+	//
+	// Parameters:
+	//   - provider: the bind group provider owning the params uniform buffer
+	//   - binding: the binding index of the params uniform buffer
+	//
+	// Returns:
+	//   - bind_group_provider.BufferWrite: the full initial params write
+	InitializeParamsTarget(provider bind_group_provider.BindGroupProvider, binding int) bind_group_provider.BufferWrite
+
+	// ParamsWrites stages buffer writes that update the material's alpha cutoff
+	// at offset 0, base color/metallic/roughness at offset 32, and UseMRTexture
+	// at offset 56, preserving renderer flags at offsets 4-31. Returns nil when
+	// the material has not been initialized on a scene (no params target
+	// recorded).
+	//
+	// Returns:
+	//   - []bind_group_provider.BufferWrite: the staged writes, or nil
+	ParamsWrites() []bind_group_provider.BufferWrite
 }
 
 var _ Material = &material{}
@@ -153,4 +244,154 @@ func (m *material) Provider(group int) bind_group_provider.BindGroupProvider {
 
 func (m *material) SetProvider(group int, provider bind_group_provider.BindGroupProvider) {
 	m.providers[group] = provider
+}
+
+// SetBaseColor updates the albedo/diffuse RGBA color of the material.
+// The supplied array is copied, so later mutation of the caller's array
+// does not affect the material.
+//
+// Parameters:
+//   - color: the new base color as RGBA values
+func (m *material) SetBaseColor(color [4]float32) {
+	m.baseColor = color
+}
+
+// SetMetallic updates the metallic factor of the material.
+// The value is clamped to [0,1]; NaN is mapped to 0.
+//
+// Parameters:
+//   - metallic: the new metallic factor (0.0 = dielectric, 1.0 = metal)
+func (m *material) SetMetallic(metallic float32) {
+	m.metallic = clampUnit(metallic)
+}
+
+// SetRoughness updates the roughness factor of the material.
+// The value is clamped to [0,1]; NaN is mapped to 0.
+//
+// Parameters:
+//   - roughness: the new roughness factor (0.0 = smooth, 1.0 = rough)
+func (m *material) SetRoughness(roughness float32) {
+	m.roughness = clampUnit(roughness)
+}
+
+// SetAlphaCutoff updates the alpha discard threshold for the material.
+// The value is clamped to [0,1]; NaN is mapped to 0.
+//
+// Parameters:
+//   - cutoff: the new alpha cutoff threshold
+func (m *material) SetAlphaCutoff(cutoff float32) {
+	m.alphaCutoff = clampUnit(cutoff)
+}
+
+// SetDiffuseTexture replaces the diffuse/albedo texture reference. A nil texture
+// clears the slot so the scene falls back to its default diffuse texture.
+// Updating a texture only changes CPU-side material state; call
+// Scene.UpdateMaterialTextures to upload the new texture and rebuild the GPU
+// bindings.
+//
+// Parameters:
+//   - tex: the new diffuse texture, or nil to restore the fallback
+func (m *material) SetDiffuseTexture(tex *common.ImportedTexture) {
+	m.diffuseTexture = tex
+}
+
+// SetNormalTexture replaces the normal map texture reference. A nil texture
+// clears the slot so the scene falls back to its default normal texture.
+// Updating a texture only changes CPU-side material state; call
+// Scene.UpdateMaterialTextures to upload the new texture and rebuild the GPU
+// bindings.
+//
+// Parameters:
+//   - tex: the new normal texture, or nil to restore the fallback
+func (m *material) SetNormalTexture(tex *common.ImportedTexture) {
+	m.normalTexture = tex
+}
+
+// SetMetallicRoughnessTexture replaces the metallic-roughness texture reference.
+// A nil texture clears the slot so the scene falls back to its default
+// metallic-roughness texture. Updating a texture only changes CPU-side material
+// state; call Scene.UpdateMaterialTextures to upload the new texture and rebuild
+// the GPU bindings.
+//
+// Parameters:
+//   - tex: the new metallic-roughness texture, or nil to restore the fallback
+func (m *material) SetMetallicRoughnessTexture(tex *common.ImportedTexture) {
+	m.metallicRoughnessTexture = tex
+}
+
+// clampUnit clamps v to the [0,1] range, mapping NaN to 0.
+//
+// Parameters:
+//   - v: the value to clamp
+//
+// Returns:
+//   - float32: the clamped value
+func clampUnit(v float32) float32 {
+	if v != v { // NaN
+		return 0
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// InitializeParamsTarget records the params uniform target and returns the full
+// initial GPUMaterialParams write for the material's current scalar properties.
+func (m *material) InitializeParamsTarget(provider bind_group_provider.BindGroupProvider, binding int) bind_group_provider.BufferWrite {
+	m.paramsProvider = provider
+	m.paramsBinding = binding
+
+	useMR := float32(0)
+	if m.metallicRoughnessTexture != nil {
+		useMR = 1.0
+	}
+
+	params := GPUMaterialParams{
+		AlphaCutoff:  m.alphaCutoff,
+		BaseColor:    m.baseColor,
+		Metallic:     m.metallic,
+		Roughness:    m.roughness,
+		UseMRTexture: useMR,
+	}
+
+	return bind_group_provider.BufferWrite{
+		Provider: provider,
+		Binding:  binding,
+		Offset:   0,
+		Data:     params.Marshal(),
+	}
+}
+
+// ParamsWrites stages the scalar surface and UseMRTexture writes for the recorded
+// params target, returning nil when no target has been recorded.
+func (m *material) ParamsWrites() []bind_group_provider.BufferWrite {
+	if m.paramsProvider == nil {
+		return nil
+	}
+
+	alpha := make([]byte, 4)
+	binary.LittleEndian.PutUint32(alpha, math.Float32bits(m.alphaCutoff))
+
+	scalars := make([]byte, 24)
+	binary.LittleEndian.PutUint32(scalars[0:4], math.Float32bits(m.baseColor[0]))
+	binary.LittleEndian.PutUint32(scalars[4:8], math.Float32bits(m.baseColor[1]))
+	binary.LittleEndian.PutUint32(scalars[8:12], math.Float32bits(m.baseColor[2]))
+	binary.LittleEndian.PutUint32(scalars[12:16], math.Float32bits(m.baseColor[3]))
+	binary.LittleEndian.PutUint32(scalars[16:20], math.Float32bits(m.metallic))
+	binary.LittleEndian.PutUint32(scalars[20:24], math.Float32bits(m.roughness))
+
+	useMR := make([]byte, 4)
+	if m.metallicRoughnessTexture != nil {
+		binary.LittleEndian.PutUint32(useMR, math.Float32bits(1.0))
+	}
+
+	return []bind_group_provider.BufferWrite{
+		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 0, Data: alpha},
+		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 32, Data: scalars},
+		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 56, Data: useMR},
+	}
 }

@@ -1,8 +1,13 @@
-// Integration — Stage 5 of the GPU rigid body pipeline
+// Rigid-body integration — semi-implicit Euler state advance for rigid bodies
 //
-// Runs one invocation per rigid body. Derives velocity from updated momenta,
-// then integrates position and quaternion forward by dt using semi-implicit
-// Euler. Normalizes the quaternion to prevent drift.
+// Runs one invocation per rigid body and advances the body's state by one
+// substep (delta_time):
+//   - applies per-second linear/angular momentum damping,
+//   - derives linear/angular velocity from momentum and world-space inverse inertia,
+//   - clamps linear velocity to the CFL displacement limit derived from
+//     `particle_diameter` and `delta_time`,
+//   - integrates position and quaternion orientation,
+//   - resolves analytical boundary-plane penetration and removes inward normal momentum.
 //
 // Reference: GPU Gems 3, Chapter 29 §29.2.7 — Computation of Position and Quaternion
 //   Eq. 2: v = P / m                              — linear velocity from momentum

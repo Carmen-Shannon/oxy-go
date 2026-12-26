@@ -17,6 +17,7 @@ import (
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
+	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 )
 
@@ -55,6 +56,15 @@ type Physics interface {
 	// Returns:
 	//   - int: the total particle count
 	ParticleCount() int
+
+	// FixedDt returns the fixed simulation timestep used for each physics substep.
+	// The substep cadence itself is scene-owned (see PrepareStep); this is a
+	// read-only accessor so consumers (e.g. a fluid solver) can match the
+	// rigid-body integration rate without mutating it.
+	//
+	// Returns:
+	//   - float32: the fixed timestep in seconds
+	FixedDt() float32
 
 	// Buffers returns the primary BindGroupProvider that owns the physics storage
 	// buffers (bodies at binding 0, particles at binding 1, etc.).
@@ -105,6 +115,38 @@ type Physics interface {
 	// Returns:
 	//   - int: the maximum grid cell count
 	MaxGridCells() int
+
+	// RegisterMeshCollider registers a static triangle mesh collider from a model.
+	// modelMatrix is a column-major 4x4 model-to-world transform.
+	// Returns the collider ID, or an error if the model is invalid/skinned or capacity is exceeded.
+	//
+	// Parameters:
+	//   - mdl: the model whose mesh provides the collision geometry.
+	//   - modelMatrix: column-major 4x4 model-to-world transform.
+	//
+	// Returns:
+	//   - int: the collider ID assigned to this registration.
+	//   - error: non-nil when the model is nil, invalid, skinned, or when the
+	//     collider buffer capacity is exceeded.
+	RegisterMeshCollider(mdl model.Model, modelMatrix [16]float32) (int, error)
+
+	// MaxMeshColliderWords returns the configured collider storage buffer capacity in uint32 words.
+	//
+	// Returns:
+	//   - int: the collider buffer capacity in uint32 words.
+	MaxMeshColliderWords() int
+
+	// MeshColliderSizes returns the triangle and BVH node counts for a registered
+	// mesh collider.
+	//
+	// Parameters:
+	//   - id: the collider ID returned by RegisterMeshCollider.
+	//
+	// Returns:
+	//   - triangles: the number of ordered triangles in the collider.
+	//   - nodes: the number of BVH nodes in the collider.
+	//   - ok: true when the collider ID is valid, false otherwise.
+	MeshColliderSizes(id int) (triangles, nodes uint32, ok bool)
 
 	// SetPipelineKey associates a compute pipeline cache key with the given stage name.
 	//
@@ -240,6 +282,7 @@ type Physics interface {
 
 func (p *physicsImpl) BodiesCount() int                               { return p.bodiesCount }
 func (p *physicsImpl) ParticleCount() int                             { return p.particleCount }
+func (p *physicsImpl) FixedDt() float32                               { return p.fixedDt }
 func (p *physicsImpl) Buffers() bind_group_provider.BindGroupProvider { return p.buffers }
 func (p *physicsImpl) PipelineKey(key string) string                  { return p.pipelineKeys[key] }
 func (p *physicsImpl) PipelineKeys() map[string]string                { return p.pipelineKeys }
@@ -392,6 +435,21 @@ func (p *physicsImpl) RegisterBody(objID uint64, position, rotation [3]float32, 
 		Binding:  0,
 		Offset:   uint64(bodyIndex) * 160,
 		Data:     gpuBody.Marshal(),
+	})
+
+	// stage per-body material props at the body's slot in the BodyProps buffer
+	// (canonical binding 6). Friction, bounce, and rolling resistance are the
+	// per-body RigidBody values and now live in the contact model.
+	bodyProps := GPUBodyProps{
+		Friction:          rb.Friction(),
+		Bounce:            rb.Bounce(),
+		RollingResistance: rb.RollingResistance(),
+	}
+	p.stagedWriteData = append(p.stagedWriteData, bind_group_provider.BufferWrite{
+		Provider: p.buffers,
+		Binding:  6,
+		Offset:   uint64(bodyIndex) * uint64(bodyProps.Size()),
+		Data:     bodyProps.Marshal(),
 	})
 
 	// batch all particles into a single write at the correct start offset
@@ -569,20 +627,21 @@ func (p *physicsImpl) PrepareStep(dt float32) (substeps int, globalsData []byte)
 	}
 
 	globals := GPUPhysicsGlobals{
-		DeltaTime:        p.fixedDt,
-		ParticleDiameter: p.particleDiameter,
-		SpringCoeff:      p.springCoeff,
-		DampingCoeff:     p.dampingCoeff,
-		ShearCoeff:       p.shearCoeff,
-		BodyCount:        uint32(p.bodiesCount),
-		ParticleCount:    uint32(p.particleCount),
-		MaxGridCells:     uint32(p.maxGridCells),
-		BoundaryCount:    uint32(p.boundaryCount),
-		GravityX:         p.gravity[0],
-		GravityY:         p.gravity[1],
-		GravityZ:         p.gravity[2],
-		BoundaryPlanes:   p.boundaryPlanes,
-		BoundaryYRanges:  p.boundaryYRanges,
+		DeltaTime:         p.fixedDt,
+		ParticleDiameter:  p.particleDiameter,
+		SpringCoeff:       p.springCoeff,
+		DampingCoeff:      p.dampingCoeff,
+		ShearCoeff:        p.shearCoeff,
+		BodyCount:         uint32(p.bodiesCount),
+		ParticleCount:     uint32(p.particleCount),
+		MaxGridCells:      uint32(p.maxGridCells),
+		BoundaryCount:     uint32(p.boundaryCount),
+		GravityX:          p.gravity[0],
+		GravityY:          p.gravity[1],
+		GravityZ:          p.gravity[2],
+		BoundaryPlanes:    p.boundaryPlanes,
+		BoundaryYRanges:   p.boundaryYRanges,
+		MeshColliderCount: uint32(p.meshColliderCount),
 	}
 
 	return substeps, globals.Marshal()

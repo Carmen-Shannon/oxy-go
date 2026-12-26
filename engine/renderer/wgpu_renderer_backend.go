@@ -39,6 +39,21 @@ type wgpuRendererBackendImpl struct {
 	frameSurface *wgpu.Texture
 	frameView    *wgpu.TextureView
 
+	// HDR frame attachment views retained so the fluid refraction snapshot can
+	// end the opaque HDR pass, copy HDR color/depth, and resume the pass with
+	// LoadOpLoad.
+	hdrColorView   *wgpu.TextureView
+	hdrResolveView *wgpu.TextureView
+	hdrDepthView   *wgpu.TextureView
+	hdrSampleCount uint32
+
+	// Fluid refraction fallback views: 1×1 color and depth textures bound when
+	// the resolution-sized fluid refraction snapshots are not yet available.
+	fluidFallbackColorTex  *wgpu.Texture
+	fluidFallbackColorView *wgpu.TextureView
+	fluidFallbackDepthTex  *wgpu.Texture
+	fluidFallbackDepthView *wgpu.TextureView
+
 	// Compute frame state for batching all compute dispatches into a single GPU submission.
 	// computeFrameDepth tracks nested Begin/End pairs so that multiple Prepare* methods
 	// can share a single encoder when the engine wraps them in an outer Begin/End.
@@ -66,6 +81,9 @@ type wgpuRendererBackendImpl struct {
 	// When a geometry frame is active, gbufferFrameEncoder aliases geometryFrameEncoder.
 	gbufferFrameEncoder *wgpu.CommandEncoder
 	gbufferPass         *wgpu.RenderPassEncoder
+	gbufferNormView     *wgpu.TextureView
+	gbufferAlbedoView   *wgpu.TextureView
+	gbufferDepthView    *wgpu.TextureView
 
 	// Composition pass state for the fullscreen tone mapping / compositing pass
 	// that reads the HDR lit texture and optional SSR texture, then renders the
@@ -74,6 +92,14 @@ type wgpuRendererBackendImpl struct {
 	compositionPass         *wgpu.RenderPassEncoder
 	compositionSurface      *wgpu.Texture
 	compositionView         *wgpu.TextureView
+
+	// Browser (js/wasm) present pass state: the frame renders into an offscreen
+	// target and a fullscreen linear->sRGB pass encodes it to the canvas before
+	// present. presentState is nil on native builds; framePresentView and
+	// compositionPresentView hold the per-frame canvas views to encode into.
+	presentState           *presentState
+	framePresentView       *wgpu.TextureView
+	compositionPresentView *wgpu.TextureView
 
 	pendingCommandBuffers []*wgpu.CommandBuffer
 
@@ -898,6 +924,9 @@ func (b *wgpuRendererBackendImpl) ConfigureSurface(width, height int) {
 			DepthClearValue: 1.0,
 		},
 	}
+
+	// Browser builds allocate the offscreen present target and encode pipeline.
+	b.jsPresentConfigure(width, height)
 }
 
 func (b *wgpuRendererBackendImpl) SetPresentMode(mode PresentMode) {
@@ -1030,7 +1059,11 @@ func (b *wgpuRendererBackendImpl) DispatchComputeBatch(dispatches []ComputeDispa
 			}
 			pass.SetBindGroup(gp.Group, gp.Provider.BindGroup(), nil)
 		}
-		pass.DispatchWorkgroups(d.WorkGroupCount[0], d.WorkGroupCount[1], d.WorkGroupCount[2])
+		if d.IndirectBuffer != nil {
+			pass.DispatchWorkgroupsIndirect(d.IndirectBuffer, d.IndirectOffset)
+		} else {
+			pass.DispatchWorkgroups(d.WorkGroupCount[0], d.WorkGroupCount[1], d.WorkGroupCount[2])
+		}
 	}
 	pass.End()
 }
@@ -1314,6 +1347,20 @@ func (b *wgpuRendererBackendImpl) InitTextureView(provider bind_group_provider.B
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if stagingData.Depth {
+		tex := b.device.CreateTexture(&wgpu.TextureDescriptor{
+			Label:         provider.Label() + " Depth Texture",
+			Usage:         wgpu.TextureUsageTextureBinding | wgpu.TextureUsageCopyDst,
+			Dimension:     wgpu.TextureDimension2D,
+			Size:          wgpu.Extent3D{Width: stagingData.Width, Height: stagingData.Height, DepthOrArrayLayers: 1},
+			Format:        wgpu.TextureFormatDepth32Float,
+			MipLevelCount: 1,
+			SampleCount:   1,
+		})
+		provider.SetTextureView(bindingKey, tex.CreateView(nil))
+		return nil
+	}
+
 	maxDim := stagingData.Width
 	if stagingData.Height > maxDim {
 		maxDim = stagingData.Height
@@ -1510,12 +1557,16 @@ func (b *wgpuRendererBackendImpl) BeginFrame() error {
 	}
 
 	surfaceTexture := b.surface.GetCurrentTexture()
-	view := surfaceTexture.Texture.CreateView(nil)
+	swapchainView := surfaceTexture.Texture.CreateView(nil)
 	encoder := b.device.CreateCommandEncoder(nil)
 
+	// Browser builds render into an offscreen target and append a linear->sRGB
+	// encode pass in EndFrame; native builds render into the swapchain view.
+	view, canvasView := b.jsPresentTargets(swapchainView)
+
 	// When MSAA is enabled, the MSAA texture is the color attachment View and
-	// the swapchain view is the ResolveTarget. When MSAA is off, the swapchain
-	// view is the color attachment View directly and ResolveTarget is nil.
+	// the view is the ResolveTarget. When MSAA is off, the view is the color
+	// attachment View directly and ResolveTarget is nil.
 	if b.sampleCount > 1 {
 		b.renderPassDescriptor.ColorAttachments[0].ResolveTarget = view
 	} else {
@@ -1527,6 +1578,7 @@ func (b *wgpuRendererBackendImpl) BeginFrame() error {
 	b.framePass = pass
 	b.frameSurface = surfaceTexture.Texture
 	b.frameView = view
+	b.framePresentView = canvasView
 	b.isHDRFrame = false
 
 	return nil
@@ -1580,6 +1632,9 @@ func (b *wgpuRendererBackendImpl) EndFrame() {
 
 	b.framePass.End()
 
+	// Browser builds append the linear->sRGB encode pass before finishing.
+	b.jsPresentPass(b.frameEncoder, b.framePresentView)
+
 	commandBuffer := b.frameEncoder.Finish(nil)
 
 	if b.gpuSerializedProfiling {
@@ -1611,6 +1666,7 @@ func (b *wgpuRendererBackendImpl) Present() {
 		return
 	}
 
+	b.jsPresentCleanup()
 	b.surface.Present()
 
 	// Release normal frame state.
@@ -1985,6 +2041,9 @@ func (b *wgpuRendererBackendImpl) BeginGBufferPass(normView, albedoView, depthVi
 		},
 	})
 	b.gbufferPass = pass
+	b.gbufferNormView = normView
+	b.gbufferAlbedoView = albedoView
+	b.gbufferDepthView = depthView
 }
 
 func (b *wgpuRendererBackendImpl) GBufferDrawCall(
@@ -2129,12 +2188,61 @@ func (b *wgpuRendererBackendImpl) CreateGBufferTextures(width, height int) (
 		SampleCount:   1,
 		Dimension:     wgpu.TextureDimension2D,
 		Format:        wgpu.TextureFormatDepth24Plus,
-		Usage:         wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageTextureBinding,
+		Usage:         wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageTextureBinding | wgpu.TextureUsageCopySrc,
 	})
 
 	depthView = depthTex.CreateView(nil)
 
 	return normView, normTex, albedoView, albedoTex, depthView, depthTex
+}
+
+// SnapshotGBufferDepth ends the current G-buffer pass, copies the opaque
+// single-sample G-buffer depth texture, and resumes the pass with LoadOpLoad.
+// It is called before the fluid G-buffer draw so the refraction depth snapshot
+// excludes the fluid surface while the SSR/SSAO G-buffer still includes it.
+func (b *wgpuRendererBackendImpl) SnapshotGBufferDepth(srcDepth, dstDepth *wgpu.Texture, width, height uint32) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.gbufferPass == nil || b.gbufferFrameEncoder == nil ||
+		b.gbufferNormView == nil || b.gbufferAlbedoView == nil || b.gbufferDepthView == nil ||
+		srcDepth == nil || dstDepth == nil || width == 0 || height == 0 {
+		return
+	}
+
+	// End the G-buffer pass so the opaque depth can be copied before the fluid
+	// G-buffer draw overwrites it, then resume with LoadOpLoad.
+	b.gbufferPass.End()
+
+	copySize := wgpu.Extent3D{Width: width, Height: height, DepthOrArrayLayers: 1}
+	b.gbufferFrameEncoder.CopyTextureToTexture(
+		&wgpu.TexelCopyTextureInfo{Texture: srcDepth, MipLevel: 0, Origin: wgpu.Origin3D{}, Aspect: wgpu.TextureAspectDepthOnly},
+		&wgpu.TexelCopyTextureInfo{Texture: dstDepth, MipLevel: 0, Origin: wgpu.Origin3D{}, Aspect: wgpu.TextureAspectDepthOnly},
+		&copySize,
+	)
+
+	b.gbufferPass = b.gbufferFrameEncoder.BeginRenderPass(&wgpu.RenderPassDescriptor{
+		ColorAttachments: []wgpu.RenderPassColorAttachment{
+			{
+				View:       b.gbufferNormView,
+				LoadOp:     wgpu.LoadOpLoad,
+				StoreOp:    wgpu.StoreOpStore,
+				ClearValue: wgpu.Color{R: 0.5, G: 0.5, B: 1.0, A: 0.0},
+			},
+			{
+				View:       b.gbufferAlbedoView,
+				LoadOp:     wgpu.LoadOpLoad,
+				StoreOp:    wgpu.StoreOpStore,
+				ClearValue: wgpu.Color{R: 0.0, G: 0.0, B: 0.0, A: 0.0},
+			},
+		},
+		DepthStencilAttachment: &wgpu.RenderPassDepthStencilAttachment{
+			View:            b.gbufferDepthView,
+			DepthLoadOp:     wgpu.LoadOpLoad,
+			DepthStoreOp:    wgpu.StoreOpStore,
+			DepthClearValue: 1.0,
+		},
+	})
 }
 
 func (b *wgpuRendererBackendImpl) RegisterGBufferPipeline(p pipeline.Pipeline) error {
@@ -2309,19 +2417,23 @@ func (b *wgpuRendererBackendImpl) BeginHDRFrame(colorView, resolveView, depthVie
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	// Retain the HDR attachments so SnapshotHDRTextures can end the pass,
+	// copy color/depth, and resume the pass with LoadOpLoad mid-frame.
+	b.hdrColorView = colorView
+	b.hdrResolveView = resolveView
+	b.hdrDepthView = depthView
+	b.hdrSampleCount = sampleCount
+
 	encoder := b.device.CreateCommandEncoder(nil)
 
 	colorAttachment := wgpu.RenderPassColorAttachment{
+		View:       colorView,
 		LoadOp:     wgpu.LoadOpClear,
+		StoreOp:    wgpu.StoreOpStore,
 		ClearValue: b.renderPassDescriptor.ColorAttachments[0].ClearValue,
 	}
 	if sampleCount > 1 && resolveView != nil {
-		colorAttachment.View = colorView
 		colorAttachment.ResolveTarget = resolveView
-		colorAttachment.StoreOp = wgpu.StoreOpDiscard
-	} else {
-		colorAttachment.View = colorView
-		colorAttachment.StoreOp = wgpu.StoreOpStore
 	}
 
 	pass := encoder.BeginRenderPass(&wgpu.RenderPassDescriptor{
@@ -2329,7 +2441,7 @@ func (b *wgpuRendererBackendImpl) BeginHDRFrame(colorView, resolveView, depthVie
 		DepthStencilAttachment: &wgpu.RenderPassDepthStencilAttachment{
 			View:            depthView,
 			DepthLoadOp:     wgpu.LoadOpClear,
-			DepthStoreOp:    wgpu.StoreOpDiscard,
+			DepthStoreOp:    wgpu.StoreOpStore,
 			DepthClearValue: 1.0,
 		},
 	})
@@ -2337,6 +2449,125 @@ func (b *wgpuRendererBackendImpl) BeginHDRFrame(colorView, resolveView, depthVie
 	b.frameEncoder = encoder
 	b.framePass = pass
 	b.isHDRFrame = true
+}
+
+// SnapshotHDRTextures ends the current HDR render pass, copies the HDR color
+// texture, and resumes the HDR pass with LoadOpLoad. This is an optional
+// capability used by the scene's fluid refraction path so the fluid surface
+// can sample the opaque HDR color from before it was drawn.
+func (b *wgpuRendererBackendImpl) SnapshotHDRTextures(
+	srcColor, dstColor *wgpu.Texture,
+	width, height uint32,
+) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if !b.isHDRFrame || b.framePass == nil || b.frameEncoder == nil ||
+		b.hdrColorView == nil || b.hdrDepthView == nil ||
+		srcColor == nil || dstColor == nil ||
+		width == 0 || height == 0 {
+		return
+	}
+
+	// Resolve/end the opaque HDR pass so the snapshot can copy the current
+	// color before the translucent fluid draws sample it.
+	b.framePass.End()
+
+	copySize := wgpu.Extent3D{Width: width, Height: height, DepthOrArrayLayers: 1}
+	b.frameEncoder.CopyTextureToTexture(
+		&wgpu.TexelCopyTextureInfo{
+			Texture:  srcColor,
+			MipLevel: 0,
+			Origin:   wgpu.Origin3D{},
+			Aspect:   wgpu.TextureAspectAll,
+		},
+		&wgpu.TexelCopyTextureInfo{
+			Texture:  dstColor,
+			MipLevel: 0,
+			Origin:   wgpu.Origin3D{},
+			Aspect:   wgpu.TextureAspectAll,
+		},
+		&copySize,
+	)
+
+	// Resume the HDR pass on the same encoder with LoadOpLoad so subsequent
+	// fluid draws continue into the same HDR color and depth attachments.
+	colorAttachment := wgpu.RenderPassColorAttachment{
+		View:       b.hdrColorView,
+		LoadOp:     wgpu.LoadOpLoad,
+		StoreOp:    wgpu.StoreOpStore,
+		ClearValue: b.renderPassDescriptor.ColorAttachments[0].ClearValue,
+	}
+	if b.hdrSampleCount > 1 && b.hdrResolveView != nil {
+		colorAttachment.ResolveTarget = b.hdrResolveView
+	}
+	b.framePass = b.frameEncoder.BeginRenderPass(&wgpu.RenderPassDescriptor{
+		ColorAttachments: []wgpu.RenderPassColorAttachment{colorAttachment},
+		DepthStencilAttachment: &wgpu.RenderPassDepthStencilAttachment{
+			View:            b.hdrDepthView,
+			DepthLoadOp:     wgpu.LoadOpLoad,
+			DepthStoreOp:    wgpu.StoreOpStore,
+			DepthClearValue: 1.0,
+		},
+	})
+}
+
+// FluidFallbackColorView returns a cached 1×1 white RGBA8Unorm texture view
+// used as a fluid refraction color fallback when the resolution-sized
+// snapshot is not yet available. The texture is created lazily on first use.
+//
+// Returns:
+//   - the cached 1×1 fallback color texture view
+func (b *wgpuRendererBackendImpl) FluidFallbackColorView() *wgpu.TextureView {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.fluidFallbackColorView != nil {
+		return b.fluidFallbackColorView
+	}
+	tex := b.device.CreateTexture(&wgpu.TextureDescriptor{
+		Label:         "Fluid Refraction Fallback Color",
+		Usage:         wgpu.TextureUsageTextureBinding | wgpu.TextureUsageCopyDst,
+		Dimension:     wgpu.TextureDimension2D,
+		Size:          wgpu.Extent3D{Width: 1, Height: 1, DepthOrArrayLayers: 1},
+		Format:        wgpu.TextureFormatRGBA8Unorm,
+		MipLevelCount: 1,
+		SampleCount:   1,
+	})
+	b.queue.WriteTexture(
+		&wgpu.TexelCopyTextureInfo{Texture: tex, MipLevel: 0, Origin: wgpu.Origin3D{}, Aspect: wgpu.TextureAspectAll},
+		[]byte{255, 255, 255, 255},
+		&wgpu.TexelCopyBufferLayout{Offset: 0, BytesPerRow: 4, RowsPerImage: 1},
+		&wgpu.Extent3D{Width: 1, Height: 1, DepthOrArrayLayers: 1},
+	)
+	b.fluidFallbackColorTex = tex
+	b.fluidFallbackColorView = tex.CreateView(nil)
+	return b.fluidFallbackColorView
+}
+
+// FluidFallbackDepthView returns a cached 1×1 Depth32Float texture view used
+// as a fluid refraction depth fallback when the resolution-sized snapshot is
+// not yet available. The texture is created lazily on first use.
+//
+// Returns:
+//   - the cached 1×1 fallback depth texture view
+func (b *wgpuRendererBackendImpl) FluidFallbackDepthView() *wgpu.TextureView {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.fluidFallbackDepthView != nil {
+		return b.fluidFallbackDepthView
+	}
+	tex := b.device.CreateTexture(&wgpu.TextureDescriptor{
+		Label:         "Fluid Refraction Fallback Depth",
+		Usage:         wgpu.TextureUsageTextureBinding | wgpu.TextureUsageCopyDst,
+		Dimension:     wgpu.TextureDimension2D,
+		Size:          wgpu.Extent3D{Width: 1, Height: 1, DepthOrArrayLayers: 1},
+		Format:        wgpu.TextureFormatDepth32Float,
+		MipLevelCount: 1,
+		SampleCount:   1,
+	})
+	b.fluidFallbackDepthTex = tex
+	b.fluidFallbackDepthView = tex.CreateView(nil)
+	return b.fluidFallbackDepthView
 }
 
 func (b *wgpuRendererBackendImpl) CreateCompositionTextures(width, height int, sampleCount uint32) (
@@ -2364,7 +2595,7 @@ func (b *wgpuRendererBackendImpl) CreateCompositionTextures(width, height int, s
 		SampleCount:   1,
 		Dimension:     wgpu.TextureDimension2D,
 		Format:        wgpu.TextureFormatRGBA16Float,
-		Usage:         wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageTextureBinding,
+		Usage:         wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageTextureBinding | wgpu.TextureUsageCopySrc | wgpu.TextureUsageCopyDst,
 	})
 
 	hdrView = hdrTex.CreateView(nil)
@@ -2401,7 +2632,7 @@ func (b *wgpuRendererBackendImpl) CreateCompositionTextures(width, height int, s
 		SampleCount:   sampleCount,
 		Dimension:     wgpu.TextureDimension2D,
 		Format:        wgpu.TextureFormatDepth24Plus,
-		Usage:         wgpu.TextureUsageRenderAttachment,
+		Usage:         wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageTextureBinding | wgpu.TextureUsageCopySrc | wgpu.TextureUsageCopyDst,
 	})
 
 	depthView = depthTex.CreateView(nil)
@@ -2766,12 +2997,17 @@ func (b *wgpuRendererBackendImpl) BeginCompositionFrame() error {
 	}
 
 	surfaceTexture := b.surface.GetCurrentTexture()
-	view := surfaceTexture.Texture.CreateView(nil)
+	swapchainView := surfaceTexture.Texture.CreateView(nil)
 	encoder := b.device.CreateCommandEncoder(nil)
+
+	// Browser builds render composition into the offscreen target and append
+	// the linear->sRGB encode pass in EndCompositionFrame.
+	view, canvasView := b.jsPresentTargets(swapchainView)
 
 	b.compositionFrameEncoder = encoder
 	b.compositionSurface = surfaceTexture.Texture
 	b.compositionView = view
+	b.compositionPresentView = canvasView
 	return nil
 }
 
@@ -2841,6 +3077,9 @@ func (b *wgpuRendererBackendImpl) EndCompositionFrame() {
 	if b.timestampEnabled {
 		b.compositionFrameEncoder.ResolveQuerySet(b.timestampQuerySet, 0, uint32(b.timestampSlotCount), b.timestampResolveBuffer, 0)
 	}
+
+	// Browser builds append the linear->sRGB encode pass before finishing.
+	b.jsPresentPass(b.compositionFrameEncoder, b.compositionPresentView)
 
 	commandBuffer := b.compositionFrameEncoder.Finish(nil)
 
