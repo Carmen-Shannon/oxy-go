@@ -1,10 +1,13 @@
 package physics
 
 import (
+	"encoding/binary"
 	"math"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
 type meshColliderTest struct {
@@ -223,6 +226,144 @@ func (suite *meshColliderTest) TestPackSkinnedCollider() {
 	})
 }
 
+func (suite *meshColliderTest) TestBuildMeshCollider() {
+	suite.Run("nil model returns an error", func() {
+		_, err := buildMeshCollider(nil, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "nil model")
+	})
+
+	suite.Run("model with no vertex data returns an error", func() {
+		m := meshColliderTestModel(nil, false, meshColliderIndexBuffer(0, 1, 2), 3)
+		_, err := buildMeshCollider(m, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "no vertex data")
+	})
+
+	suite.Run("model with no index data returns an error", func() {
+		m := meshColliderTestModel(make([]byte, 64), false, nil, 0)
+		_, err := buildMeshCollider(m, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "no index data")
+	})
+
+	suite.Run("index count not divisible by three returns an error", func() {
+		m := meshColliderTestModel(make([]byte, 64), false, meshColliderIndexBuffer(0, 1, 2, 3), 4)
+		_, err := buildMeshCollider(m, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "not divisible by 3")
+	})
+
+	suite.Run("index data shorter than the declared count returns an error", func() {
+		m := meshColliderTestModel(make([]byte, 64), false, meshColliderIndexBuffer(0, 1), 3)
+		_, err := buildMeshCollider(m, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "shorter than the declared index count")
+	})
+
+	suite.Run("static vertex data length not a multiple of the stride returns an error", func() {
+		m := meshColliderTestModel(make([]byte, 65), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		_, err := buildMeshCollider(m, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "not a multiple of the vertex stride")
+	})
+
+	suite.Run("skinned vertex data length not a multiple of the stride returns an error", func() {
+		m := meshColliderTestModel(make([]byte, 97), true, meshColliderIndexBuffer(0, 1, 2), 3)
+		_, err := buildMeshCollider(m, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "not a multiple of the vertex stride")
+	})
+
+	suite.Run("decodes static vertices and populates the collider", func() {
+		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
+		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		c, err := buildMeshCollider(m, nil)
+		suite.NoError(err)
+		suite.False(c.skinned)
+		suite.Equal(3, len(c.vertices))
+		suite.Equal([3]float32{0, 0, 0}, c.vertices[0].Position)
+		suite.Equal([3]float32{1, 0, 0}, c.vertices[1].Position)
+		suite.Equal([3]float32{0, 1, 0}, c.vertices[2].Position)
+		suite.Equal([4]uint32{0, 0, 0, 0}, c.vertices[0].BoneIndices)
+		suite.Equal([4]float32{0, 0, 0, 0}, c.vertices[0].BoneWeights)
+		suite.Equal([]uint32{0, 1, 2}, c.indices)
+		suite.NotNil(c.bvh)
+		suite.Equal(c.bvh.boundsMin, c.boundsMin)
+		suite.Equal(c.bvh.boundsMax, c.boundsMax)
+		suite.Equal(colliderIdentityMatrix(), c.modelMatrix)
+	})
+
+	suite.Run("decodes skinned vertices including bone indices and weights", func() {
+		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
+		boneIndices := [][4]uint32{{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}}
+		boneWeights := [][4]float32{{0.1, 0.2, 0.3, 0.4}, {0.5, 0.6, 0.7, 0.8}, {0.9, 1.0, 1.1, 1.2}}
+		m := meshColliderTestModel(meshColliderVertexBuffer(skinnedVertexStride, verts, boneIndices, boneWeights), true, meshColliderIndexBuffer(0, 1, 2), 3)
+		c, err := buildMeshCollider(m, nil)
+		suite.NoError(err)
+		suite.True(c.skinned)
+		suite.Equal([4]uint32{1, 2, 3, 4}, c.vertices[0].BoneIndices)
+		suite.Equal([4]uint32{5, 6, 7, 8}, c.vertices[1].BoneIndices)
+		suite.Equal([4]uint32{9, 10, 11, 12}, c.vertices[2].BoneIndices)
+		suite.InDelta(float64(0.1), float64(c.vertices[0].BoneWeights[0]), 1e-6)
+		suite.InDelta(float64(0.2), float64(c.vertices[0].BoneWeights[1]), 1e-6)
+		suite.InDelta(float64(0.3), float64(c.vertices[0].BoneWeights[2]), 1e-6)
+		suite.InDelta(float64(0.4), float64(c.vertices[0].BoneWeights[3]), 1e-6)
+		suite.Equal(colliderIdentityMatrix(), c.modelMatrix)
+	})
+
+	suite.Run("non-identity model matrix transforms static vertices", func() {
+		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
+		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		matrix := [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1}
+		c, err := buildMeshCollider(m, &matrix)
+		suite.NoError(err)
+		suite.Equal([3]float32{5, 6, 7}, c.vertices[0].Position)
+		suite.Equal([3]float32{6, 6, 7}, c.vertices[1].Position)
+		suite.Equal([3]float32{5, 7, 7}, c.vertices[2].Position)
+		suite.Equal(matrix, c.modelMatrix)
+	})
+
+	suite.Run("skinned vertices are not transformed but the matrix is retained", func() {
+		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
+		boneIndices := [][4]uint32{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}
+		boneWeights := [][4]float32{{1, 0, 0, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}}
+		m := meshColliderTestModel(meshColliderVertexBuffer(skinnedVertexStride, verts, boneIndices, boneWeights), true, meshColliderIndexBuffer(0, 1, 2), 3)
+		matrix := [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1}
+		c, err := buildMeshCollider(m, &matrix)
+		suite.NoError(err)
+		suite.Equal([3]float32{0, 0, 0}, c.vertices[0].Position)
+		suite.Equal(matrix, c.modelMatrix)
+	})
+
+	suite.Run("out-of-range triangle indices are skipped", func() {
+		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
+		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2, 3, 4, 5), 6)
+		c, err := buildMeshCollider(m, nil)
+		suite.NoError(err)
+		suite.Equal([]uint32{0, 1, 2}, c.indices)
+	})
+
+	suite.Run("degenerate triangles are skipped and valid triangles are kept", func() {
+		verts := [][3]float32{
+			{0, 0, 0}, {1, 0, 0}, {2, 0, 0},
+			{3, 0, 0}, {4, 0, 0}, {3, 1, 0},
+		}
+		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2, 3, 4, 5), 6)
+		c, err := buildMeshCollider(m, nil)
+		suite.NoError(err)
+		suite.Equal([]uint32{3, 4, 5}, c.indices)
+	})
+
+	suite.Run("no valid triangles returns an error", func() {
+		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {2, 0, 0}}
+		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		_, err := buildMeshCollider(m, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "no valid triangles")
+	})
+}
+
 // meshColliderStaticFixture builds a single-triangle static collider with an
 // identity model matrix and a valid BVH.
 func meshColliderStaticFixture() *meshCollider {
@@ -263,4 +404,48 @@ func meshColliderSkinnedFixture() *meshCollider {
 		boundsMax:   bvh.boundsMax,
 		modelMatrix: colliderIdentityMatrix(),
 	}
+}
+
+// meshColliderIndexBuffer packs uint32 triangle indices into a little-endian
+// byte slice with four bytes per index.
+func meshColliderIndexBuffer(indices ...uint32) []byte {
+	buf := make([]byte, len(indices)*4)
+	for i, idx := range indices {
+		binary.LittleEndian.PutUint32(buf[i*4:], idx)
+	}
+	return buf
+}
+
+// meshColliderVertexBuffer builds a packed vertex buffer at the given stride.
+// Position is written to bytes 0..12. For skinned vertices boneIndices and
+// boneWeights (when non-nil) are written to bytes 64..80 and 80..96.
+func meshColliderVertexBuffer(stride int, positions [][3]float32, boneIndices [][4]uint32, boneWeights [][4]float32) []byte {
+	buf := make([]byte, len(positions)*stride)
+	for i, pos := range positions {
+		off := i * stride
+		binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(pos[0]))
+		binary.LittleEndian.PutUint32(buf[off+4:], math.Float32bits(pos[1]))
+		binary.LittleEndian.PutUint32(buf[off+8:], math.Float32bits(pos[2]))
+		if stride == skinnedVertexStride {
+			for k := 0; k < 4; k++ {
+				if boneIndices != nil {
+					binary.LittleEndian.PutUint32(buf[off+64+k*4:], boneIndices[i][k])
+				}
+				if boneWeights != nil {
+					binary.LittleEndian.PutUint32(buf[off+80+k*4:], math.Float32bits(boneWeights[i][k]))
+				}
+			}
+		}
+	}
+	return buf
+}
+
+// meshColliderTestModel builds a model from raw vertex and index buffers.
+func meshColliderTestModel(vertexData []byte, skinned bool, indexData []byte, indexCount int) model.Model {
+	return model.NewModel(
+		model.WithVertexData(vertexData),
+		model.WithIndexData(indexData),
+		model.WithIndexCount(indexCount),
+		model.WithSkinned(skinned),
+	)
 }

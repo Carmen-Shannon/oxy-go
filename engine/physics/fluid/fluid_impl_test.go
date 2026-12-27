@@ -678,6 +678,61 @@ func (suite *fluidImplTest) TestSanitizeDefensiveFallbacks() {
 	})
 }
 
+func (suite *fluidImplTest) TestSampleGridNanCoordinates() {
+	suite.Run("nan grid coordinates clamp to the lower index without panicking", func() {
+		h := Heightmap{
+			OriginX:  0,
+			OriginZ:  0,
+			CellSize: 1,
+			Width:    2,
+			Height:   2,
+			Heights:  []float32{3, 3, 3, 3},
+		}
+
+		var got float32
+		suite.NotPanics(func() {
+			got = h.sampleGrid(float32(math.NaN()), float32(math.NaN()))
+		})
+		suite.True(math.IsNaN(float64(got)))
+	})
+}
+
+func (suite *fluidImplTest) TestNewFluidMassAndSDFFallbacks() {
+	suite.Run("zero kernel radius and rest density fall back to unit mass and default sdf cell size", func() {
+		fl := NewFluid(func(f *fluidImpl) {
+			f.kernelRadius = 0
+			f.restDensity = 0
+		})
+
+		f, ok := fl.(*fluidImpl)
+		suite.True(ok)
+		if !ok {
+			return
+		}
+
+		suite.InDelta(1.0, float64(f.particleMass), 1e-6)
+		suite.InDelta(0.3, float64(f.sdfCellSize), 1e-6)
+	})
+}
+
+func (suite *fluidImplTest) TestComputeGridParamsGuaranteedFitFallback() {
+	suite.Run("guaranteed-fit fallback shrinks the grid after eight stalled cbrt iterations", func() {
+		f := &fluidImpl{
+			kernelRadius: 1,
+			domainMin:    [3]float32{0, 0, 0},
+			domainMax:    [3]float32{10000, 10000, 10},
+			maxGridCells: 999_999_999,
+		}
+		f.computeGridParams()
+
+		suite.True(uint64(f.gridCellCount) <= uint64(f.maxGridCells))
+		suite.True(f.gridCellCount > 0)
+		suite.True(f.gridParams.GridDims[0] > 0)
+		suite.True(f.gridParams.GridDims[1] > 0)
+		suite.True(f.gridParams.GridDims[2] > 0)
+	})
+}
+
 // newFluidTriangleModel builds a single non-watertight triangle model with a
 // 64-byte static vertex stride (position at bytes 0..12), lying in the YZ
 // plane at x=0 with y in [-1,1] and z in [-1,1].

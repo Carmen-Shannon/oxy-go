@@ -636,6 +636,33 @@ func (suite *physicsTest) TestBuilderOptions() {
 	})
 }
 
+func (suite *physicsTest) TestWithMaxMeshColliderWords() {
+	suite.Run("zero is ignored and the default is preserved", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(0))
+		suite.Equal(1<<20, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("negative is ignored and the default is preserved", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(-5))
+		suite.Equal(1<<20, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("positive value below the header minimum is clamped up", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(64))
+		suite.Equal(128, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("boundary value at the header minimum is stored exactly", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(128))
+		suite.Equal(128, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("value above the header minimum is stored exactly", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(1024))
+		suite.Equal(1024, p.MaxMeshColliderWords())
+	})
+}
+
 func (suite *physicsTest) TestPrepareStep() {
 	suite.Run("with no bodies registered substeps are still computed", func() {
 		suite.p = physics.NewPhysics(physics.WithFixedDt(0.01), physics.WithMaxSubsteps(4))

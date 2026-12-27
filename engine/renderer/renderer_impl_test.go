@@ -938,3 +938,160 @@ func (suite *rendererImplTest) TestWithGPUSerializedProfiling() {
 		suite.False(renderer.RendererGPUSerializedProfiling(suite.r))
 	})
 }
+
+// --- Optional capability wrappers ---
+
+func (suite *rendererImplTest) TestOptionalCapabilityWrappers() {
+	suite.Run("should delegate snapshot hdr textures with exact args when the backend supports it", func() {
+		backend := &snapshotHDRCapableBackend{}
+		r := renderer.NewRendererWithBackend(backend)
+		src := new(wgpu.Texture)
+		dst := new(wgpu.Texture)
+
+		r.(hdrSnapshotter).SnapshotHDRTextures(src, dst, 640, 480)
+
+		suite.True(backend.called)
+		suite.Same(src, backend.gotSrc)
+		suite.Same(dst, backend.gotDst)
+		suite.Equal(uint32(640), backend.gotWidth)
+		suite.Equal(uint32(480), backend.gotHeight)
+	})
+
+	suite.Run("should no-op snapshot hdr textures when the backend does not support it", func() {
+		r := renderer.NewRendererWithBackend(&noOptionalCapabilityBackend{})
+
+		suite.NotPanics(func() {
+			r.(hdrSnapshotter).SnapshotHDRTextures(new(wgpu.Texture), new(wgpu.Texture), 640, 480)
+		})
+	})
+
+	suite.Run("should delegate snapshot gbuffer depth with exact args when the backend supports it", func() {
+		backend := &snapshotDepthCapableBackend{}
+		r := renderer.NewRendererWithBackend(backend)
+		src := new(wgpu.Texture)
+		dst := new(wgpu.Texture)
+
+		r.(depthSnapshotter).SnapshotGBufferDepth(src, dst, 1920, 1080)
+
+		suite.True(backend.called)
+		suite.Same(src, backend.gotSrc)
+		suite.Same(dst, backend.gotDst)
+		suite.Equal(uint32(1920), backend.gotWidth)
+		suite.Equal(uint32(1080), backend.gotHeight)
+	})
+
+	suite.Run("should no-op snapshot gbuffer depth when the backend does not support it", func() {
+		r := renderer.NewRendererWithBackend(&noOptionalCapabilityBackend{})
+
+		suite.NotPanics(func() {
+			r.(depthSnapshotter).SnapshotGBufferDepth(new(wgpu.Texture), new(wgpu.Texture), 1920, 1080)
+		})
+	})
+
+	suite.Run("should return the backend fluid fallback color view when supported", func() {
+		colorView := new(wgpu.TextureView)
+		depthView := new(wgpu.TextureView)
+		backend := &fluidFallbackCapableBackend{colorView: colorView, depthView: depthView}
+		r := renderer.NewRendererWithBackend(backend)
+
+		got := r.(fluidFallbackViewer).FluidFallbackColorView()
+
+		suite.Same(colorView, got)
+	})
+
+	suite.Run("should return nil fluid fallback color view when not supported", func() {
+		r := renderer.NewRendererWithBackend(&noOptionalCapabilityBackend{})
+
+		suite.Nil(r.(fluidFallbackViewer).FluidFallbackColorView())
+	})
+
+	suite.Run("should return the backend fluid fallback depth view when supported", func() {
+		colorView := new(wgpu.TextureView)
+		depthView := new(wgpu.TextureView)
+		backend := &fluidFallbackCapableBackend{colorView: colorView, depthView: depthView}
+		r := renderer.NewRendererWithBackend(backend)
+
+		got := r.(fluidFallbackViewer).FluidFallbackDepthView()
+
+		suite.Same(depthView, got)
+	})
+
+	suite.Run("should return nil fluid fallback depth view when not supported", func() {
+		r := renderer.NewRendererWithBackend(&noOptionalCapabilityBackend{})
+
+		suite.Nil(r.(fluidFallbackViewer).FluidFallbackDepthView())
+	})
+}
+
+// Optional-capability test backends. Each embeds renderer.RendererBackend so a
+// concrete renderer can be constructed via NewRendererWithBackend without
+// implementing the full backend interface, overriding only the optional method
+// under test.
+
+type snapshotHDRCapableBackend struct {
+	renderer.RendererBackend
+	called    bool
+	gotSrc    *wgpu.Texture
+	gotDst    *wgpu.Texture
+	gotWidth  uint32
+	gotHeight uint32
+}
+
+func (b *snapshotHDRCapableBackend) SnapshotHDRTextures(srcColor, dstColor *wgpu.Texture, width, height uint32) {
+	b.called = true
+	b.gotSrc = srcColor
+	b.gotDst = dstColor
+	b.gotWidth = width
+	b.gotHeight = height
+}
+
+type snapshotDepthCapableBackend struct {
+	renderer.RendererBackend
+	called    bool
+	gotSrc    *wgpu.Texture
+	gotDst    *wgpu.Texture
+	gotWidth  uint32
+	gotHeight uint32
+}
+
+func (b *snapshotDepthCapableBackend) SnapshotGBufferDepth(srcDepth, dstDepth *wgpu.Texture, width, height uint32) {
+	b.called = true
+	b.gotSrc = srcDepth
+	b.gotDst = dstDepth
+	b.gotWidth = width
+	b.gotHeight = height
+}
+
+type fluidFallbackCapableBackend struct {
+	renderer.RendererBackend
+	colorView *wgpu.TextureView
+	depthView *wgpu.TextureView
+}
+
+func (b *fluidFallbackCapableBackend) FluidFallbackColorView() *wgpu.TextureView {
+	return b.colorView
+}
+
+func (b *fluidFallbackCapableBackend) FluidFallbackDepthView() *wgpu.TextureView {
+	return b.depthView
+}
+
+// noOptionalCapabilityBackend embeds renderer.RendererBackend without adding any
+// optional methods, simulating a backend that does not implement the optional
+// snapshot/fallback capabilities.
+type noOptionalCapabilityBackend struct {
+	renderer.RendererBackend
+}
+
+type hdrSnapshotter interface {
+	SnapshotHDRTextures(srcColor, dstColor *wgpu.Texture, width, height uint32)
+}
+
+type depthSnapshotter interface {
+	SnapshotGBufferDepth(srcDepth, dstDepth *wgpu.Texture, width, height uint32)
+}
+
+type fluidFallbackViewer interface {
+	FluidFallbackColorView() *wgpu.TextureView
+	FluidFallbackDepthView() *wgpu.TextureView
+}

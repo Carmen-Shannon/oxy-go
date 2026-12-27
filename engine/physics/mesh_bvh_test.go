@@ -165,6 +165,74 @@ func (suite *meshBVHTest) TestBuildMeshBVH() {
 	})
 }
 
+func (suite *meshBVHTest) TestPartition() {
+	suite.Run("coincident centroids return the midpoint", func() {
+		prims := []bvhPrimitive{
+			{centroid: [3]float32{1, 1, 1}},
+			{centroid: [3]float32{1, 1, 1}},
+			{centroid: [3]float32{1, 1, 1}},
+			{centroid: [3]float32{1, 1, 1}},
+		}
+		b := &bvhBuilder{prims: prims, order: []uint32{0, 1, 2, 3}}
+		suite.Equal(2, b.partition(0, 4))
+	})
+
+	suite.Run("selects the widest axis when every extent is below the split threshold", func() {
+		prims := []bvhPrimitive{
+			{centroid: [3]float32{0, 0, 0}},
+			{centroid: [3]float32{0, 5e-13, 0}},
+			{centroid: [3]float32{0, 0, 0}},
+			{centroid: [3]float32{0, 5e-13, 0}},
+		}
+		b := &bvhBuilder{prims: prims, order: []uint32{0, 1, 2, 3}}
+		suite.Equal(2, b.partition(0, 4))
+	})
+
+	suite.Run("splits spread centroids with the surface-area heuristic", func() {
+		prims := make([]bvhPrimitive, 6)
+		order := make([]uint32, 6)
+		for k := 0; k < 6; k++ {
+			x := float32(k * 10)
+			prims[k] = bvhPrimitive{
+				aabbMin:  [3]float32{x, 0, 0},
+				aabbMax:  [3]float32{x + 1, 1, 0},
+				centroid: [3]float32{x, 0.5, 0},
+			}
+			order[k] = uint32(k)
+		}
+		b := &bvhBuilder{prims: prims, order: order}
+		mid := b.partition(0, 6)
+		suite.True(mid > 0)
+		suite.True(mid < 6)
+	})
+}
+
+func (suite *meshBVHTest) TestPartitionByCentroid() {
+	suite.Run("swaps out-of-place elements and returns the boundary", func() {
+		b := &bvhBuilder{
+			prims: []bvhPrimitive{
+				{centroid: [3]float32{2, 0, 0}},
+				{centroid: [3]float32{1, 0, 0}},
+			},
+			order: []uint32{0, 1},
+		}
+		suite.Equal(1, b.partitionByCentroid(0, 2, 0, 1.5))
+		suite.Equal([]uint32{1, 0}, b.order)
+	})
+
+	suite.Run("already partitioned order keeps the boundary", func() {
+		b := &bvhBuilder{
+			prims: []bvhPrimitive{
+				{centroid: [3]float32{1, 0, 0}},
+				{centroid: [3]float32{2, 0, 0}},
+			},
+			order: []uint32{0, 1},
+		}
+		suite.Equal(1, b.partitionByCentroid(0, 2, 0, 1.5))
+		suite.Equal([]uint32{0, 1}, b.order)
+	})
+}
+
 // validateBVHNodes walks the node tree rooted at idx and returns the total
 // number of triangles covered by its leaves, or a negative value when the
 // structure is invalid.

@@ -146,6 +146,81 @@ func (suite *particleTest) TestAssignBoneIndices() {
 		suite.InDelta(float64(before[1]), float64(particles[0].LocalPosition[1]), 1e-6)
 		suite.InDelta(float64(before[2]), float64(particles[0].LocalPosition[2]), 1e-6)
 	})
+
+	suite.Run("transforms and normalizes a nonzero surface normal under a valid inverse bind matrix", func() {
+		skel := &model.Skeleton{
+			Bones: []model.Bone{{
+				Name:              "root",
+				InverseBindMatrix: [16]float32{0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+			}},
+		}
+		m := buildCubeModel(true, skel)
+		particles := []physics.Particle{{LocalPosition: [3]float32{0.1, 0.2, 0.3}, SurfaceNormal: [3]float32{1, 0, 0}}}
+		physics.AssignBoneIndices(particles, m)
+		suite.Equal(uint32(0), particles[0].BoneIndex)
+		suite.InDelta(0.0, float64(particles[0].SurfaceNormal[0]), 1e-6)
+		suite.InDelta(1.0, float64(particles[0].SurfaceNormal[1]), 1e-6)
+		suite.InDelta(0.0, float64(particles[0].SurfaceNormal[2]), 1e-6)
+	})
+
+	suite.Run("singular inverse bind matrix leaves the surface normal unchanged", func() {
+		skel := &model.Skeleton{
+			Bones: []model.Bone{{
+				Name:              "root",
+				InverseBindMatrix: [16]float32{},
+			}},
+		}
+		m := buildCubeModel(true, skel)
+		particles := []physics.Particle{{LocalPosition: [3]float32{0.1, 0.2, 0.3}, SurfaceNormal: [3]float32{1, 2, 3}}}
+		physics.AssignBoneIndices(particles, m)
+		suite.Equal(uint32(0), particles[0].BoneIndex)
+		suite.InDelta(1.0, float64(particles[0].SurfaceNormal[0]), 1e-6)
+		suite.InDelta(2.0, float64(particles[0].SurfaceNormal[1]), 1e-6)
+		suite.InDelta(3.0, float64(particles[0].SurfaceNormal[2]), 1e-6)
+	})
+
+	suite.Run("zero-length surface normal is left unchanged", func() {
+		skel := &model.Skeleton{
+			Bones: []model.Bone{{
+				Name:              "root",
+				InverseBindMatrix: [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+			}},
+		}
+		m := buildCubeModel(true, skel)
+		particles := []physics.Particle{{LocalPosition: [3]float32{0.1, 0.2, 0.3}, SurfaceNormal: [3]float32{0, 0, 0}}}
+		physics.AssignBoneIndices(particles, m)
+		suite.Equal(uint32(0), particles[0].BoneIndex)
+		suite.Equal([3]float32{0, 0, 0}, particles[0].SurfaceNormal)
+	})
+
+	suite.Run("out-of-range primary bone index keeps the assignment but skips the transform", func() {
+		vertBuf := make([]byte, 96)
+		binary.LittleEndian.PutUint32(vertBuf[0:], math.Float32bits(0.5))
+		binary.LittleEndian.PutUint32(vertBuf[4:], math.Float32bits(0.5))
+		binary.LittleEndian.PutUint32(vertBuf[8:], math.Float32bits(0.5))
+		binary.LittleEndian.PutUint32(vertBuf[64:], 5)
+		binary.LittleEndian.PutUint32(vertBuf[80:], math.Float32bits(1.0))
+		skel := &model.Skeleton{
+			Bones: []model.Bone{{
+				Name:              "root",
+				InverseBindMatrix: [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+			}},
+		}
+		m := model.NewModel(
+			model.WithVertexData(vertBuf),
+			model.WithSkinned(true),
+			model.WithSkeleton(skel),
+		)
+		particles := []physics.Particle{{LocalPosition: [3]float32{0.1, 0.2, 0.3}, SurfaceNormal: [3]float32{1, 0, 0}}}
+		physics.AssignBoneIndices(particles, m)
+		suite.Equal(uint32(5), particles[0].BoneIndex)
+		suite.InDelta(0.1, float64(particles[0].LocalPosition[0]), 1e-6)
+		suite.InDelta(0.2, float64(particles[0].LocalPosition[1]), 1e-6)
+		suite.InDelta(0.3, float64(particles[0].LocalPosition[2]), 1e-6)
+		suite.InDelta(1.0, float64(particles[0].SurfaceNormal[0]), 1e-6)
+		suite.InDelta(0.0, float64(particles[0].SurfaceNormal[1]), 1e-6)
+		suite.InDelta(0.0, float64(particles[0].SurfaceNormal[2]), 1e-6)
+	})
 }
 
 // buildCubeModel constructs a unit cube model with 8 vertices and 12 triangles.

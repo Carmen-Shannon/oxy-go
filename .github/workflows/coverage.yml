@@ -17,6 +17,8 @@ permissions:
 jobs:
   coverage:
     runs-on: ubuntu-latest
+    env:
+      WGPU_FORCE_FALLBACK_ADAPTER: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,7 +39,9 @@ jobs:
           libwayland-dev \
           wayland-protocols \
           libxkbcommon-dev \
-          libgl1-mesa-dev
+          libgl1-mesa-dev \
+          libegl1-mesa-dev \
+          mesa-vulkan-drivers
 
       - name: Install mockery
         run: go install github.com/vektra/mockery/v3@v3.9.2
