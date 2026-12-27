@@ -259,7 +259,7 @@ func (h *lightingHandlerImpl) Resize(width, height int) {
 func (h *lightingHandlerImpl) MarshalLightBuffer(lights []Light, shadowIndices map[Light]uint32) []byte {
 	headerSize := (&GPULightHeader{}).Size()
 	lightSize := (&GPULight{}).Size()
-	maxLights := int(h.maxGPULights)
+	maxLights := h.maxGPULights
 
 	// Pre-count enabled lights to size the buffer.
 	enabledCount := 0

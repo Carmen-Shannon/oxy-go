@@ -41,9 +41,9 @@ func (g *GPUInstanceData) Marshal() []byte {
 		binary.LittleEndian.PutUint32(buf[i*4:(i+1)*4], math.Float32bits(g.Model[i]))
 	}
 	binary.LittleEndian.PutUint32(buf[64:68], g.InstanceFlags)
-	binary.LittleEndian.PutUint32(buf[68:72], 0)
-	binary.LittleEndian.PutUint32(buf[72:76], 0)
-	binary.LittleEndian.PutUint32(buf[76:80], 0)
+	binary.LittleEndian.PutUint32(buf[68:72], g._pad0)
+	binary.LittleEndian.PutUint32(buf[72:76], g._pad1)
+	binary.LittleEndian.PutUint32(buf[76:80], g._pad2)
 	return buf
 }
 
@@ -84,15 +84,15 @@ func (g *GPUAnimationData) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[0:4], math.Float32bits(g.RotSpeed[0]))
 	binary.LittleEndian.PutUint32(buf[4:8], math.Float32bits(g.RotSpeed[1]))
 	binary.LittleEndian.PutUint32(buf[8:12], math.Float32bits(g.RotSpeed[2]))
-	binary.LittleEndian.PutUint32(buf[12:16], 0) // _pad0
+	binary.LittleEndian.PutUint32(buf[12:16], math.Float32bits(g._pad0))
 	binary.LittleEndian.PutUint32(buf[16:20], math.Float32bits(g.Rot[0]))
 	binary.LittleEndian.PutUint32(buf[20:24], math.Float32bits(g.Rot[1]))
 	binary.LittleEndian.PutUint32(buf[24:28], math.Float32bits(g.Rot[2]))
-	binary.LittleEndian.PutUint32(buf[28:32], 0) // _pad1
+	binary.LittleEndian.PutUint32(buf[28:32], math.Float32bits(g._pad1))
 	binary.LittleEndian.PutUint32(buf[32:36], math.Float32bits(g.Pos[0]))
 	binary.LittleEndian.PutUint32(buf[36:40], math.Float32bits(g.Pos[1]))
 	binary.LittleEndian.PutUint32(buf[40:44], math.Float32bits(g.Pos[2]))
-	binary.LittleEndian.PutUint32(buf[44:48], 0) // _pad2
+	binary.LittleEndian.PutUint32(buf[44:48], math.Float32bits(g._pad2))
 	binary.LittleEndian.PutUint32(buf[48:52], math.Float32bits(g.Scale[0]))
 	binary.LittleEndian.PutUint32(buf[52:56], math.Float32bits(g.Scale[1]))
 	binary.LittleEndian.PutUint32(buf[56:60], math.Float32bits(g.Scale[2]))
@@ -199,11 +199,11 @@ func (g *GPUGlobalData) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[off+0:off+4], math.Float32bits(g.BoundingMin[0]))
 	binary.LittleEndian.PutUint32(buf[off+4:off+8], math.Float32bits(g.BoundingMin[1]))
 	binary.LittleEndian.PutUint32(buf[off+8:off+12], math.Float32bits(g.BoundingMin[2]))
-	binary.LittleEndian.PutUint32(buf[off+12:off+16], 0) // _pad1
+	binary.LittleEndian.PutUint32(buf[off+12:off+16], math.Float32bits(g._pad1))
 	binary.LittleEndian.PutUint32(buf[off+16:off+20], math.Float32bits(g.BoundingMax[0]))
 	binary.LittleEndian.PutUint32(buf[off+20:off+24], math.Float32bits(g.BoundingMax[1]))
 	binary.LittleEndian.PutUint32(buf[off+24:off+28], math.Float32bits(g.BoundingMax[2]))
-	binary.LittleEndian.PutUint32(buf[off+28:off+32], 0) // _pad2
+	binary.LittleEndian.PutUint32(buf[off+28:off+32], math.Float32bits(g._pad2))
 	return buf
 }
 
@@ -270,9 +270,9 @@ func (g *GPUAnimationGlobals) Marshal() []byte {
 	// off = 128
 	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(g.ProjX))
 	binary.LittleEndian.PutUint32(buf[off+4:off+8], g.CullingEnabled)
-	binary.LittleEndian.PutUint32(buf[off+8:off+12], 0)  // _pad4[0]
-	binary.LittleEndian.PutUint32(buf[off+12:off+16], 0) // _pad4[1]
-	off += 16                                            // off = 144
+	binary.LittleEndian.PutUint32(buf[off+8:off+12], math.Float32bits(g._pad4[0]))
+	binary.LittleEndian.PutUint32(buf[off+12:off+16], math.Float32bits(g._pad4[1]))
+	off += 16 // off = 144
 	for i := range 16 {
 		binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(g.ViewProj[i]))
 		off += 4
@@ -281,11 +281,11 @@ func (g *GPUAnimationGlobals) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[off+0:off+4], math.Float32bits(g.BoundingMin[0]))
 	binary.LittleEndian.PutUint32(buf[off+4:off+8], math.Float32bits(g.BoundingMin[1]))
 	binary.LittleEndian.PutUint32(buf[off+8:off+12], math.Float32bits(g.BoundingMin[2]))
-	binary.LittleEndian.PutUint32(buf[off+12:off+16], 0) // _pad5
+	binary.LittleEndian.PutUint32(buf[off+12:off+16], math.Float32bits(g._pad5))
 	binary.LittleEndian.PutUint32(buf[off+16:off+20], math.Float32bits(g.BoundingMax[0]))
 	binary.LittleEndian.PutUint32(buf[off+20:off+24], math.Float32bits(g.BoundingMax[1]))
 	binary.LittleEndian.PutUint32(buf[off+24:off+28], math.Float32bits(g.BoundingMax[2]))
-	binary.LittleEndian.PutUint32(buf[off+28:off+32], 0) // _pad6
+	binary.LittleEndian.PutUint32(buf[off+28:off+32], math.Float32bits(g._pad6))
 	return buf
 }
 
@@ -370,7 +370,7 @@ func (g *GPUBoneInfo) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[80:84], math.Float32bits(g.LocalScale[0]))
 	binary.LittleEndian.PutUint32(buf[84:88], math.Float32bits(g.LocalScale[1]))
 	binary.LittleEndian.PutUint32(buf[88:92], math.Float32bits(g.LocalScale[2]))
-	binary.LittleEndian.PutUint32(buf[92:96], 0) // _padScale
+	binary.LittleEndian.PutUint32(buf[92:96], math.Float32bits(g._padScale))
 	binary.LittleEndian.PutUint32(buf[96:100], math.Float32bits(g.LocalRotation[0]))
 	binary.LittleEndian.PutUint32(buf[100:104], math.Float32bits(g.LocalRotation[1]))
 	binary.LittleEndian.PutUint32(buf[104:108], math.Float32bits(g.LocalRotation[2]))
@@ -415,13 +415,13 @@ func (g *GPUKeyFrame) Size() int {
 func (g *GPUKeyFrame) Marshal() []byte {
 	buf := make([]byte, g.Size())
 	binary.LittleEndian.PutUint32(buf[0:4], math.Float32bits(g.Time))
-	binary.LittleEndian.PutUint32(buf[4:8], 0)   // _pad0[0]
-	binary.LittleEndian.PutUint32(buf[8:12], 0)  // _pad0[1]
-	binary.LittleEndian.PutUint32(buf[12:16], 0) // _pad0[2]
+	binary.LittleEndian.PutUint32(buf[4:8], math.Float32bits(g._pad0[0]))
+	binary.LittleEndian.PutUint32(buf[8:12], math.Float32bits(g._pad0[1]))
+	binary.LittleEndian.PutUint32(buf[12:16], math.Float32bits(g._pad0[2]))
 	binary.LittleEndian.PutUint32(buf[16:20], math.Float32bits(g.Translation[0]))
 	binary.LittleEndian.PutUint32(buf[20:24], math.Float32bits(g.Translation[1]))
 	binary.LittleEndian.PutUint32(buf[24:28], math.Float32bits(g.Translation[2]))
-	binary.LittleEndian.PutUint32(buf[28:32], 0) // _pad1
+	binary.LittleEndian.PutUint32(buf[28:32], math.Float32bits(g._pad1))
 	binary.LittleEndian.PutUint32(buf[32:36], math.Float32bits(g.Rotation[0]))
 	binary.LittleEndian.PutUint32(buf[36:40], math.Float32bits(g.Rotation[1]))
 	binary.LittleEndian.PutUint32(buf[40:44], math.Float32bits(g.Rotation[2]))
@@ -429,7 +429,7 @@ func (g *GPUKeyFrame) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[48:52], math.Float32bits(g.Scale[0]))
 	binary.LittleEndian.PutUint32(buf[52:56], math.Float32bits(g.Scale[1]))
 	binary.LittleEndian.PutUint32(buf[56:60], math.Float32bits(g.Scale[2]))
-	binary.LittleEndian.PutUint32(buf[60:64], 0) // _pad2
+	binary.LittleEndian.PutUint32(buf[60:64], math.Float32bits(g._pad2))
 	return buf
 }
 
@@ -468,7 +468,7 @@ func (g *GPUChannelHeader) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[16:20], g.RotationKeyCount)
 	binary.LittleEndian.PutUint32(buf[20:24], g.ScaleKeyOffset)
 	binary.LittleEndian.PutUint32(buf[24:28], g.ScaleKeyCount)
-	binary.LittleEndian.PutUint32(buf[28:32], 0) // _pad
+	binary.LittleEndian.PutUint32(buf[28:32], g._pad)
 	return buf
 }
 
@@ -554,7 +554,7 @@ func (g *GPUSkeletalAnimationData) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[12:16], g.SecondaryAnimIndex)
 	binary.LittleEndian.PutUint32(buf[16:20], math.Float32bits(g.SecondaryAnimTime))
 	binary.LittleEndian.PutUint32(buf[20:24], g.InstanceFlags)
-	binary.LittleEndian.PutUint32(buf[24:28], 0)
-	binary.LittleEndian.PutUint32(buf[28:32], 0)
+	binary.LittleEndian.PutUint32(buf[24:28], math.Float32bits(g._pad[0]))
+	binary.LittleEndian.PutUint32(buf[28:32], math.Float32bits(g._pad[1]))
 	return buf
 }

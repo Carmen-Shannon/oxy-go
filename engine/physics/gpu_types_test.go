@@ -62,13 +62,13 @@ func (suite *gpuTypesTest) TestGPUBody() {
 }
 
 func (suite *gpuTypesTest) TestGPUParticle() {
-	suite.Run("Size should return 96 bytes", func() {
+	suite.Run("Size should return 112 bytes", func() {
 		g := &physics.GPUParticle{}
-		suite.Equal(96, g.Size())
-		suite.Equal(96, int(unsafe.Sizeof(*g)))
+		suite.Equal(112, g.Size())
+		suite.Equal(112, int(unsafe.Sizeof(*g)))
 	})
 
-	suite.Run("Marshal should return a 96-byte buffer with correct encoding", func() {
+	suite.Run("Marshal should return a 112-byte buffer with correct encoding", func() {
 		g := &physics.GPUParticle{
 			WorldPosition: [4]float32{1.0, 2.0, 3.0, 0.0},
 			Velocity:      [4]float32{0.1, 0.2, 0.3, 0.0},
@@ -76,9 +76,10 @@ func (suite *gpuTypesTest) TestGPUParticle() {
 			Force:         [4]float32{0.0, -9.8, 0.0, 0.0},
 			LocalPosition: [4]float32{1.1, 2.2, 3.3, math.Float32frombits(7)},
 			SurfaceNormal: [4]float32{0.0, 1.0, 0.0, 1.0},
+			NextIndex:     42,
 		}
 		buf := g.Marshal()
-		suite.Equal(96, len(buf))
+		suite.Equal(112, len(buf))
 		// offset 0: WorldPosition[0]
 		suite.Equal(math.Float32bits(1.0), binary.LittleEndian.Uint32(buf[0:4]))
 		// offset 16: Velocity[0]
@@ -91,55 +92,55 @@ func (suite *gpuTypesTest) TestGPUParticle() {
 		suite.Equal(math.Float32bits(0.0), binary.LittleEndian.Uint32(buf[80:84]))
 		// offset 92: SurfaceNormal[3]
 		suite.Equal(math.Float32bits(1.0), binary.LittleEndian.Uint32(buf[92:96]))
+		// offset 96: NextIndex
+		suite.Equal(uint32(42), binary.LittleEndian.Uint32(buf[96:100]))
+		// offset 100: zero padding
+		suite.Equal(uint32(0), binary.LittleEndian.Uint32(buf[100:104]))
+		// offset 104: zero padding
+		suite.Equal(uint32(0), binary.LittleEndian.Uint32(buf[104:108]))
+		// offset 108: zero padding
+		suite.Equal(uint32(0), binary.LittleEndian.Uint32(buf[108:112]))
 	})
 }
 
 func (suite *gpuTypesTest) TestGPUGridCell() {
-	suite.Run("Size should return 64 bytes", func() {
+	suite.Run("Size should return 4 bytes", func() {
 		g := &physics.GPUGridCell{}
-		suite.Equal(64, g.Size())
-		suite.Equal(64, int(unsafe.Sizeof(*g)))
+		suite.Equal(4, g.Size())
+		suite.Equal(4, int(unsafe.Sizeof(*g)))
 	})
 
-	suite.Run("Marshal should return a 64-byte buffer with correct encoding", func() {
+	suite.Run("Marshal should return a 4-byte buffer with correct encoding", func() {
 		g := &physics.GPUGridCell{
-			Indices0: [4]uint32{1, 2, 3, 4},
-			Indices1: [4]uint32{5, 6, 7, 8},
-			Indices2: [4]uint32{9, 10, 11, 12},
-			Indices3: [4]uint32{13, 14, 15, 16},
+			Head: 42,
 		}
 		buf := g.Marshal()
-		suite.Equal(64, len(buf))
-		// offset 0: Indices0[0] = 1
-		suite.Equal(uint32(1), binary.LittleEndian.Uint32(buf[0:4]))
-		// offset 16: Indices1[0] = 5
-		suite.Equal(uint32(5), binary.LittleEndian.Uint32(buf[16:20]))
-		// offset 32: Indices2[0] = 9
-		suite.Equal(uint32(9), binary.LittleEndian.Uint32(buf[32:36]))
-		// offset 48: Indices3[0] = 13
-		suite.Equal(uint32(13), binary.LittleEndian.Uint32(buf[48:52]))
-		// offset 60: Indices3[3] = 16
-		suite.Equal(uint32(16), binary.LittleEndian.Uint32(buf[60:64]))
+		suite.Equal(4, len(buf))
+		// offset 0: Head = 42
+		suite.Equal(uint32(42), binary.LittleEndian.Uint32(buf[0:4]))
 	})
 }
 
 func (suite *gpuTypesTest) TestGPUPhysicsGlobals() {
-	suite.Run("Size should return 240 bytes", func() {
+	suite.Run("Size should return 256 bytes", func() {
 		g := &physics.GPUPhysicsGlobals{}
-		suite.Equal(240, g.Size())
-		suite.Equal(240, int(unsafe.Sizeof(*g)))
+		suite.Equal(256, g.Size())
+		suite.Equal(256, int(unsafe.Sizeof(*g)))
 	})
 
-	suite.Run("Marshal should return a 240-byte buffer with correct encoding", func() {
+	suite.Run("Marshal should return a 256-byte buffer with correct encoding", func() {
 		g := &physics.GPUPhysicsGlobals{
-			DeltaTime:      0.016,
-			BodyCount:      10,
-			BoundaryCount:  2,
-			GravityY:       -9.8,
-			BoundaryPlanes: [6][4]float32{{1, 0, 0, 5}},
+			DeltaTime:           0.016,
+			BodyCount:           10,
+			BoundaryCount:       2,
+			GravityY:            -9.8,
+			BoundaryPlanes:      [6][4]float32{{1, 0, 0, 5}},
+			MeshColliderCount:   3,
+			MeshColliderAlpha:   0.25,
+			MeshColliderFrameDt: 0.016,
 		}
 		buf := g.Marshal()
-		suite.Equal(240, len(buf))
+		suite.Equal(256, len(buf))
 		// offset 0: DeltaTime
 		suite.InDelta(0.016, float64(math.Float32frombits(binary.LittleEndian.Uint32(buf[0:4]))), 1e-6)
 		// offset 20: BodyCount = 10
@@ -152,6 +153,14 @@ func (suite *gpuTypesTest) TestGPUPhysicsGlobals() {
 		suite.Equal(math.Float32bits(1.0), binary.LittleEndian.Uint32(buf[48:52]))
 		// offset 144: BoundaryYRanges[0][0] = 0.0 (zero value)
 		suite.Equal(math.Float32bits(0.0), binary.LittleEndian.Uint32(buf[144:148]))
+		// offset 240: MeshColliderCount = 3
+		suite.Equal(uint32(3), binary.LittleEndian.Uint32(buf[240:244]))
+		// offset 244: MeshColliderAlpha = 0.25
+		suite.Equal(math.Float32bits(0.25), binary.LittleEndian.Uint32(buf[244:248]))
+		// offset 248: MeshColliderFrameDt = 0.016
+		suite.Equal(math.Float32bits(0.016), binary.LittleEndian.Uint32(buf[248:252]))
+		// offset 252: Pad2 = 0
+		suite.Equal(uint32(0), binary.LittleEndian.Uint32(buf[252:256]))
 	})
 }
 
@@ -177,5 +186,44 @@ func (suite *gpuTypesTest) TestGPUGridParams() {
 		suite.Equal(uint32(4), binary.LittleEndian.Uint32(buf[16:20]))
 		// offset 28: GridDims[3] = 120
 		suite.Equal(uint32(120), binary.LittleEndian.Uint32(buf[28:32]))
+	})
+}
+
+func (suite *gpuTypesTest) TestGPUBodyProps() {
+	suite.Run("Size should return 16 bytes", func() {
+		g := &physics.GPUBodyProps{}
+		suite.Equal(16, g.Size())
+		suite.Equal(16, int(unsafe.Sizeof(*g)))
+	})
+
+	suite.Run("Marshal should return a 16-byte buffer with correct encoding", func() {
+		g := &physics.GPUBodyProps{
+			Friction:          0.8,
+			Bounce:            0.6,
+			RollingResistance: 0.08,
+			Pad:               1.5,
+		}
+		buf := g.Marshal()
+		suite.Equal(16, len(buf))
+		// offset 0: Friction
+		suite.Equal(math.Float32bits(0.8), binary.LittleEndian.Uint32(buf[0:4]))
+		// offset 4: Bounce
+		suite.Equal(math.Float32bits(0.6), binary.LittleEndian.Uint32(buf[4:8]))
+		// offset 8: RollingResistance
+		suite.Equal(math.Float32bits(0.08), binary.LittleEndian.Uint32(buf[8:12]))
+		// offset 12: Pad
+		suite.Equal(math.Float32bits(1.5), binary.LittleEndian.Uint32(buf[12:16]))
+	})
+
+	suite.Run("Marshal writes zero for unset rolling resistance and pad", func() {
+		g := &physics.GPUBodyProps{
+			Friction: 0.25,
+			Bounce:   0.75,
+		}
+		buf := g.Marshal()
+		suite.Equal(math.Float32bits(0.25), binary.LittleEndian.Uint32(buf[0:4]))
+		suite.Equal(math.Float32bits(0.75), binary.LittleEndian.Uint32(buf[4:8]))
+		suite.Equal(math.Float32bits(0.0), binary.LittleEndian.Uint32(buf[8:12]))
+		suite.Equal(math.Float32bits(0.0), binary.LittleEndian.Uint32(buf[12:16]))
 	})
 }

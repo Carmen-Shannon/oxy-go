@@ -648,7 +648,12 @@ func (s *simpleAnimatorBackendImpl) enqueueDirty(index uint32) {
 	word := index / 64
 	bit := uint64(1) << (index % 64)
 	if s.dirtyBitset[word]&bit != 0 {
-		return // already queued
+		// Already queued: still reset the countdown so a mutation made on the
+		// second flush frame is re-uploaded to both frame slots.
+		if s.flushCountdown < 2 {
+			s.flushCountdown = 2
+		}
+		return
 	}
 	s.dirtyBitset[word] |= bit
 	s.dirtyIndices = append(s.dirtyIndices, index)

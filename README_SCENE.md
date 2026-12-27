@@ -15,6 +15,7 @@ Scene (public interface)
       ├── Renderer         — pipeline cache, GPU resource init, frame submission
       ├── animatorPool     — map[Model][]Animator (compute + render per model)
       ├── registry         — non-ephemeral GameObjects by ID
+      ├── usedIDs          — set of every issued ID (ephemeral and removed included) so IDs are never reused
       ├── lightHandler     — LightingHandler (light list, shadows, Forward+ culling)
       └── computePool      — DynamicWorkerPool for parallel CPU prep
 ```
@@ -74,8 +75,12 @@ The `NewScene` constructor accepts variadic `SceneBuilderOption` functions:
 | `RemoveGameObject(id)`                       | Removes a non-ephemeral object and swap-removes its instance from the animator.                                        |
 | `Count() int`                                | Number of persisted (non-ephemeral) objects.                                                                           |
 | `CountEphemeral() int`                       | Total instance count across all animators.                                                                             |
+| `UpdateMaterial(mat material.Material) error` | Uploads the material's current scalar surface properties to its initialized `GPUMaterialParams` uniform. Returns an error if the material is nil, the scene has no renderer, or the material's params target is not initialized. |
+| `UpdateMaterialTextures(mat material.Material) error` | Re-uploads the diffuse/normal/metallic-roughness textures of the material (or their fallbacks when nil), rebuilds the bind groups of the material in place, and uploads scalar params including `UseMRTexture`. Errors if the material is nil, the scene has no renderer, or the material is not initialized on this scene. Call at a frame boundary. |
 
 Shaders are resolved automatically inside `AddGameObject` based on whether the model is skinned and whether lighting is enabled — no shader parameters are needed.
+
+`WithObjects` and `AddGameObject` share a collision-safe ID allocator. Objects without an ID receive a fresh one; explicit IDs are reserved, and a duplicate explicit ID panics (`scene: object ID %d is already in use`). All issued IDs — including ephemeral and removed objects — are recorded in `usedIDs` and are never recycled.
 
 ### Scene State
 

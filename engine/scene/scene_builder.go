@@ -15,10 +15,12 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
+	"github.com/Carmen-Shannon/oxy-go/engine/physics/fluid"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/animator"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/gbuffer"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/composition"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssao"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssr"
@@ -31,8 +33,9 @@ import (
 type SceneBuilderOption func(s *scene)
 
 // WithObjects adds initial objects to the scene.
-// Objects without IDs will be assigned new IDs.
-// Non-ephemeral objects are persisted in the registry; their animators are auto-registered.
+// Objects without IDs will be assigned new IDs; objects with explicit IDs that
+// are already in use cause a panic. Non-ephemeral objects are persisted in the
+// registry; their animators are auto-registered.
 //
 // Parameters:
 //   - objects: the objects to add
@@ -42,9 +45,10 @@ type SceneBuilderOption func(s *scene)
 func WithObjects(objects ...game_object.GameObject) SceneBuilderOption {
 	return func(s *scene) {
 		for _, obj := range objects {
-			if obj.ID() == 0 {
-				obj.SetID(s.nextID)
-				s.nextID++
+			if id := obj.ID(); id == 0 {
+				obj.SetID(s.allocateID())
+			} else {
+				s.reserveID(id)
 			}
 			if !obj.Ephemeral() {
 				s.registry[obj.ID()] = obj
@@ -191,6 +195,41 @@ func WithPhysicsHandler(handler physics.Physics) SceneBuilderOption {
 	}
 }
 
+// WithFluidHandler attaches a fluid handler to the scene, wiring its Phase 1
+// PBF compute stages into PrepareCompute. GPU resources are initialized lazily
+// on the first PrepareCompute after the handler is attached; Phase 1 is
+// invisible (no rendering yet).
+//
+// Parameters:
+//   - handler: the fluid handler to attach
+//
+// Returns:
+//   - SceneBuilderOption: option function to apply
+func WithFluidHandler(handler fluid.Fluid) SceneBuilderOption {
+	return func(s *scene) {
+		s.SetFluidHandler(handler)
+	}
+}
+
+// WithFluidFieldHandler attaches a far-field fluid field handler to the scene,
+// wiring its shallow-water (SWE) and mesh-update compute stages into
+// PrepareCompute. GPU resources are initialized lazily on the first
+// PrepareCompute after the local fluid surface render pipeline is ready. The
+// far-field surface is drawn in the forward pass using the local fluid lit
+// pipeline (FluidSurface mode 3) and is excluded from G-buffer, shadow, SSR,
+// and contact-shadow passes.
+//
+// Parameters:
+//   - handler: the fluid field handler to attach
+//
+// Returns:
+//   - SceneBuilderOption: option function to apply
+func WithFluidFieldHandler(handler fluid.FluidField) SceneBuilderOption {
+	return func(s *scene) {
+		s.fluidFieldHandler = handler
+	}
+}
+
 // WithScreenSize sets the initial screen dimensions on the scene. These dimensions
 // are used for Forward+ tile culling calculations and are automatically updated
 // when Resize is called. If not set, AddLight will use zero dimensions until the
@@ -305,6 +344,7 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 		animIndirectBinding:      make(map[animator.Animator]int),
 		shadowAnimationProviders: make(map[animator.Animator]bind_group_provider.BindGroupProvider),
 		nextID:                   1,
+		usedIDs:                  make(map[uint64]struct{}),
 		computeWorkers:           max(runtime.NumCPU()-1, 1),
 		maxBonesGPU:              64,
 		drawBindGroupsPool:       make([]bind_group_provider.BindGroupProvider, 0, 3),
@@ -322,6 +362,7 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 		lodShadowBias:            1,
 		drawBindGroupCache:       make(map[drawCacheKey][]bind_group_provider.BindGroupProvider),
 		drawCacheDirty:           true,
+		materialGPUStates:        make(map[material.Material]*materialGPUState),
 	}
 
 	for _, option := range options {

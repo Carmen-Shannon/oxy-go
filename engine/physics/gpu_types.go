@@ -120,8 +120,48 @@ func (g *GPUBody) Marshal() []byte {
 	return buf
 }
 
+// GPUBodyPropsSource is the canonical WGSL definition of the BodyProps struct.
+// Matches GPUBodyProps layout exactly (16 bytes, std430 aligned).
+//
+//go:embed assets/body-props.wgsl
+var GPUBodyPropsSource string
+
+// GPUBodyProps is the GPU-aligned representation of the per-body material
+// properties consumed by the collision contact model. It lives in a separate
+// storage buffer (canonical binding 6) so the 160-byte GPUBody layout stays
+// unchanged for non-physics rigid bodies that do not need material props.
+// Matches the WGSL BodyProps struct layout exactly (see GPUBodyPropsSource).
+// Size: 16 bytes (std430 / WGSL aligned).
+type GPUBodyProps struct {
+	Friction          float32 // offset  0: Coulomb/static friction coefficient μ
+	Bounce            float32 // offset  4: restitution coefficient e (mapped to damping ratio ζ)
+	RollingResistance float32 // offset  8: rolling-resistance coefficient μ_roll
+	Pad               float32 // offset 12: unused padding (std430 alignment)
+}
+
+// Size returns the size of the GPUBodyProps struct in bytes.
+//
+// Returns:
+//   - int: the struct size in bytes (16)
+func (g *GPUBodyProps) Size() int {
+	return int(unsafe.Sizeof(*g))
+}
+
+// Marshal serializes the GPUBodyProps struct into a byte buffer suitable for GPU upload.
+//
+// Returns:
+//   - []byte: 16-byte buffer ready for GPU upload
+func (g *GPUBodyProps) Marshal() []byte {
+	buf := make([]byte, g.Size())
+	binary.LittleEndian.PutUint32(buf[0:], math.Float32bits(g.Friction))
+	binary.LittleEndian.PutUint32(buf[4:], math.Float32bits(g.Bounce))
+	binary.LittleEndian.PutUint32(buf[8:], math.Float32bits(g.RollingResistance))
+	binary.LittleEndian.PutUint32(buf[12:], math.Float32bits(g.Pad))
+	return buf
+}
+
 // GPUParticleSource is the canonical WGSL definition of the Particle struct.
-// Matches GPUParticle layout exactly (96 bytes, std430 aligned).
+// Matches GPUParticle layout exactly (112 bytes, std430 aligned).
 //
 //go:embed assets/particle.wgsl
 var GPUParticleSource string
@@ -131,7 +171,7 @@ var GPUParticleSource string
 // Maps to the paper's "textures for the particle's position, velocity, and
 // relative position to the center of mass" (GPU Gems 3, §29.2.2).
 // Matches the WGSL Particle struct layout exactly (see GPUParticleSource).
-// Size: 96 bytes (std430 / WGSL aligned).
+// Size: 112 bytes (std430 / WGSL aligned).
 type GPUParticle struct {
 	WorldPosition [4]float32 // offset  0: current world-space position (xyz), w unused              — §29.2.3 Eq. 19
 	Velocity      [4]float32 // offset 16: current velocity (xyz), w unused                          — §29.2.3 Eq. 20
@@ -139,22 +179,28 @@ type GPUParticle struct {
 	Force         [4]float32 // offset 48: accumulated collision force (xyz), w unused                — §29.2.5 Eqs. 10–12
 	LocalPosition [4]float32 // offset 64: body-local rest position (xyz), w = bitcast<f32>(bodyIndex) — §29.2.3
 	SurfaceNormal [4]float32 // offset 80: outward surface normal (xyz), w = 1.0 if valid (static)  — Fix A
+	NextIndex     uint32     // offset 96: next particle index in this cell's linked list (0xFFFFFFFF = end)
+	NormalX       float32    // offset 100: world-space kinematic surface normal X (0 = invalid)  — Fix A kinematic
+	NormalY       float32    // offset 104: world-space kinematic surface normal Y (0 = invalid)  — Fix A kinematic
+	NormalZ       float32    // offset 108: world-space kinematic surface normal Z (0 = invalid)  — Fix A kinematic
 }
 
 // Size returns the size of the GPUParticle struct in bytes.
 //
 // Returns:
-//   - int: the struct size in bytes (96)
+//   - int: the struct size in bytes (112)
 func (g *GPUParticle) Size() int {
 	return int(unsafe.Sizeof(*g))
 }
 
 // Marshal serializes the GPUParticle struct into a byte buffer suitable for GPU upload.
 // LocalPosition.w carries the owning body index as bitcast<f32>(u32); all other .w
-// components are unused and marshaled as-is.
+// components are unused and marshaled as-is. NextIndex carries the grid linked-list
+// link; NormalX/Y/Z carry the per-frame world-space kinematic surface normal written
+// by the bone-particle-update shader (zero when invalid).
 //
 // Returns:
-//   - []byte: 96-byte buffer ready for GPU upload
+//   - []byte: 112-byte buffer ready for GPU upload
 func (g *GPUParticle) Marshal() []byte {
 	buf := make([]byte, g.Size())
 	off := 0
@@ -201,11 +247,22 @@ func (g *GPUParticle) Marshal() []byte {
 		off += 4
 	}
 
+	// NextIndex — u32 (4 bytes): linked-list link in this particle's grid cell
+	binary.LittleEndian.PutUint32(buf[off:], g.NextIndex)
+	off += 4
+
+	// NormalX, NormalY, NormalZ — f32 (12 bytes): world-space kinematic normal
+	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.NormalX))
+	off += 4
+	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.NormalY))
+	off += 4
+	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.NormalZ))
+
 	return buf
 }
 
 // GPUGridCellSource is the canonical WGSL definition of the GridCell struct.
-// Matches GPUGridCell layout exactly (32 bytes, std430 aligned).
+// Matches GPUGridCell layout exactly (4 bytes, std430 aligned).
 //
 //go:embed assets/grid-cell.wgsl
 var GPUGridCellSource string
@@ -213,21 +270,20 @@ var GPUGridCellSource string
 // GPUGridCell is the GPU-aligned representation of a single cell in the uniform
 // spatial grid used for collision broad-phase. Maps to the paper's "flat 3D
 // texture" grid (GPU Gems 3, §29.2.2, §29.2.4) adapted for compute shader
-// storage buffers. Each cell stores up to 16 particle indices; empty slots use
-// the sentinel value 0xFFFFFFFF.
+// storage buffers. Each cell stores the head particle index of a per-cell linked
+// list; 0xFFFFFFFF marks an empty list. Link pointers live on each particle
+// (GPUParticle.NextIndex), so a cell can hold an unbounded number of particles
+// instead of a fixed 16-slot cap.
 // Matches the WGSL GridCell struct layout exactly (see GPUGridCellSource).
-// Size: 64 bytes (std430 / WGSL aligned).
+// Size: 4 bytes (std430 / WGSL aligned).
 type GPUGridCell struct {
-	Indices0 [4]uint32 // offset  0: slots  0-3  particle indices (0xFFFFFFFF = empty) — §29.2.4
-	Indices1 [4]uint32 // offset 16: slots  4-7  particle indices (0xFFFFFFFF = empty)
-	Indices2 [4]uint32 // offset 32: slots  8-11 particle indices (0xFFFFFFFF = empty)
-	Indices3 [4]uint32 // offset 48: slots 12-15 particle indices (0xFFFFFFFF = empty)
+	Head uint32 // offset 0: head particle index for this cell's linked list (0xFFFFFFFF = empty)
 }
 
 // Size returns the size of the GPUGridCell struct in bytes.
 //
 // Returns:
-//   - int: the struct size in bytes (64)
+//   - int: the struct size in bytes (4)
 func (g *GPUGridCell) Size() int {
 	return int(unsafe.Sizeof(*g))
 }
@@ -235,26 +291,15 @@ func (g *GPUGridCell) Size() int {
 // Marshal serializes the GPUGridCell struct into a byte buffer suitable for GPU upload.
 //
 // Returns:
-//   - []byte: 64-byte buffer ready for GPU upload
+//   - []byte: 4-byte buffer ready for GPU upload
 func (g *GPUGridCell) Marshal() []byte {
 	buf := make([]byte, g.Size())
-	for i := range 4 {
-		binary.LittleEndian.PutUint32(buf[i*4:], g.Indices0[i])
-	}
-	for i := range 4 {
-		binary.LittleEndian.PutUint32(buf[16+i*4:], g.Indices1[i])
-	}
-	for i := range 4 {
-		binary.LittleEndian.PutUint32(buf[32+i*4:], g.Indices2[i])
-	}
-	for i := range 4 {
-		binary.LittleEndian.PutUint32(buf[48+i*4:], g.Indices3[i])
-	}
+	binary.LittleEndian.PutUint32(buf[0:], g.Head)
 	return buf
 }
 
 // GPUPhysicsGlobalsSource is the canonical WGSL definition of the PhysicsGlobals struct.
-// Matches GPUPhysicsGlobals layout exactly (240 bytes, std140/WGSL uniform aligned).
+// Matches GPUPhysicsGlobals layout exactly (256 bytes, std140/WGSL uniform aligned).
 //
 //go:embed assets/physics-globals.wgsl
 var GPUPhysicsGlobalsSource string
@@ -266,28 +311,32 @@ var GPUPhysicsGlobalsSource string
 // Grid-related fields (origin, dims) are stored separately in GPUGridParams so
 // the GPU AABB reduction shader can write them directly without a CPU round-trip.
 // Matches the WGSL PhysicsGlobals struct layout exactly (see GPUPhysicsGlobalsSource).
-// Size: 240 bytes (std140 / WGSL uniform aligned).
+// Size: 256 bytes (std140 / WGSL uniform aligned).
 type GPUPhysicsGlobals struct {
-	DeltaTime        float32       // offset  0: simulation timestep in seconds                         — Eqs. 1, 3, 4, 7–8
-	ParticleDiameter float32       // offset  4: diameter of all particles (2 × radius)                 — §29.1.4
-	SpringCoeff      float32       // offset  8: DEM spring coefficient k                               — §29.1.5 Eq. 10
-	DampingCoeff     float32       // offset 12: DEM damping coefficient η                              — §29.1.5 Eq. 11
-	ShearCoeff       float32       // offset 16: DEM tangential friction coefficient μ_t                — §29.1.5 Eq. 12
-	BodyCount        uint32        // offset 20: number of active rigid bodies
-	ParticleCount    uint32        // offset 24: total particle count across all bodies
-	MaxGridCells     uint32        // offset 28: maximum total grid cells (x*y*z cap for AABB reduction)
-	BoundaryCount    uint32        // offset 32: number of active boundary planes (0–6)
-	GravityX         float32       // offset 36: gravitational acceleration X component (m/s²)
-	GravityY         float32       // offset 40: gravitational acceleration Y component (m/s²)
-	GravityZ         float32       // offset 44: gravitational acceleration Z component (m/s²)
-	BoundaryPlanes   [6][4]float32 // offset  48: up to 6 half-plane definitions (normal.xyz, d)
-	BoundaryYRanges  [6][4]float32 // offset 144: per-plane Y activation range (y_min, y_max, 0, 0)
+	DeltaTime           float32       // offset  0: simulation timestep in seconds                         — Eqs. 1, 3, 4, 7–8
+	ParticleDiameter    float32       // offset  4: diameter of all particles (2 × radius)                 — §29.1.4
+	SpringCoeff         float32       // offset  8: DEM spring coefficient k                               — §29.1.5 Eq. 10
+	DampingCoeff        float32       // offset 12: DEM damping coefficient η                              — §29.1.5 Eq. 11
+	ShearCoeff          float32       // offset 16: DEM tangential friction coefficient μ_t                — §29.1.5 Eq. 12
+	BodyCount           uint32        // offset 20: number of active rigid bodies
+	ParticleCount       uint32        // offset 24: total particle count across all bodies
+	MaxGridCells        uint32        // offset 28: maximum total grid cells (x*y*z cap for AABB reduction)
+	BoundaryCount       uint32        // offset 32: number of active boundary planes (0–6)
+	GravityX            float32       // offset 36: gravitational acceleration X component (m/s²)
+	GravityY            float32       // offset 40: gravitational acceleration Y component (m/s²)
+	GravityZ            float32       // offset 44: gravitational acceleration Z component (m/s²)
+	BoundaryPlanes      [6][4]float32 // offset  48: up to 6 half-plane definitions (normal.xyz, d)
+	BoundaryYRanges     [6][4]float32 // offset 144: per-plane Y activation range (y_min, y_max, 0, 0)
+	MeshColliderCount   uint32        // offset 240: number of registered static mesh BVH colliders
+	MeshColliderAlpha   float32       // offset 244: per-substep skinned pose interpolation alpha (0..1)
+	MeshColliderFrameDt float32       // offset 248: per-substep frame delta time for triangle velocity
+	Pad2                uint32        // offset 252
 }
 
 // Size returns the size of the GPUPhysicsGlobals struct in bytes.
 //
 // Returns:
-//   - int: the struct size in bytes (240)
+//   - int: the struct size in bytes (256)
 func (g *GPUPhysicsGlobals) Size() int {
 	return int(unsafe.Sizeof(*g))
 }
@@ -296,7 +345,7 @@ func (g *GPUPhysicsGlobals) Size() int {
 // GPU upload. Explicit padding bytes are written as zero to match WGSL alignment.
 //
 // Returns:
-//   - []byte: 240-byte buffer ready for GPU upload
+//   - []byte: 256-byte buffer ready for GPU upload
 func (g *GPUPhysicsGlobals) Marshal() []byte {
 	buf := make([]byte, g.Size())
 	off := 0
@@ -364,6 +413,21 @@ func (g *GPUPhysicsGlobals) Marshal() []byte {
 			off += 4
 		}
 	}
+
+	// MeshColliderCount — u32 (4 bytes)
+	binary.LittleEndian.PutUint32(buf[off:], g.MeshColliderCount)
+	off += 4
+
+	// MeshColliderAlpha — f32 (4 bytes)
+	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.MeshColliderAlpha))
+	off += 4
+
+	// MeshColliderFrameDt — f32 (4 bytes)
+	binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(g.MeshColliderFrameDt))
+	off += 4
+
+	// Pad2 — u32 (4 bytes) of explicit zero padding
+	binary.LittleEndian.PutUint32(buf[off:], g.Pad2)
 
 	return buf
 }

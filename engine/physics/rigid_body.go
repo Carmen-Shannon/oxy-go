@@ -58,6 +58,13 @@ type RigidBody interface {
 	//   - float32: The friction factor of the rigid body.
 	Friction() float32
 
+	// RollingResistance returns the rolling-resistance coefficient of the rigid body,
+	// which determines how much it resists rolling against other objects.
+	//
+	// Returns:
+	//   - float32: The rolling-resistance coefficient of the rigid body.
+	RollingResistance() float32
+
 	// InverseInertiaTensorBody returns the inverse of the inertia tensor of the rigid body in body-local space.
 	//
 	// Returns:
@@ -135,6 +142,12 @@ type RigidBody interface {
 	// Parameters:
 	//   - friction: The friction factor to set for the rigid body.
 	SetFriction(friction float32)
+
+	// SetRollingResistance sets the rolling-resistance coefficient of the rigid body.
+	//
+	// Parameters:
+	//   - rollingResistance: The rolling-resistance coefficient to set for the rigid body.
+	SetRollingResistance(rollingResistance float32)
 
 	// SetActive sets whether the rigid body is active in the simulation.
 	//
@@ -215,6 +228,7 @@ func (r *rigidBody) Mass() float32                        { return r.mass }
 func (r *rigidBody) InverseMass() float32                 { return r.inverseMass }
 func (r *rigidBody) Bounce() float32                      { return r.bounce }
 func (r *rigidBody) Friction() float32                    { return r.friction }
+func (r *rigidBody) RollingResistance() float32           { return r.rollingResistance }
 func (r *rigidBody) InverseInertiaTensorBody() [9]float32 { return r.inverseInertiaTensorBody }
 func (r *rigidBody) Active() bool                         { return r.active }
 func (r *rigidBody) Static() bool                         { return r.static }
@@ -223,17 +237,28 @@ func (r *rigidBody) Particles() []Particle                { return r.particles }
 func (r *rigidBody) ParticleRadius() float32              { return r.particleRadius }
 func (r *rigidBody) SurfaceOnly() bool                    { return r.surfaceOnly }
 func (r *rigidBody) SetVelocity(velocity [3]float32)      { r.velocity = velocity }
-func (r *rigidBody) SetMass(mass float32)                 { r.mass = mass }
-func (r *rigidBody) SetInverseMass(inverseMass float32)   { r.inverseMass = inverseMass }
-func (r *rigidBody) SetBounce(bounce float32)             { r.bounce = bounce }
-func (r *rigidBody) SetFriction(friction float32)         { r.friction = friction }
-func (r *rigidBody) SetActive(active bool)                { r.active = active }
-func (r *rigidBody) SetStatic(static bool)                { r.static = static }
-func (r *rigidBody) SetKinematic(kinematic bool)          { r.kinematic = kinematic }
-func (r *rigidBody) SetParticleRadius(radius float32)     { r.particleRadius = radius }
-func (r *rigidBody) SetSurfaceOnly(surfaceOnly bool)      { r.surfaceOnly = surfaceOnly }
-func (r *rigidBody) SetPosition(position [3]float32)      { r.position = position }
-func (r *rigidBody) SetQuaternion(quaternion [4]float32)  { r.quaternion = quaternion }
+
+// MeshCollider reports whether this rigid body opts into GPU mesh collider
+// collision using the model's exact BVH triangle mesh instead of voxelized
+// particles.
+//
+// Returns:
+//   - bool: true when the body uses a mesh collider, false otherwise.
+func (r *rigidBody) MeshCollider() bool                 { return r.meshCollider }
+func (r *rigidBody) SetMass(mass float32)               { r.mass = mass }
+func (r *rigidBody) SetInverseMass(inverseMass float32) { r.inverseMass = inverseMass }
+func (r *rigidBody) SetBounce(bounce float32)           { r.bounce = bounce }
+func (r *rigidBody) SetFriction(friction float32)       { r.friction = friction }
+func (r *rigidBody) SetRollingResistance(rollingResistance float32) {
+	r.rollingResistance = rollingResistance
+}
+func (r *rigidBody) SetActive(active bool)               { r.active = active }
+func (r *rigidBody) SetStatic(static bool)               { r.static = static }
+func (r *rigidBody) SetKinematic(kinematic bool)         { r.kinematic = kinematic }
+func (r *rigidBody) SetParticleRadius(radius float32)    { r.particleRadius = radius }
+func (r *rigidBody) SetSurfaceOnly(surfaceOnly bool)     { r.surfaceOnly = surfaceOnly }
+func (r *rigidBody) SetPosition(position [3]float32)     { r.position = position }
+func (r *rigidBody) SetQuaternion(quaternion [4]float32) { r.quaternion = quaternion }
 
 func (r *rigidBody) SetAngularVelocity(angularVelocity [3]float32) {
 	r.angularVelocity = angularVelocity

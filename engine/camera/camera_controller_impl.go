@@ -51,10 +51,11 @@ func (cc *cameraControllerImpl) updatePosition() {
 }
 
 // localAxes computes the camera's local coordinate axes consistent with the LookAt matrix.
-// Returns right (rx,ry,rz), up (ux,uy,uz), and forward (fx,fy,fz) vectors.
+// Returns right (rx,rz), up (ux,uy,uz), and forward (fx,fy,fz) vectors. The right
+// axis is intentionally horizontal (ry == 0) and is therefore omitted.
 // If position and target coincide, all returned components are zero.
 // Caller must hold the mutex.
-func (cc *cameraControllerImpl) localAxes() (rx, ry, rz, ux, uy, uz, fx, fy, fz float32) {
+func (cc *cameraControllerImpl) localAxes() (rx, rz, ux, uy, uz, fx, fy, fz float32) {
 	bx := cc.position[0] - cc.target[0]
 	by := cc.position[1] - cc.target[1]
 	bz := cc.position[2] - cc.target[2]
@@ -75,9 +76,9 @@ func (cc *cameraControllerImpl) localAxes() (rx, ry, rz, ux, uy, uz, fx, fy, fz 
 	rx /= rLen
 	rz /= rLen
 
-	ux = by*rz - bz*ry
+	ux = by * rz
 	uy = bz*rx - bx*rz
-	uz = bx*ry - by*rx
+	uz = -by * rx
 
 	fx = -bx
 	fy = -by
@@ -258,7 +259,7 @@ func (cc *cameraControllerImpl) PanRight(delta float32) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 
-	rx, _, rz, _, _, _, _, _, _ := cc.localAxes()
+	rx, rz, _, _, _, _, _, _ := cc.localAxes()
 	offset := delta * cc.panSpeed
 
 	cc.target[0] += rx * offset
@@ -273,7 +274,7 @@ func (cc *cameraControllerImpl) PanUp(delta float32) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 
-	_, _, _, ux, uy, uz, _, _, _ := cc.localAxes()
+	_, _, ux, uy, uz, _, _, _ := cc.localAxes()
 	offset := delta * cc.panSpeed
 
 	cc.target[0] += ux * offset
@@ -288,7 +289,7 @@ func (cc *cameraControllerImpl) PanForward(delta float32) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 
-	_, _, _, _, _, _, fx, fy, fz := cc.localAxes()
+	_, _, _, _, _, fx, fy, fz := cc.localAxes()
 	offset := delta * cc.panSpeed
 
 	cc.target[0] += fx * offset

@@ -57,6 +57,9 @@ func (e *engine) startRenderProducer() {
 // runWindowLoop blocks until the engine quits, then closes the window to
 // release browser event listeners and releases the retained frame callback.
 // Blocking here is what keeps the Go wasm program alive after main starts it.
+// After shutdown the goroutine blocks forever so Run never returns and the Go
+// wasm program is not terminated, which would cause pending Go runtime timers
+// to throw "Go program has already exited".
 func (e *engine) runWindowLoop() {
 	<-e.quitChannel
 
@@ -67,4 +70,6 @@ func (e *engine) runWindowLoop() {
 		frameCallback.Release()
 		frameCallbackSet = false
 	}
+
+	select {}
 }

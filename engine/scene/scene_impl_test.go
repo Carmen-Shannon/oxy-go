@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	model_mocks "github.com/Carmen-Shannon/oxy-go/engine/model/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
+	"github.com/Carmen-Shannon/oxy-go/engine/physics/fluid"
+	fluid_mocks "github.com/Carmen-Shannon/oxy-go/engine/physics/fluid/mocks"
 	physics_mocks "github.com/Carmen-Shannon/oxy-go/engine/physics/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/animator"
@@ -1057,6 +1060,37 @@ func (suite *sceneImplTest) TestPrepareTAA() {
 				suite.Equal(taaHandler.Bgp("taa_sharpen_1"), dispatches[0].Providers[0].Provider)
 			}
 		}).Twice()
+
+		suite.scene.prepareTAA()
+	})
+
+	suite.Run("sets raw history only flag in params when enabled", func() {
+		taaHandler := taa.NewHandler(
+			taa.WithTAAScreenSize(1280, 720),
+			taa.WithTAABlendFactor(0.2),
+		)
+		taaHandler.SetEnabled(true)
+		taaHandler.SetRawHistoryOnly(true)
+		taaHandler.SetPipelineKey("taa_resolve", "taa_resolve_pipeline")
+		taaHandler.SetPipelineKey("taa_sharpen", "taa_sharpen_pipeline")
+		suite.scene.taaHandler = taaHandler
+
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camMock.EXPECT().SetJitter(mock.Anything, mock.Anything).Once()
+		camMock.EXPECT().ViewProjectionMatrix().Return([16]float32{
+			1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+		}).Once()
+		camMock.EXPECT().PrevViewProjectionMatrix().Return([16]float32{
+			1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+		}).Once()
+		suite.scene.cam = camMock
+
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(0).Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Run(func(writes []bind_group_provider.BufferWrite) {
+			suite.Len(writes, 1)
+			suite.Equal(math.Float32bits(1.0), binary.LittleEndian.Uint32(writes[0].Data[160:164]))
+		}).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Twice()
 
 		suite.scene.prepareTAA()
 	})
@@ -2811,6 +2845,58 @@ func (suite *sceneImplTest) TestAddGameObject() {
 		suite.Panics(func() { suite.scene.AddGameObject(objMock) })
 	})
 
+	suite.Run("duplicate explicit id panics before shader work", func() {
+		mdlMock := model_mocks.NewMockModel(suite.T())
+		objMock := game_object_mocks.NewMockGameObject(suite.T())
+		objMock.EXPECT().Model().Return(mdlMock).Once()
+		objMock.EXPECT().ID().Return(uint64(7)).Once()
+		suite.scene.usedIDs = map[uint64]struct{}{7: {}}
+		suite.Panics(func() { suite.scene.AddGameObject(objMock) })
+	})
+
+	suite.Run("explicit non-zero id reserves the id without SetID", func() {
+		suite.scene.buildInjectionMap()
+		suite.scene.animatorPool = make(map[model.Model][]animator.Animator)
+		suite.scene.instanceLookup = make(map[animator.Animator]map[uint32]uint64)
+		suite.scene.registry = make(map[uint64]game_object.GameObject)
+
+		mdlMock := model_mocks.NewMockModel(suite.T())
+		mdlMock.EXPECT().Skinned().Return(false).Maybe()
+		mdlMock.EXPECT().Name().Return("testexplicitid").Maybe()
+		mdlMock.EXPECT().BoundingRadius().Return(float32(0)).Once()
+		mdlMock.EXPECT().BoundingMin().Return([3]float32{}).Once()
+		mdlMock.EXPECT().BoundingMax().Return([3]float32{}).Once()
+		mdlMock.EXPECT().MeshProvider().Return(nil).Once()
+		mdlMock.EXPECT().LODCount().Return(1).Once()
+		mdlMock.EXPECT().RenderMaterials().Return(nil).Once()
+		mdlMock.EXPECT().SetComputePipelineKey(mock.Anything).Return().Once()
+
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Run(func(provider bind_group_provider.BindGroupProvider, descriptor wgpu.BindGroupLayoutDescriptor, bufferUsageOverrides map[int]wgpu.BufferUsage, bufferSizeOverrides map[int]uint64) {
+				if provider.Buffer(1) == nil {
+					provider.SetBuffer(1, &wgpu.Buffer{})
+				}
+			}).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateBuffer("shadow_indirect", uint64(20), wgpu.BufferUsageIndirect|wgpu.BufferUsageCopyDst).Return(&wgpu.Buffer{}).Once()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(2)
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(0).Maybe()
+
+		objMock := game_object_mocks.NewMockGameObject(suite.T())
+		objMock.EXPECT().Model().Return(mdlMock).Once()
+		objMock.EXPECT().ID().Return(uint64(42)).Maybe()
+		objMock.EXPECT().TransformData().Return([3]float32{}, [3]float32{1, 1, 1}, [3]float32{}, [3]float32{}).Once()
+		objMock.EXPECT().SetAnimator(mock.Anything).Once()
+		objMock.EXPECT().SetAnimatorInstanceID(mock.Anything).Once()
+		objMock.EXPECT().ContactShadowExcluded().Return(false).Once()
+		objMock.EXPECT().Ephemeral().Return(false).Once()
+		objMock.EXPECT().Light().Return(nil).Once()
+		objMock.EXPECT().RigidBody().Return(nil).Once()
+
+		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
+		suite.Len(suite.scene.animatorPool, 1)
+		suite.Equal(objMock, suite.scene.registry[42])
+	})
+
 	suite.Run("non-skinned non-lit new model createAnimator", func() {
 		suite.scene.buildInjectionMap()
 		suite.scene.animatorPool = make(map[model.Model][]animator.Animator)
@@ -3414,6 +3500,7 @@ func (suite *sceneImplTest) TestRemoveGameObject() {
 		animMock.EXPECT().InstanceCount().Return(uint32(0)).Once()
 		animMock.EXPECT().Lifecycle().Return(animLC).Maybe()
 		animMock.EXPECT().Model().Return(mockModel).Once()
+		animMock.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		animMock.EXPECT().Release().Once()
 
 		objMock := game_object_mocks.NewMockGameObject(suite.T())
@@ -3443,6 +3530,7 @@ func (suite *sceneImplTest) TestPruneAnimator() {
 		mockModel := model_mocks.NewMockModel(suite.T())
 		mockAnimator := animator_mocks.NewMockAnimator(suite.T())
 		mockAnimator.EXPECT().Model().Return(mockModel).Once()
+		mockAnimator.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		mockAnimator.EXPECT().Release().Once()
 
 		suite.scene.animatorPool = map[model.Model][]animator.Animator{mockModel: {mockAnimator}}
@@ -3458,6 +3546,7 @@ func (suite *sceneImplTest) TestPruneAnimator() {
 		mockAnimatorA := animator_mocks.NewMockAnimator(suite.T())
 		mockAnimatorB := animator_mocks.NewMockAnimator(suite.T())
 		mockAnimatorA.EXPECT().Model().Return(mockModel).Once()
+		mockAnimatorA.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		mockAnimatorA.EXPECT().Release().Once()
 
 		suite.scene.animatorPool = map[model.Model][]animator.Animator{mockModel: {mockAnimatorA, mockAnimatorB}}
@@ -3472,6 +3561,7 @@ func (suite *sceneImplTest) TestPruneAnimator() {
 	suite.Run("shadow indirect buffer deleted from map", func() {
 		mockAnimator := animator_mocks.NewMockAnimator(suite.T())
 		mockAnimator.EXPECT().Model().Return(nil).Once()
+		mockAnimator.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		mockAnimator.EXPECT().Release().Once()
 
 		suite.scene.shadowIndirectBuffers[mockAnimator] = nil
@@ -3485,6 +3575,7 @@ func (suite *sceneImplTest) TestPruneAnimator() {
 	suite.Run("animator Release called", func() {
 		mockAnimator := animator_mocks.NewMockAnimator(suite.T())
 		mockAnimator.EXPECT().Model().Return(nil).Once()
+		mockAnimator.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		mockAnimator.EXPECT().Release().Once()
 
 		suite.scene.pruneAnimator(mockAnimator)
@@ -3493,6 +3584,7 @@ func (suite *sceneImplTest) TestPruneAnimator() {
 	suite.Run("instanceLookup entry deleted", func() {
 		mockAnimator := animator_mocks.NewMockAnimator(suite.T())
 		mockAnimator.EXPECT().Model().Return(nil).Once()
+		mockAnimator.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		mockAnimator.EXPECT().Release().Once()
 
 		suite.scene.instanceLookup = map[animator.Animator]map[uint32]uint64{mockAnimator: {0: 1}}
@@ -3506,6 +3598,7 @@ func (suite *sceneImplTest) TestPruneAnimator() {
 	suite.Run("nil model does not panic", func() {
 		mockAnimator := animator_mocks.NewMockAnimator(suite.T())
 		mockAnimator.EXPECT().Model().Return(nil).Once()
+		mockAnimator.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		mockAnimator.EXPECT().Release().Once()
 
 		suite.NotPanics(func() { suite.scene.pruneAnimator(mockAnimator) })
@@ -3514,6 +3607,7 @@ func (suite *sceneImplTest) TestPruneAnimator() {
 	suite.Run("shadow animation provider released and removed from map", func() {
 		mockAnimator := animator_mocks.NewMockAnimator(suite.T())
 		mockAnimator.EXPECT().Model().Return(nil).Once()
+		mockAnimator.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		mockAnimator.EXPECT().Release().Once()
 
 		provider := bind_group_provider.NewBindGroupProvider("shadow_anim_provider")
@@ -3523,6 +3617,23 @@ func (suite *sceneImplTest) TestPruneAnimator() {
 
 		_, exists := suite.scene.shadowAnimationProviders[mockAnimator]
 		suite.False(exists)
+	})
+
+	suite.Run("nonnil shadow indirect buffer is released", func() {
+		mockAnimator := animator_mocks.NewMockAnimator(suite.T())
+		mockAnimator.EXPECT().Model().Return(nil).Once()
+		mockAnimator.EXPECT().HiZBindGroupProvider().Return(nil).Once()
+		mockAnimator.EXPECT().Release().Once()
+
+		suite.scene.shadowIndirectBuffers = map[animator.Animator]*wgpu.Buffer{mockAnimator: &wgpu.Buffer{}}
+		suite.scene.animIndirectBinding = map[animator.Animator]int{mockAnimator: 0}
+
+		suite.NotPanics(func() { suite.scene.pruneAnimator(mockAnimator) })
+
+		_, exists := suite.scene.shadowIndirectBuffers[mockAnimator]
+		suite.False(exists)
+		_, bound := suite.scene.animIndirectBinding[mockAnimator]
+		suite.False(bound)
 	})
 }
 
@@ -3628,8 +3739,8 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		suite.scene.cam = camMock
 		suite.scene.writePool = []bind_group_provider.BufferWrite{}
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(0)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(0)).Times(5)
 		mapKey := model_mocks.NewMockModel(suite.T())
 		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {animMock}}
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
@@ -3644,8 +3755,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		suite.scene.cam = camMock
 		suite.scene.writePool = []bind_group_provider.BufferWrite{}
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(nil).Times(2)
 		animMock.EXPECT().CullingEnabled().Return(false).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -3666,8 +3778,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(nil).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -3689,8 +3802,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("k14").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(mockMeshBGP).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().ResetIndirectArgs(mock.Anything, mock.Anything).Return().Once()
@@ -3717,8 +3831,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("k15").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(mockMeshBGP).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().ResetIndirectArgs(mock.Anything, mock.Anything).Return().Once()
@@ -3752,8 +3867,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel := model_mocks.NewMockModel(suite.T())
 		mockModel.EXPECT().ComputePipelineKey().Return("pc16-key").Times(2)
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(6)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(2)
 		animMock.EXPECT().CullingEnabled().Return(false).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -3799,8 +3915,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("pc17-key").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(meshBGPMock).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(6)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().SetFrustumPlanes(mock.Anything).Return().Once()
@@ -3832,8 +3949,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		suite.scene.cam = camMock
 		suite.scene.writePool = []bind_group_provider.BufferWrite{}
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(nil).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -3854,8 +3972,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(nil).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -3877,8 +3996,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(meshBGPMock).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().ResetIndirectArgs(mock.Anything, mock.Anything).Return().Once()
@@ -3902,8 +4022,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("k21").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(meshBGP).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().ResetIndirectArgs(mock.Anything, mock.Anything).Return().Once()
@@ -3930,8 +4051,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("k22").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(meshBGP).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().ResetIndirectArgs(mock.Anything, mock.Anything).Return().Once()
@@ -3968,8 +4090,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel.EXPECT().ComputePipelineKey().Return("k23").Times(2)
 		mockModel.EXPECT().LODMeshProvider(0).Return(meshBGP).Once()
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(6)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(3)
 		animMock.EXPECT().CullingEnabled().Return(true).Once()
 		animMock.EXPECT().SetFrustumPlanes(mock.Anything).Return().Once()
@@ -4005,8 +4128,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		suite.scene.writePool = []bind_group_provider.BufferWrite{}
 		bgpMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(4)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(5)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(nil).Times(2)
 		animMock.EXPECT().CullingEnabled().Return(false).Once()
 		animMock.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{
@@ -4185,7 +4309,7 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(2)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
@@ -4216,7 +4340,7 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(2)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
@@ -4247,7 +4371,7 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(2)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(9)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
@@ -4382,7 +4506,7 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(2)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(true).Once()
@@ -4414,7 +4538,7 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(3)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(true).Once()
@@ -4525,6 +4649,11 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().PipelineKey("bone_update").Return("bone_key42").Once()
 		suite.scene.physicsHandler = phMock
 		suite.rendererMock.EXPECT().Pipeline("bone_key42").Return(realBonePipe).Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.MatchedBy(func(writes []bind_group_provider.BufferWrite) bool {
+			return len(writes) == 2 &&
+				writes[0].Provider == bgp1 && writes[0].Binding == 3 && writes[0].Offset == 0 && len(writes[0].Data) == 32 &&
+				writes[1].Provider == bgp2 && writes[1].Binding == 3 && writes[1].Offset == 0 && len(writes[1].Data) == 32
+		})).Return().Once()
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(d []renderer.ComputeDispatch) bool {
 			return len(d) == 2 &&
 				d[0].PipelineKey == "bone_key42" && d[0].Providers[0].Provider == bgp1 &&
@@ -4555,7 +4684,7 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(0).Once()
 		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().MaxGridCells().Return(8).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(2)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key43").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
@@ -4585,8 +4714,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel := model_mocks.NewMockModel(suite.T())
 		mockModel.EXPECT().ComputePipelineKey().Return("k44").Times(2)
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(2)).Times(5)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(2)).Times(6)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(2)
 		animMock.EXPECT().CullingEnabled().Return(false).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -4631,6 +4761,11 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().PipelineKey("bone_update").Return("bone_key45").Once()
 		suite.scene.physicsHandler = phMock
 		suite.rendererMock.EXPECT().Pipeline("bone_key45").Return(mockBonePipe).Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.MatchedBy(func(writes []bind_group_provider.BufferWrite) bool {
+			return len(writes) == 2 &&
+				writes[0].Provider == bgp1 && writes[0].Binding == 3 && writes[0].Offset == 0 && len(writes[0].Data) == 32 &&
+				writes[1].Provider == bgp2 && writes[1].Binding == 3 && writes[1].Offset == 0 && len(writes[1].Data) == 32
+		})).Return().Once()
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(d []renderer.ComputeDispatch) bool {
 			return len(d) == 2 &&
 				d[0].PipelineKey == "bone_key45" && d[0].Providers[0].Provider == bgp1 && d[0].WorkGroupCount == [3]uint32{1, 1, 1} &&
@@ -4666,8 +4801,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockModel := model_mocks.NewMockModel(suite.T())
 		mockModel.EXPECT().ComputePipelineKey().Return("bone-model-key").Times(2)
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(2)).Times(5)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(2)).Times(6)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(2)
 		animMock.EXPECT().CullingEnabled().Return(false).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -8548,6 +8684,41 @@ func (suite *sceneImplTest) TestInitSSR() {
 		ssrMock.EXPECT().SetEnabled(true).Once()
 		suite.NotPanics(func() { suite.scene.initSSR() })
 	})
+
+	suite.Run("clamps half dimensions to one for tiny screens", func() {
+		lhMock, ssrMock, _, _ := makeFullBase(1)
+		ssrBGPMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.lightHandler = lhMock
+		suite.scene.screenWidth = 1
+		suite.scene.screenHeight = 1
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Once()
+		ssrMock.EXPECT().SetPipelineKey("hiz_init", "hiz_init").Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return(nil).Once()
+		ssrMock.EXPECT().SetBgp("hiz_init", mock.Anything).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return(nil).Once()
+		ssrMock.EXPECT().SetBgp("hiz_init_max", mock.Anything).Once()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Once()
+		ssrMock.EXPECT().SetPipelineKey("hiz_downsample", "hiz_downsample").Once()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Once()
+		ssrMock.EXPECT().SetPipelineKey("hiz_downsample_max", "hiz_downsample_max").Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return(nil).Once()
+		ssrMock.EXPECT().SetBgp("hiz_init_1", mock.Anything).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return(nil).Once()
+		ssrMock.EXPECT().SetBgp("hiz_init_max_1", mock.Anything).Once()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Once()
+		ssrMock.EXPECT().SetPipelineKey("ssr_compute", "ssr_compute").Once()
+		ssrMock.EXPECT().Bgp("ssr_compute").Return(ssrBGPMock).Once()
+		ssrBGPMock.EXPECT().SetTextureView(mock.Anything, mock.Anything).Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(ssrBGPMock, mock.Anything, mock.Anything, mock.Anything).
+			Return(nil).Once()
+		ssrMock.EXPECT().Resize(1, 1).Once()
+		ssrMock.EXPECT().SetEnabled(true).Once()
+		suite.NotPanics(func() { suite.scene.initSSR() })
+	})
 }
 
 func (suite *sceneImplTest) TestInitComposition() {
@@ -9006,6 +9177,7 @@ func (suite *sceneImplTest) TestInitPhysics() {
 		phMock.EXPECT().MaxBodies().Return(10).Maybe()
 		phMock.EXPECT().MaxParticles().Return(100).Maybe()
 		phMock.EXPECT().MaxGridCells().Return(50).Maybe()
+		phMock.EXPECT().MaxMeshColliderWords().Return(1 << 20).Maybe()
 		phMock.EXPECT().Buffers().Return(buffersBGPMock).Maybe()
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGPMock).Maybe()
 		phMock.EXPECT().SetPipelineKey(mock.Anything, mock.Anything).Maybe()
@@ -9049,6 +9221,22 @@ func (suite *sceneImplTest) TestInitPhysics() {
 		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return((*wgpu.Buffer)(nil)).Once()
 		suite.NotPanics(func() { suite.scene.initPhysics() })
+	})
+
+	suite.Run("RegisterPipelines for collider skin panics", func() {
+		makeBase()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(10)
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(errors.New("collider skin err")).Once()
+		suite.Panics(func() { suite.scene.initPhysics() })
+	})
+
+	suite.Run("RegisterPipelines for collider refit panics", func() {
+		makeBase()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(11)
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(errors.New("collider refit err")).Once()
+		suite.Panics(func() { suite.scene.initPhysics() })
 	})
 }
 
@@ -9306,6 +9494,41 @@ func (suite *sceneImplTest) TestInitSimpleShadowAnimationProvider() {
 		newProvider := suite.scene.shadowAnimationProviders[animMock]
 		suite.NotNil(newProvider)
 		suite.NotEqual(oldProvider, newProvider)
+	})
+
+	suite.Run("InitBindGroup slot 0 error panics", func() {
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		computeBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		slot0Buffer := &wgpu.Buffer{}
+
+		animMock.EXPECT().ComputeBindGroupProvider().Return(computeBGP).Once()
+		animMock.EXPECT().Model().Return(nil).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
+		computeBGP.EXPECT().SetSlot(0).Return().Once()
+		computeBGP.EXPECT().Buffer(0).Return(slot0Buffer).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("init slot 0 err")).Once()
+		computeBGP.EXPECT().SetSlot(1).Return().Once()
+
+		suite.Panics(func() { suite.scene.initSimpleShadowAnimationProvider(animMock, 0) })
+	})
+
+	suite.Run("InitBindGroup slot 1 error panics", func() {
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		computeBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		slot0Buffer := &wgpu.Buffer{}
+		slot1Buffer := &wgpu.Buffer{}
+
+		animMock.EXPECT().ComputeBindGroupProvider().Return(computeBGP).Once()
+		animMock.EXPECT().Model().Return(nil).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
+		computeBGP.EXPECT().SetSlot(0).Return().Once()
+		computeBGP.EXPECT().Buffer(0).Return(slot0Buffer).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		computeBGP.EXPECT().SetSlot(1).Return().Twice()
+		computeBGP.EXPECT().Buffer(0).Return(slot1Buffer).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("init slot 1 err")).Once()
+
+		suite.Panics(func() { suite.scene.initSimpleShadowAnimationProvider(animMock, 0) })
 	})
 }
 
@@ -9822,8 +10045,8 @@ func (suite *sceneImplTest) TestInitMaterialGPU() {
 		mat.EXPECT().DiffuseTexture().Return(nil).Once()
 		mat.EXPECT().NormalTexture().Return(nil).Once()
 		mat.EXPECT().MetallicRoughnessTexture().Return(nil).Once()
-		mat.EXPECT().AlphaCutoff().Return(float32(0.5)).Once()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		mat.EXPECT().InitializeParamsTarget(mock.Anything, 3).Return(bind_group_provider.BufferWrite{Binding: 3}).Once()
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
 		mat.EXPECT().SetBindGroupProvider(mock.Anything).Return().Once()
 		mat.EXPECT().SetProvider(2, mock.Anything).Return().Once()
@@ -11866,6 +12089,42 @@ func (suite *sceneImplTest) TestReleasePhysicsResources() {
 		suite.True(present)
 		suite.Nil(bgp)
 	})
+
+	suite.Run("releases mesh collider update group skin and refit BGPs", func() {
+		suite.scene.physicsHandler = nil
+		suite.scene.physicsSyncGroup = make(map[int]bind_group_provider.BindGroupProvider)
+		suite.scene.physicsSyncAnimMap = make(map[animator.Animator]int)
+		suite.scene.boneParticleUpdateGroups = nil
+		suite.scene.meshColliderUpdateGroups = []*meshColliderUpdateGroup{
+			nil,
+			{skinBGP: nil, refitBGP: nil},
+			{skinBGP: bind_group_provider.NewBindGroupProvider("mc_skin_1"), refitBGP: nil},
+			{skinBGP: nil, refitBGP: bind_group_provider.NewBindGroupProvider("mc_refit_1")},
+			{skinBGP: bind_group_provider.NewBindGroupProvider("mc_skin_2"), refitBGP: bind_group_provider.NewBindGroupProvider("mc_refit_2")},
+		}
+
+		suite.NotPanics(func() { suite.scene.releasePhysicsResources() })
+
+		suite.Nil(suite.scene.meshColliderUpdateGroups)
+	})
+
+	suite.Run("releases nonnil physics staging buffer", func() {
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().Bgps().Return(map[string]bind_group_provider.BindGroupProvider{}).Once()
+		phMock.EXPECT().Buffers().Return(nil).Once()
+		phMock.EXPECT().StagingBuffer().Return(&wgpu.Buffer{}).Once()
+		phMock.EXPECT().SetStagingBuffer(mock.Anything).Once()
+
+		suite.scene.physicsHandler = phMock
+		suite.scene.physicsSyncGroup = make(map[int]bind_group_provider.BindGroupProvider)
+		suite.scene.physicsSyncAnimMap = make(map[animator.Animator]int)
+		suite.scene.boneParticleUpdateGroups = nil
+		suite.scene.meshColliderUpdateGroups = nil
+
+		suite.NotPanics(func() { suite.scene.releasePhysicsResources() })
+
+		suite.Nil(suite.scene.physicsHandler)
+	})
 }
 
 func (suite *sceneImplTest) TestReleaseLightingResources() {
@@ -11905,6 +12164,54 @@ func (suite *sceneImplTest) TestReleaseLightingResources() {
 
 		suite.False(lh.Enabled())
 	})
+
+	suite.Run("releases nonnil contact sampler when csm shadow lit is bound", func() {
+		lh := light.NewLightingHandler()
+		csHandler := lh.ContactShadowHandler()
+		sh := lh.ShadowHandler()
+		csHandler.SetEnabled(true)
+		csHandler.SetLinearSampler(&wgpu.Sampler{})
+		sh.SetBgp("csm_shadow_lit", bind_group_provider.NewBindGroupProvider("csm_shadow_lit"))
+		suite.scene.lightHandler = lh
+
+		suite.NotPanics(func() { suite.scene.releaseLightingResources() })
+
+		suite.Nil(sh.Bgp("csm_shadow_lit"))
+		suite.Nil(csHandler.LinearSampler())
+		suite.False(csHandler.Enabled())
+		suite.False(lh.Enabled())
+	})
+
+	suite.Run("releases nonnil contact sampler when csm shadow lit is nil", func() {
+		lh := light.NewLightingHandler()
+		csHandler := lh.ContactShadowHandler()
+		csHandler.SetEnabled(true)
+		csHandler.SetLinearSampler(&wgpu.Sampler{})
+		suite.scene.lightHandler = lh
+
+		suite.NotPanics(func() { suite.scene.releaseLightingResources() })
+
+		suite.Nil(csHandler.LinearSampler())
+	})
+
+	suite.Run("releases nonnil atlas resources when csm shadow lit is nil", func() {
+		lh := light.NewLightingHandler()
+		sh := lh.ShadowHandler()
+		sh.SetCSMAtlasTexture(&wgpu.Texture{})
+		sh.SetCSMAtlasTextureView(&wgpu.TextureView{})
+		sh.SetLightShadowAtlas(&wgpu.Texture{})
+		sh.SetLightShadowAtlasView(&wgpu.TextureView{})
+		sh.SetComparisonSampler(&wgpu.Sampler{})
+		suite.scene.lightHandler = lh
+
+		suite.NotPanics(func() { suite.scene.releaseLightingResources() })
+
+		suite.Nil(sh.CSMAtlasTexture())
+		suite.Nil(sh.CSMAtlasTextureView())
+		suite.Nil(sh.LightShadowAtlas())
+		suite.Nil(sh.LightShadowAtlasView())
+		suite.Nil(sh.ComparisonSampler())
+	})
 }
 
 func (suite *sceneImplTest) TestReleasePostProcessingResources() {
@@ -11935,6 +12242,69 @@ func (suite *sceneImplTest) TestReleasePostProcessingResources() {
 		suite.Nil(s.taaHandler.Bgp("taa_resolve_1"))
 		suite.Nil(s.taaHandler.Bgp("taa_sharpen_0"))
 		suite.Nil(s.taaHandler.Bgp("taa_sharpen_1"))
+	})
+
+	suite.Run("releases nonnil exposure buffer and linear sampler when composition BGP is nil", func() {
+		chMock := composition_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = chMock
+		suite.scene.ssaoHandler = nil
+		suite.scene.ssrHandler = nil
+		suite.scene.taaHandler = nil
+
+		chMock.EXPECT().Bgp("luminance_compute").Return(nil).Once()
+		chMock.EXPECT().Bgp("composition").Return(nil).Once()
+		chMock.EXPECT().ExposureBuffer().Return(&wgpu.Buffer{}).Once()
+		chMock.EXPECT().LinearSampler().Return(&wgpu.Sampler{}).Once()
+		chMock.EXPECT().SetExposureBuffer(mock.Anything).Once()
+		chMock.EXPECT().SetLinearSampler(mock.Anything).Once()
+		chMock.EXPECT().SetEnabled(false).Once()
+
+		suite.NotPanics(func() { suite.scene.releasePostProcessingResources() })
+	})
+
+	suite.Run("skips nil ssao bind groups", func() {
+		ssaoMock := ssao_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = nil
+		suite.scene.ssaoHandler = ssaoMock
+		suite.scene.ssrHandler = nil
+		suite.scene.taaHandler = nil
+
+		ssaoMock.EXPECT().Bgp("ssao_compute").Return(nil).Once()
+		ssaoMock.EXPECT().Bgp("ssao_blur_h").Return(nil).Once()
+		ssaoMock.EXPECT().Bgp("ssao_blur_v").Return(nil).Once()
+		ssaoMock.EXPECT().SetEnabled(false).Once()
+
+		suite.NotPanics(func() { suite.scene.releasePostProcessingResources() })
+	})
+
+	suite.Run("skips nil ssr bind groups and releases nonnil ssr sampler", func() {
+		ssrMock := ssr_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = nil
+		suite.scene.ssaoHandler = nil
+		suite.scene.ssrHandler = ssrMock
+		suite.scene.taaHandler = nil
+
+		ssrMock.EXPECT().Bgps().Return(map[string]bind_group_provider.BindGroupProvider{"nil_provider": nil}).Once()
+		ssrMock.EXPECT().LinearSampler().Return(&wgpu.Sampler{}).Once()
+		ssrMock.EXPECT().SetLinearSampler(mock.Anything).Once()
+		ssrMock.EXPECT().SetEnabled(false).Once()
+
+		suite.NotPanics(func() { suite.scene.releasePostProcessingResources() })
+	})
+
+	suite.Run("skips nil taa bind groups and releases nonnil taa sampler", func() {
+		taaMock := taa_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = nil
+		suite.scene.ssaoHandler = nil
+		suite.scene.ssrHandler = nil
+		suite.scene.taaHandler = taaMock
+
+		taaMock.EXPECT().LinearSampler().Return(&wgpu.Sampler{}).Once()
+		taaMock.EXPECT().SetLinearSampler(mock.Anything).Once()
+		taaMock.EXPECT().Bgps().Return(map[string]bind_group_provider.BindGroupProvider{"nil_provider": nil}).Once()
+		taaMock.EXPECT().SetEnabled(false).Once()
+
+		suite.NotPanics(func() { suite.scene.releasePostProcessingResources() })
 	})
 }
 
@@ -12353,6 +12723,11 @@ func (suite *sceneImplTest) TestInitLightCullResourcesMissingBranches() {
 }
 
 func (suite *sceneImplTest) TestInitCompositionMissingBranches() {
+	suite.Run("should return early when composition handler is nil", func() {
+		suite.scene.compositionHandler = nil
+		suite.NotPanics(func() { suite.scene.initComposition() })
+	})
+
 	suite.Run("should return early when screen dimensions are zero", func() {
 		lhMock := light_mocks.NewMockLightingHandler(suite.T())
 		chMock := composition_mocks.NewMockHandler(suite.T())
@@ -12433,6 +12808,7 @@ func (suite *sceneImplTest) TestPruneAnimatorMissingBranches() {
 		animMock1 := animator_mocks.NewMockAnimator(suite.T())
 		animMock2 := animator_mocks.NewMockAnimator(suite.T())
 		animMock1.EXPECT().Model().Return(mdlMock).Once()
+		animMock1.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		animMock1.EXPECT().Release().Once()
 		suite.scene.animatorPool[mdlMock] = []animator.Animator{animMock1, animMock2}
 		suite.scene.pruneAnimator(animMock1)
@@ -12445,6 +12821,12 @@ func (suite *sceneImplTest) TestRefreshAnimatorHiZBindGroupsMissingBranches() {
 	suite.Run("should return early when lightHandler SSRHandler is nil", func() {
 		lhMock := light_mocks.NewMockLightingHandler(suite.T())
 		suite.scene.lightHandler = lhMock
+		suite.NotPanics(func() { suite.scene.refreshAnimatorHiZBindGroups() })
+	})
+
+	suite.Run("should return early when ssr handler is nil", func() {
+		suite.scene.lightHandler = light.NewLightingHandler()
+		suite.scene.ssrHandler = nil
 		suite.NotPanics(func() { suite.scene.refreshAnimatorHiZBindGroups() })
 	})
 
@@ -13034,7 +13416,7 @@ func (suite *sceneImplTest) TestResizePostProcessingHappyPath() {
 		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 	})
 
 	suite.Run("calls initCSMShadowLitBindGroup when CSMAtlasTexture is non-nil", func() {
@@ -13055,7 +13437,7 @@ func (suite *sceneImplTest) TestResizePostProcessingHappyPath() {
 		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Twice()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
 
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 		suite.NotNil(shadowHandler.Bgp("csm_shadow_lit"))
 	})
 }
@@ -14339,7 +14721,7 @@ func (suite *sceneImplTest) TestResizePostProcessingGBufferEnabled() {
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 		suite.scene.lightHandler = lhMock
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 	})
 }
 
@@ -14902,8 +15284,9 @@ func (suite *sceneImplTest) TestPrepareComputeLODPath() {
 		mockModel.EXPECT().ComputePipelineKey().Return("pc-lod1-key").Times(2)
 		mockModel.EXPECT().LODCount().Return(2).Times(2)
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(8)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(9)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(2)
 		animMock.EXPECT().CullingEnabled().Return(false).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -15241,8 +15624,9 @@ func (suite *sceneImplTest) TestPrepareComputeLODRemainingBranches() {
 		mockModel.EXPECT().ComputePipelineKey().Return("pclod-a-key").Times(2)
 		mockModel.EXPECT().LODCount().Return(3).Times(2)
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(8)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(9)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(2)
 		animMock.EXPECT().CullingEnabled().Return(false).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -15296,8 +15680,9 @@ func (suite *sceneImplTest) TestPrepareComputeLODRemainingBranches() {
 		mockModel.EXPECT().ComputePipelineKey().Return("pclod-b-key").Times(2)
 		mockModel.EXPECT().LODCount().Return(2).Times(2)
 		animMock := animator_mocks.NewMockAnimator(suite.T())
-		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(4)
-		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(8)
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(1)).Times(9)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
 		animMock.EXPECT().Model().Return(mockModel).Times(2)
 		animMock.EXPECT().CullingEnabled().Return(false).Once()
 		animMock.EXPECT().StagedWriteData().Return(nil).Once()
@@ -15390,6 +15775,7 @@ func (suite *sceneImplTest) TestPruneAnimatorMarkAllDirty() {
 		suite.scene.lightHandler = lhMock
 		animMock := animator_mocks.NewMockAnimator(suite.T())
 		animMock.EXPECT().Model().Return(nil).Once()
+		animMock.EXPECT().HiZBindGroupProvider().Return(nil).Once()
 		animMock.EXPECT().Release().Once()
 		suite.NotPanics(func() { suite.scene.pruneAnimator(animMock) })
 	})
@@ -15639,7 +16025,7 @@ func (suite *sceneImplTest) TestResizePostProcessingCSMShadowLitBindGroup() {
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 		suite.scene.lightHandler = lhMock
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 	})
 }
 
@@ -15704,7 +16090,7 @@ func (suite *sceneImplTest) TestResizePostProcessingSSRCompositionCombinedPanic(
 		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 		suite.scene.lightHandler = lhMock
-		suite.Panics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.Panics(func() { suite.scene.resizePostProcessing() })
 	})
 
 	suite.Run("does not rebind composition when SSR texture view is nil", func() {
@@ -15759,7 +16145,7 @@ func (suite *sceneImplTest) TestResizePostProcessingSSRCompositionCombinedPanic(
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 		suite.scene.lightHandler = lhMock
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 		compBGP.AssertNotCalled(suite.T(), "SetTextureView", 2, mock.Anything)
 		suite.rendererMock.AssertNotCalled(suite.T(), "InitBindGroup", compBGP, mock.Anything, mock.Anything, mock.Anything)
 	})
@@ -16079,7 +16465,7 @@ func (suite *sceneImplTest) TestResizePostProcessingTAAEnabled() {
 		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
-		suite.NotPanics(func() { suite.scene.resizePostProcessing(800, 600) })
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
 		suite.True(suite.scene.taaHandler.Enabled())
 	})
 }
@@ -16286,6 +16672,653 @@ func (suite *sceneImplTest) TestInitSSAONilGBuffer() {
 	})
 }
 
+func (suite *sceneImplTest) TestWithFluidFieldHandler() {
+	suite.Run("sets the handler on the scene", func() {
+		s := &scene{}
+		ff := fluid.NewFluidField()
+		WithFluidFieldHandler(ff)(s)
+		suite.NotNil(s.fluidFieldHandler)
+		suite.Equal(ff.CellCount(), s.fluidFieldHandler.CellCount())
+	})
+
+	suite.Run("nil handler leaves the handler nil", func() {
+		s := &scene{}
+		WithFluidFieldHandler(nil)(s)
+		suite.Nil(s.fluidFieldHandler)
+	})
+}
+
+func (suite *sceneImplTest) TestDispatchFluidFieldGuard() {
+	suite.Run("nil handler returns without touching the renderer", func() {
+		s := &scene{r: suite.rendererMock}
+		s.dispatchFluidField(float32(1.0 / 60.0))
+	})
+
+	suite.Run("uninitialized handler returns without touching the renderer", func() {
+		s := &scene{r: suite.rendererMock, fluidFieldHandler: fluid.NewFluidField()}
+		s.dispatchFluidField(float32(1.0 / 60.0))
+	})
+}
+
+func (suite *sceneImplTest) TestDrawFluidFieldForwardGuard() {
+	suite.Run("nil handler returns nil error without touching the renderer", func() {
+		s := &scene{r: suite.rendererMock}
+		err := s.drawFluidFieldForward(nil, nil, nil, nil, nil)
+		suite.NoError(err)
+	})
+
+	suite.Run("uninitialized handler returns nil error without touching the renderer", func() {
+		s := &scene{r: suite.rendererMock, fluidFieldHandler: fluid.NewFluidField()}
+		err := s.drawFluidFieldForward(nil, nil, nil, nil, nil)
+		suite.NoError(err)
+	})
+
+	suite.Run("initialized handler with nil material returns nil error without touching the renderer", func() {
+		s := &scene{r: suite.rendererMock, fluidFieldHandler: fluid.NewFluidField(), fluidFieldInitialized: true}
+		err := s.drawFluidFieldForward(nil, nil, nil, nil, nil)
+		suite.NoError(err)
+	})
+}
+
+func (suite *sceneImplTest) TestInitFluidFieldGuard() {
+	suite.Run("missing surface lit key leaves the field uninitialized", func() {
+		s := &scene{r: suite.rendererMock, fluidFieldHandler: fluid.NewFluidField()}
+		s.initFluidField()
+		suite.False(s.fluidFieldInitialized)
+	})
+
+	suite.Run("missing surface prepass key leaves the field uninitialized", func() {
+		s := &scene{
+			r:                       suite.rendererMock,
+			fluidFieldHandler:       fluid.NewFluidField(),
+			fluidSurfaceLitKey:      "lit_key",
+			fluidSurfaceInstanceBGP: bind_group_provider.NewBindGroupProvider("instance"),
+		}
+		s.initFluidField()
+		suite.False(s.fluidFieldInitialized)
+	})
+
+	suite.Run("missing surface instance bind group leaves the field uninitialized", func() {
+		s := &scene{
+			r:                      suite.rendererMock,
+			fluidFieldHandler:      fluid.NewFluidField(),
+			fluidSurfaceLitKey:     "lit_key",
+			fluidSurfacePrepassKey: "prepass_key",
+		}
+		s.initFluidField()
+		suite.False(s.fluidFieldInitialized)
+	})
+
+	suite.Run("nil handler leaves the field uninitialized", func() {
+		s := &scene{
+			r:                       suite.rendererMock,
+			fluidSurfaceLitKey:      "lit_key",
+			fluidSurfacePrepassKey:  "prepass_key",
+			fluidSurfaceInstanceBGP: bind_group_provider.NewBindGroupProvider("instance"),
+		}
+		s.initFluidField()
+		suite.False(s.fluidFieldInitialized)
+	})
+}
+
+func (suite *sceneImplTest) TestDrawFluidFieldForwardGuardExtended() {
+	suite.Run("nil prepass bind group returns nil error", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField()
+		s.fluidFieldInitialized = true
+		s.fluidFieldMaterial = material.NewMaterial()
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		suite.NoError(s.drawFluidFieldForward(nil, nil, nil, nil, nil))
+	})
+
+	suite.Run("nil instance bind group returns nil error", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField()
+		s.fluidFieldInitialized = true
+		s.fluidFieldMaterial = material.NewMaterial()
+		s.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		suite.NoError(s.drawFluidFieldForward(nil, nil, nil, nil, nil))
+	})
+
+	suite.Run("empty lit key returns nil error", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField()
+		s.fluidFieldInitialized = true
+		s.fluidFieldMaterial = material.NewMaterial()
+		s.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		s.fluidSurfacePrepassKey = "prepass_key"
+		suite.NoError(s.drawFluidFieldForward(nil, nil, nil, nil, nil))
+	})
+
+	suite.Run("empty prepass key returns nil error", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField()
+		s.fluidFieldInitialized = true
+		s.fluidFieldMaterial = material.NewMaterial()
+		s.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		s.fluidSurfaceLitKey = "lit_key"
+		suite.NoError(s.drawFluidFieldForward(nil, nil, nil, nil, nil))
+	})
+}
+
+func (suite *sceneImplTest) TestDrawFluidFieldForwardFull() {
+	suite.Run("nil mesh provider returns nil error", func() {
+		s := suite.scene
+		ffMock := fluid_mocks.NewMockFluidField(suite.T())
+		ffMock.EXPECT().MeshProvider().Return(nil).Once()
+		s.fluidFieldHandler = ffMock
+		s.fluidFieldInitialized = true
+		s.fluidFieldMaterial = material.NewMaterial()
+		s.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		suite.NoError(s.drawFluidFieldForward(nil, nil, nil, nil, nil))
+	})
+
+	suite.Run("draws prepass and lit passes with the expected bind groups", func() {
+		s := suite.scene
+		ff := fluid.NewFluidField()
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matBGP := bind_group_provider.NewBindGroupProvider("material")
+		matMock.EXPECT().BindGroupProvider().Return(matBGP).Once()
+
+		instanceBGP := bind_group_provider.NewBindGroupProvider("instance")
+		prepassBGP := bind_group_provider.NewBindGroupProvider("prepass")
+		cameraBGP := bind_group_provider.NewBindGroupProvider("camera")
+		lightsBGP := bind_group_provider.NewBindGroupProvider("lights")
+		shadowBGP := bind_group_provider.NewBindGroupProvider("shadow")
+		tilesBGP := bind_group_provider.NewBindGroupProvider("tiles")
+		ssaoBGP := bind_group_provider.NewBindGroupProvider("ssao")
+
+		s.fluidFieldHandler = ff
+		s.fluidFieldInitialized = true
+		s.fluidFieldMaterial = matMock
+		s.fluidFieldPrepassBGP = prepassBGP
+		s.fluidSurfaceInstanceBGP = instanceBGP
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.name = "fluid_field_scene"
+
+		mesh := ff.MeshProvider()
+		var gotMesh bind_group_provider.BindGroupProvider
+		var prepassGroups, litGroups []bind_group_provider.BindGroupProvider
+
+		suite.rendererMock.EXPECT().
+			DrawCall("prepass_key", mock.Anything, uint32(1), mock.Anything).
+			RunAndReturn(func(key string, meshProvider bind_group_provider.BindGroupProvider, instanceCount uint32, bindGroups []bind_group_provider.BindGroupProvider) error {
+				gotMesh = meshProvider
+				prepassGroups = bindGroups
+				return nil
+			}).Once()
+		suite.rendererMock.EXPECT().
+			DrawCall("lit_key", mock.Anything, uint32(1), mock.Anything).
+			RunAndReturn(func(key string, meshProvider bind_group_provider.BindGroupProvider, instanceCount uint32, bindGroups []bind_group_provider.BindGroupProvider) error {
+				litGroups = bindGroups
+				return nil
+			}).Once()
+
+		suite.NoError(s.drawFluidFieldForward(cameraBGP, lightsBGP, shadowBGP, tilesBGP, ssaoBGP))
+		suite.Same(mesh, gotMesh)
+		suite.Len(prepassGroups, 3)
+		suite.Same(cameraBGP, prepassGroups[0])
+		suite.Same(instanceBGP, prepassGroups[1])
+		suite.Same(prepassBGP, prepassGroups[2])
+		suite.Len(litGroups, 7)
+		suite.Same(cameraBGP, litGroups[0])
+		suite.Same(instanceBGP, litGroups[1])
+		suite.Same(matBGP, litGroups[2])
+		suite.Same(lightsBGP, litGroups[3])
+		suite.Same(shadowBGP, litGroups[4])
+		suite.Same(tilesBGP, litGroups[5])
+		suite.Same(ssaoBGP, litGroups[6])
+	})
+
+	suite.Run("prepass draw call error is wrapped", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField()
+		s.fluidFieldInitialized = true
+		s.fluidFieldMaterial = material.NewMaterial()
+		s.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.name = "fluid_field_scene"
+
+		suite.rendererMock.EXPECT().
+			DrawCall("prepass_key", mock.Anything, uint32(1), mock.Anything).
+			Return(errors.New("prepass boom")).Once()
+
+		err := s.drawFluidFieldForward(nil, nil, nil, nil, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "fluid field depth prepass failed in scene")
+		suite.Contains(err.Error(), "prepass boom")
+	})
+
+	suite.Run("lit draw call error is wrapped", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField()
+		s.fluidFieldInitialized = true
+		s.fluidFieldMaterial = material.NewMaterial()
+		s.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.name = "fluid_field_scene"
+
+		suite.rendererMock.EXPECT().
+			DrawCall("prepass_key", mock.Anything, uint32(1), mock.Anything).
+			Return(nil).Once()
+		suite.rendererMock.EXPECT().
+			DrawCall("lit_key", mock.Anything, uint32(1), mock.Anything).
+			Return(errors.New("lit boom")).Once()
+
+		err := s.drawFluidFieldForward(nil, nil, nil, nil, nil)
+		suite.Error(err)
+		suite.Contains(err.Error(), "fluid field draw call failed in scene")
+		suite.Contains(err.Error(), "lit boom")
+	})
+}
+
+func (suite *sceneImplTest) TestInitFluidField() {
+	suite.Run("initializes buffers pipelines and material for a valid field", func() {
+		s := suite.scene
+		ff := fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		s.fluidFieldHandler = ff
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Times(4)
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(3)
+		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(4)
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(2)
+
+		s.initFluidField()
+
+		suite.True(s.fluidFieldInitialized)
+		suite.NotNil(s.fluidFieldMaterial)
+		suite.NotNil(s.fluidFieldPrepassBGP)
+		suite.NotNil(ff.Buffers().Buffer(fluid.BindingFluidFieldState))
+		suite.NotNil(ff.Buffers().Buffer(fluid.BindingFluidFieldGlobals))
+		suite.NotNil(ff.Buffers().Buffer(fluid.BindingFluidFieldVertices))
+		suite.NotNil(ff.MeshProvider().VertexBuffer())
+		suite.NotNil(ff.MeshProvider().IndexBuffer())
+		suite.Equal(ff.RenderIndexCount(), ff.MeshProvider().IndexCount())
+		suite.Equal("fluid_field_swe_step", ff.PipelineKey("swe_step"))
+		suite.Equal("fluid_field_mesh_update", ff.PipelineKey("mesh_update"))
+	})
+
+	suite.Run("clamps undersized buffers and tolerates empty staged writes", func() {
+		s := suite.scene
+		ffMock := fluid_mocks.NewMockFluidField(suite.T())
+		meshBGP := bind_group_provider.NewBindGroupProvider("fluid_field_mesh")
+		ffMock.EXPECT().Buffers().Return(bind_group_provider.NewBindGroupProvider("fluid_field_buffers")).Maybe()
+		ffMock.EXPECT().Bgp("swe_step").Return(bind_group_provider.NewBindGroupProvider("swe_step")).Once()
+		ffMock.EXPECT().Bgp("mesh_update").Return(bind_group_provider.NewBindGroupProvider("mesh_update")).Once()
+		ffMock.EXPECT().MeshProvider().Return(meshBGP).Once()
+		ffMock.EXPECT().SetPipelineKey(mock.Anything, mock.Anything).Maybe()
+		ffMock.EXPECT().CellCount().Return(0).Maybe()
+		ffMock.EXPECT().RenderVertexCount().Return(0).Maybe()
+		ffMock.EXPECT().RenderIndexCount().Return(0).Maybe()
+		ffMock.EXPECT().RenderCellsX().Return(0).Maybe()
+		ffMock.EXPECT().RenderCellsZ().Return(0).Maybe()
+		ffMock.EXPECT().StagedWriteData().Return(nil).Once()
+
+		s.fluidFieldHandler = ffMock
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Times(4)
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(4)
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(2)
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(2)
+
+		s.initFluidField()
+
+		suite.True(s.fluidFieldInitialized)
+		suite.NotNil(s.fluidFieldMaterial)
+		suite.NotNil(s.fluidFieldPrepassBGP)
+		suite.NotNil(meshBGP.VertexBuffer())
+		suite.NotNil(meshBGP.IndexBuffer())
+	})
+
+	suite.Run("panics when the swe step bind group fails to initialize", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Times(4)
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("swe bg err")).Once()
+
+		pv := panicValue(func() { s.initFluidField() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, `failed to init fluid field BGP "swe_step"`)
+	})
+
+	suite.Run("panics when the mesh update bind group fails to initialize", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Times(4)
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("mesh bg err")).Once()
+
+		pv := panicValue(func() { s.initFluidField() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, `failed to init fluid field BGP "mesh_update"`)
+	})
+
+	suite.Run("panics when a fluid field pipeline fails to register", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Times(4)
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(2)
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(errors.New("reg err")).Once()
+
+		pv := panicValue(func() { s.initFluidField() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, `failed to register fluid field pipeline "swe_step"`)
+	})
+
+	suite.Run("panics when the fluid field surface material fails to initialize", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Times(4)
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(2)
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(2)
+		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(errors.New("tex err")).Once()
+
+		pv := panicValue(func() { s.initFluidField() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to init fluid field surface material")
+	})
+
+	suite.Run("panics when the prepass material bind group fails to initialize", func() {
+		s := suite.scene
+		s.fluidFieldHandler = fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		s.fluidSurfaceLitKey = "lit_key"
+		s.fluidSurfacePrepassKey = "prepass_key"
+		s.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Times(4)
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(3)
+		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("prepass bg err")).Once()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(2)
+
+		pv := panicValue(func() { s.initFluidField() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to init fluid field prepass material BGP")
+	})
+}
+
+func (suite *sceneImplTest) TestDispatchFluidField() {
+	suite.Run("default fixed dt accumulates one substep and dispatches both stages", func() {
+		s := suite.scene
+		ff := fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		ff.SetPipelineKey("swe_step", "swe_key")
+		ff.SetPipelineKey("mesh_update", "mesh_key")
+		s.fluidFieldHandler = ff
+		s.fluidFieldInitialized = true
+
+		sweBGP := ff.Bgp("swe_step")
+		meshBGP := ff.Bgp("mesh_update")
+
+		var dispatches [][]renderer.ComputeDispatch
+		suite.rendererMock.EXPECT().
+			DispatchComputeBatch(mock.Anything).
+			RunAndReturn(func(d []renderer.ComputeDispatch) { dispatches = append(dispatches, d) }).
+			Times(2)
+		suite.rendererMock.EXPECT().Pipeline("swe_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+
+		s.dispatchFluidField(1.0 / 60.0)
+
+		suite.Equal(float32(0), s.fluidFieldAccumulator)
+		suite.Len(dispatches, 2)
+		suite.Len(dispatches[0], 1)
+		suite.Equal("swe_key", dispatches[0][0].PipelineKey)
+		suite.Equal([3]uint32{1, 1, 1}, dispatches[0][0].WorkGroupCount)
+		suite.Len(dispatches[0][0].Providers, 1)
+		suite.Equal(uint32(0), dispatches[0][0].Providers[0].Group)
+		suite.Same(sweBGP, dispatches[0][0].Providers[0].Provider)
+		suite.Len(dispatches[1], 1)
+		suite.Equal("mesh_key", dispatches[1][0].PipelineKey)
+		suite.Equal([3]uint32{1, 1, 1}, dispatches[1][0].WorkGroupCount)
+		suite.Len(dispatches[1][0].Providers, 1)
+		suite.Equal(uint32(0), dispatches[1][0].Providers[0].Group)
+		suite.Same(meshBGP, dispatches[1][0].Providers[0].Provider)
+	})
+
+	suite.Run("physics handler fixed dt at or below zero keeps the default", func() {
+		s := suite.scene
+		ff := fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		ff.SetPipelineKey("mesh_update", "mesh_key")
+		s.fluidFieldHandler = ff
+		s.fluidFieldInitialized = true
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().FixedDt().Return(float32(0)).Once()
+		s.physicsHandler = phMock
+
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+
+		s.dispatchFluidField(1.0 / 120.0)
+		suite.InDelta(float32(1.0/120.0), s.fluidFieldAccumulator, 1e-6)
+	})
+
+	suite.Run("physics handler fixed dt above zero drives the substep count", func() {
+		s := suite.scene
+		ffMock := fluid_mocks.NewMockFluidField(suite.T())
+		ffMock.EXPECT().Step(float32(1.0/120.0), 2).Once()
+		ffMock.EXPECT().StagedWriteData().Return(nil).Once()
+		ffMock.EXPECT().PipelineKey("swe_step").Return("swe_key").Once()
+		ffMock.EXPECT().Bgp("swe_step").Return(bind_group_provider.NewBindGroupProvider("swe_step")).Once()
+		ffMock.EXPECT().PipelineKey("mesh_update").Return("mesh_key").Once()
+		ffMock.EXPECT().Bgp("mesh_update").Return(bind_group_provider.NewBindGroupProvider("mesh_update")).Once()
+		ffMock.EXPECT().CellCount().Return(4).Once()
+		ffMock.EXPECT().RenderVertexCount().Return(9).Once()
+		s.fluidFieldHandler = ffMock
+		s.fluidFieldInitialized = true
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().FixedDt().Return(float32(1.0 / 120.0)).Once()
+		s.physicsHandler = phMock
+
+		suite.rendererMock.EXPECT().Pipeline("swe_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(2)
+
+		s.dispatchFluidField(1.0 / 60.0)
+		suite.Equal(float32(0), s.fluidFieldAccumulator)
+	})
+
+	suite.Run("delta below fixed dt skips the step and staged writes when empty", func() {
+		s := suite.scene
+		ff := fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		ff.StagedWriteData()
+		ff.SetPipelineKey("mesh_update", "mesh_key")
+		s.fluidFieldHandler = ff
+		s.fluidFieldInitialized = true
+
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Once()
+
+		s.dispatchFluidField(1.0 / 120.0)
+		suite.InDelta(float32(1.0/120.0), s.fluidFieldAccumulator, 1e-6)
+	})
+
+	suite.Run("delta below fixed dt still uploads existing staged writes", func() {
+		s := suite.scene
+		ff := fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		ff.SetPipelineKey("mesh_update", "mesh_key")
+		s.fluidFieldHandler = ff
+		s.fluidFieldInitialized = true
+
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+
+		s.dispatchFluidField(1.0 / 120.0)
+		suite.InDelta(float32(1.0/120.0), s.fluidFieldAccumulator, 1e-6)
+	})
+
+	suite.Run("caps substeps at four and clamps the accumulator to the fixed dt", func() {
+		s := suite.scene
+		ffMock := fluid_mocks.NewMockFluidField(suite.T())
+		ffMock.EXPECT().Step(float32(1.0/60.0), 4).Once()
+		ffMock.EXPECT().StagedWriteData().Return(nil).Once()
+		ffMock.EXPECT().PipelineKey("swe_step").Return("swe_key").Once()
+		ffMock.EXPECT().Bgp("swe_step").Return(bind_group_provider.NewBindGroupProvider("swe_step")).Once()
+		ffMock.EXPECT().PipelineKey("mesh_update").Return("mesh_key").Once()
+		ffMock.EXPECT().Bgp("mesh_update").Return(bind_group_provider.NewBindGroupProvider("mesh_update")).Once()
+		ffMock.EXPECT().CellCount().Return(4).Once()
+		ffMock.EXPECT().RenderVertexCount().Return(9).Once()
+		s.fluidFieldHandler = ffMock
+		s.fluidFieldInitialized = true
+
+		suite.rendererMock.EXPECT().Pipeline("swe_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(2)
+
+		s.dispatchFluidField(0.1)
+		suite.InDelta(float32(1.0/60.0), s.fluidFieldAccumulator, 1e-6)
+	})
+}
+
+func (suite *sceneImplTest) TestDispatchFluidFieldGroups() {
+	newMeshOnlyScene := func() (*scene, *[]renderer.ComputeDispatch) {
+		s := suite.scene
+		ff := fluid.NewFluidField(fluid.WithFluidFieldCells(2, 2), fluid.WithFluidFieldRenderCells(2, 2))
+		ff.StagedWriteData()
+		ff.SetPipelineKey("mesh_update", "mesh_key")
+		s.fluidFieldHandler = ff
+		s.fluidFieldInitialized = true
+		var captured []renderer.ComputeDispatch
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).RunAndReturn(func(d []renderer.ComputeDispatch) {
+			captured = append(captured, d...)
+		}).Once()
+		return s, &captured
+	}
+
+	suite.Run("missing pipeline defaults to a single work group", func() {
+		s, captured := newMeshOnlyScene()
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(nil).Once()
+		s.dispatchFluidField(1.0 / 120.0)
+		suite.Len(*captured, 1)
+		suite.Equal([3]uint32{1, 1, 1}, (*captured)[0].WorkGroupCount)
+	})
+
+	suite.Run("missing compute shader defaults to a single work group", func() {
+		s, captured := newMeshOnlyScene()
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(nil).Once()
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(mockPipe).Once()
+		s.dispatchFluidField(1.0 / 120.0)
+		suite.Len(*captured, 1)
+		suite.Equal([3]uint32{1, 1, 1}, (*captured)[0].WorkGroupCount)
+	})
+
+	suite.Run("zero workgroup x size falls back to one", func() {
+		s, captured := newMeshOnlyScene()
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockShdr := shader_mocks.NewMockShader(suite.T())
+		mockShdr.EXPECT().WorkgroupSize().Return([3]uint32{0, 1, 1}).Once()
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(mockShdr).Once()
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(mockPipe).Once()
+		s.dispatchFluidField(1.0 / 120.0)
+		suite.Len(*captured, 1)
+		suite.Equal([3]uint32{9, 1, 1}, (*captured)[0].WorkGroupCount)
+	})
+
+	suite.Run("normal workgroup count rounds item count up", func() {
+		s, captured := newMeshOnlyScene()
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockShdr := shader_mocks.NewMockShader(suite.T())
+		mockShdr.EXPECT().WorkgroupSize().Return([3]uint32{4, 1, 1}).Once()
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(mockShdr).Once()
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(mockPipe).Once()
+		s.dispatchFluidField(1.0 / 120.0)
+		suite.Len(*captured, 1)
+		suite.Equal([3]uint32{3, 1, 1}, (*captured)[0].WorkGroupCount)
+	})
+
+	suite.Run("zero item count clamps groups to one", func() {
+		s := suite.scene
+		ffMock := fluid_mocks.NewMockFluidField(suite.T())
+		ffMock.EXPECT().StagedWriteData().Return(nil).Once()
+		ffMock.EXPECT().PipelineKey("mesh_update").Return("mesh_key").Once()
+		ffMock.EXPECT().Bgp("mesh_update").Return(bind_group_provider.NewBindGroupProvider("mesh_update")).Once()
+		ffMock.EXPECT().RenderVertexCount().Return(0).Once()
+		s.fluidFieldHandler = ffMock
+		s.fluidFieldInitialized = true
+
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockShdr := shader_mocks.NewMockShader(suite.T())
+		mockShdr.EXPECT().WorkgroupSize().Return([3]uint32{64, 1, 1}).Once()
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(mockShdr).Once()
+		suite.rendererMock.EXPECT().Pipeline("mesh_key").Return(mockPipe).Once()
+
+		var captured []renderer.ComputeDispatch
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).RunAndReturn(func(d []renderer.ComputeDispatch) {
+			captured = append(captured, d...)
+		}).Once()
+
+		s.dispatchFluidField(1.0 / 120.0)
+		suite.Len(captured, 1)
+		suite.Equal([3]uint32{1, 1, 1}, captured[0].WorkGroupCount)
+	})
+}
+
 var _ lifecycle.Lifecycle = (*lifecycleStub)(nil)
 
 type lifecycleStub struct {
@@ -16311,4 +17344,4376 @@ func (s *lifecycleStub) OnTransitionTo(lifecycle.LifecycleState, lifecycle.Hook)
 
 func (s *lifecycleStub) OnTransitionFrom(lifecycle.LifecycleState, lifecycle.Hook) func() {
 	return func() {}
+}
+
+func (suite *sceneImplTest) TestAllocateID() {
+	suite.Run("skips an id already present in usedIDs", func() {
+		s := &scene{
+			usedIDs: map[uint64]struct{}{1: {}},
+			nextID:  1,
+		}
+		id := s.allocateID()
+		suite.Equal(uint64(2), id)
+		suite.Equal(uint64(3), s.nextID)
+		_, used := s.usedIDs[2]
+		suite.True(used)
+	})
+
+	suite.Run("skips an id present only in registry and marks it used", func() {
+		s := &scene{
+			usedIDs:  make(map[uint64]struct{}),
+			registry: map[uint64]game_object.GameObject{1: nil},
+			nextID:   1,
+		}
+		id := s.allocateID()
+		suite.Equal(uint64(2), id)
+		_, used := s.usedIDs[1]
+		suite.True(used)
+		_, used = s.usedIDs[2]
+		suite.True(used)
+	})
+
+	suite.Run("zero nextID is normalized to at least one", func() {
+		s := &scene{}
+		id := s.allocateID()
+		suite.Equal(uint64(1), id)
+		suite.Equal(uint64(2), s.nextID)
+	})
+
+	suite.Run("successful allocation lazily initializes usedIDs and increments nextID", func() {
+		s := &scene{nextID: 10}
+		id := s.allocateID()
+		suite.Equal(uint64(10), id)
+		suite.Equal(uint64(11), s.nextID)
+		suite.NotNil(s.usedIDs)
+		_, used := s.usedIDs[10]
+		suite.True(used)
+	})
+}
+
+func (suite *sceneImplTest) TestReserveID() {
+	suite.Run("zero id panics", func() {
+		s := &scene{}
+		suite.Panics(func() { s.reserveID(0) })
+	})
+
+	suite.Run("duplicate id in usedIDs panics", func() {
+		s := &scene{usedIDs: map[uint64]struct{}{5: {}}}
+		suite.Panics(func() { s.reserveID(5) })
+	})
+
+	suite.Run("duplicate id only in registry panics", func() {
+		s := &scene{
+			usedIDs:  make(map[uint64]struct{}),
+			registry: map[uint64]game_object.GameObject{5: nil},
+		}
+		suite.Panics(func() { s.reserveID(5) })
+	})
+
+	suite.Run("successful reservation lazily initializes usedIDs and marks the id used", func() {
+		s := &scene{registry: make(map[uint64]game_object.GameObject)}
+		suite.NotPanics(func() { s.reserveID(5) })
+		suite.NotNil(s.usedIDs)
+		_, used := s.usedIDs[5]
+		suite.True(used)
+	})
+}
+
+func (suite *sceneImplTest) TestUpdateMaterial() {
+	suite.Run("nil material returns an error", func() {
+		suite.Error(suite.scene.UpdateMaterial(nil))
+	})
+
+	suite.Run("nil renderer returns an error", func() {
+		suite.scene.r = nil
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		suite.Error(suite.scene.UpdateMaterial(matMock))
+	})
+
+	suite.Run("empty params writes returns an error", func() {
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().ParamsWrites().Return(nil).Once()
+		suite.Error(suite.scene.UpdateMaterial(matMock))
+	})
+
+	suite.Run("success writes the material params", func() {
+		writes := []bind_group_provider.BufferWrite{{Binding: 3}}
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().ParamsWrites().Return(writes).Once()
+		suite.rendererMock.EXPECT().WriteBuffers(writes).Once()
+		suite.NoError(suite.scene.UpdateMaterial(matMock))
+	})
+}
+
+func (suite *sceneImplTest) TestUpdateMaterialTextures() {
+	suite.Run("nil material returns an error", func() {
+		suite.Error(suite.scene.UpdateMaterialTextures(nil))
+	})
+
+	suite.Run("nil renderer returns an error", func() {
+		suite.scene.r = nil
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		suite.Error(suite.scene.UpdateMaterialTextures(matMock))
+	})
+
+	suite.Run("uninitialized material delegates to refresh and returns its error", func() {
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().Name().Return("uninit").Once()
+		suite.Error(suite.scene.UpdateMaterialTextures(matMock))
+	})
+}
+
+func (suite *sceneImplTest) TestRefreshMaterialTextures() {
+	validTexPath := filepath.Join("examples", "assets", "textures", "wood.png")
+
+	textureDescriptor := wgpu.BindGroupLayoutDescriptor{
+		Entries: []wgpu.BindGroupLayoutEntry{
+			{Binding: 0, Texture: wgpu.TextureBindingLayout{SampleType: wgpu.TextureSampleTypeFloat}},
+		},
+	}
+	samplerDescriptor := wgpu.BindGroupLayoutDescriptor{
+		Entries: []wgpu.BindGroupLayoutEntry{
+			{Binding: 1, Sampler: wgpu.SamplerBindingLayout{Type: wgpu.SamplerBindingTypeFiltering}},
+		},
+	}
+
+	suite.Run("uninitialized material returns an error naming the material", func() {
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().Name().Return("missing").Once()
+		suite.Error(suite.scene.refreshMaterialTextures(matMock))
+	})
+
+	suite.Run("texture decode failure returns an error", func() {
+		suite.scene.materialGPUStates = make(map[material.Material]*materialGPUState)
+		fragMock := shader_mocks.NewMockShader(suite.T())
+		fragMock.EXPECT().BindGroupLayoutDescriptor(2).Return(textureDescriptor).Once()
+
+		provider := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().DiffuseTexture().Return(&common.ImportedTexture{Data: []byte{1, 2, 3, 4}}).Once()
+		matMock.EXPECT().NormalTexture().Return(nil).Once()
+		matMock.EXPECT().MetallicRoughnessTexture().Return(nil).Once()
+		matMock.EXPECT().Name().Return("decodefail").Once()
+
+		suite.scene.materialGPUStates[matMock] = &materialGPUState{
+			fragmentShader: fragMock,
+			groups: []materialGroupGPUState{{
+				groupIdx:      2,
+				provider:      provider,
+				bindingRoles:  map[int]shader.AnnotationArg{0: shader.AnnotationArgDiffuseTexture},
+				paramsBinding: -1,
+			}},
+		}
+
+		suite.Error(suite.scene.refreshMaterialTextures(matMock))
+	})
+
+	suite.Run("non-nil texture without a bound role is skipped during decode", func() {
+		suite.scene.materialGPUStates = make(map[material.Material]*materialGPUState)
+
+		normalDescriptor := wgpu.BindGroupLayoutDescriptor{
+			Entries: []wgpu.BindGroupLayoutEntry{
+				{Binding: 2, Texture: wgpu.TextureBindingLayout{SampleType: wgpu.TextureSampleTypeFloat}},
+			},
+		}
+
+		fragMock := shader_mocks.NewMockShader(suite.T())
+		fragMock.EXPECT().BindGroupLayoutDescriptor(2).Return(normalDescriptor).Once()
+
+		provider := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		provider.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		provider.EXPECT().TextureView(2).Return(&wgpu.TextureView{}).Once()
+
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().DiffuseTexture().Return(&common.ImportedTexture{Path: validTexPath}).Once()
+		matMock.EXPECT().NormalTexture().Return(nil).Once()
+		matMock.EXPECT().MetallicRoughnessTexture().Return(nil).Once()
+		matMock.EXPECT().ParamsWrites().Return(nil).Once()
+
+		suite.rendererMock.EXPECT().InitTextureView(provider, 2, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(provider, mock.Anything, mock.MatchedBy(func(m map[int]wgpu.BufferUsage) bool { return m == nil }), mock.MatchedBy(func(m map[int]uint64) bool { return m == nil })).Return(nil).Once()
+
+		suite.scene.materialGPUStates[matMock] = &materialGPUState{
+			fragmentShader: fragMock,
+			groups: []materialGroupGPUState{{
+				groupIdx:      2,
+				provider:      provider,
+				bindingRoles:  map[int]shader.AnnotationArg{2: shader.AnnotationArgNormalTexture},
+				paramsBinding: -1,
+			}},
+		}
+
+		suite.NoError(suite.scene.refreshMaterialTextures(matMock))
+	})
+
+	suite.Run("InitTextureView failure returns an error", func() {
+		suite.scene.materialGPUStates = make(map[material.Material]*materialGPUState)
+		fragMock := shader_mocks.NewMockShader(suite.T())
+		fragMock.EXPECT().BindGroupLayoutDescriptor(2).Return(textureDescriptor).Once()
+
+		provider := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		provider.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		provider.EXPECT().TextureView(0).Return(&wgpu.TextureView{}).Once()
+
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().DiffuseTexture().Return(&common.ImportedTexture{Path: validTexPath}).Once()
+		matMock.EXPECT().NormalTexture().Return(nil).Once()
+		matMock.EXPECT().MetallicRoughnessTexture().Return(nil).Once()
+		matMock.EXPECT().Name().Return("texviewfail").Once()
+
+		suite.rendererMock.EXPECT().InitTextureView(provider, 0, mock.Anything).Return(errors.New("tex view err")).Once()
+
+		suite.scene.materialGPUStates[matMock] = &materialGPUState{
+			fragmentShader: fragMock,
+			groups: []materialGroupGPUState{{
+				groupIdx:      2,
+				provider:      provider,
+				bindingRoles:  map[int]shader.AnnotationArg{0: shader.AnnotationArgDiffuseTexture},
+				paramsBinding: -1,
+			}},
+		}
+
+		suite.Error(suite.scene.refreshMaterialTextures(matMock))
+	})
+
+	suite.Run("InitSampler failure returns an error", func() {
+		suite.scene.materialGPUStates = make(map[material.Material]*materialGPUState)
+		fragMock := shader_mocks.NewMockShader(suite.T())
+		fragMock.EXPECT().BindGroupLayoutDescriptor(2).Return(samplerDescriptor).Once()
+
+		provider := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		provider.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		provider.EXPECT().Sampler(1).Return(&wgpu.Sampler{}).Once()
+
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().DiffuseTexture().Return(nil).Once()
+		matMock.EXPECT().NormalTexture().Return(nil).Once()
+		matMock.EXPECT().MetallicRoughnessTexture().Return(nil).Once()
+		matMock.EXPECT().Name().Return("samplerfail").Once()
+
+		suite.rendererMock.EXPECT().InitSampler(provider, 1, mock.Anything).Return(errors.New("sampler err")).Once()
+
+		suite.scene.materialGPUStates[matMock] = &materialGPUState{
+			fragmentShader: fragMock,
+			groups: []materialGroupGPUState{{
+				groupIdx:      2,
+				provider:      provider,
+				bindingRoles:  map[int]shader.AnnotationArg{1: shader.AnnotationArgNormalSampler},
+				paramsBinding: -1,
+			}},
+		}
+
+		suite.Error(suite.scene.refreshMaterialTextures(matMock))
+	})
+
+	suite.Run("InitBindGroup failure with negative params binding returns an error", func() {
+		suite.scene.materialGPUStates = make(map[material.Material]*materialGPUState)
+		fragMock := shader_mocks.NewMockShader(suite.T())
+		fragMock.EXPECT().BindGroupLayoutDescriptor(2).Return(wgpu.BindGroupLayoutDescriptor{}).Once()
+
+		provider := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		provider.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().DiffuseTexture().Return(nil).Once()
+		matMock.EXPECT().NormalTexture().Return(nil).Once()
+		matMock.EXPECT().MetallicRoughnessTexture().Return(nil).Once()
+		matMock.EXPECT().Name().Return("bgbindfail").Once()
+
+		suite.rendererMock.EXPECT().InitBindGroup(provider, mock.Anything, mock.MatchedBy(func(m map[int]wgpu.BufferUsage) bool { return m == nil }), mock.MatchedBy(func(m map[int]uint64) bool { return m == nil })).Return(errors.New("bind group err")).Once()
+
+		suite.scene.materialGPUStates[matMock] = &materialGPUState{
+			fragmentShader: fragMock,
+			groups: []materialGroupGPUState{{
+				groupIdx:      2,
+				provider:      provider,
+				bindingRoles:  map[int]shader.AnnotationArg{},
+				paramsBinding: -1,
+			}},
+		}
+
+		suite.Error(suite.scene.refreshMaterialTextures(matMock))
+	})
+
+	suite.Run("success refreshes decoded, fallback, and custom sampler paths and flushes params", func() {
+		suite.scene.materialGPUStates = make(map[material.Material]*materialGPUState)
+
+		fullDescriptor := wgpu.BindGroupLayoutDescriptor{
+			Entries: []wgpu.BindGroupLayoutEntry{
+				{Binding: 0, Texture: wgpu.TextureBindingLayout{SampleType: wgpu.TextureSampleTypeFloat}},
+				{Binding: 1, Sampler: wgpu.SamplerBindingLayout{Type: wgpu.SamplerBindingTypeFiltering}},
+				{Binding: 2, Texture: wgpu.TextureBindingLayout{SampleType: wgpu.TextureSampleTypeFloat}},
+				{Binding: 3, Sampler: wgpu.SamplerBindingLayout{Type: wgpu.SamplerBindingTypeFiltering}},
+				{Binding: 4, Texture: wgpu.TextureBindingLayout{SampleType: wgpu.TextureSampleTypeFloat}},
+				{Binding: 5, Sampler: wgpu.SamplerBindingLayout{Type: wgpu.SamplerBindingTypeFiltering}},
+			},
+		}
+
+		fragMock := shader_mocks.NewMockShader(suite.T())
+		fragMock.EXPECT().BindGroupLayoutDescriptor(2).Return(fullDescriptor).Once()
+
+		provider := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		provider.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		provider.EXPECT().TextureView(0).Return(&wgpu.TextureView{}).Once()
+		provider.EXPECT().Sampler(1).Return(&wgpu.Sampler{}).Once()
+		provider.EXPECT().TextureView(2).Return(&wgpu.TextureView{}).Once()
+		provider.EXPECT().Sampler(3).Return(&wgpu.Sampler{}).Once()
+		provider.EXPECT().TextureView(4).Return(&wgpu.TextureView{}).Once()
+		provider.EXPECT().Sampler(5).Return(&wgpu.Sampler{}).Once()
+
+		customSampler := &common.SamplerStagingData{MagFilter: wgpu.FilterModeNearest}
+		mat := material.NewMaterial(
+			material.WithName("successmat"),
+			material.WithDiffuseTexture(&common.ImportedTexture{Path: validTexPath}),
+			material.WithMetallicRoughnessTexture(&common.ImportedTexture{Path: validTexPath, SamplerData: customSampler}),
+		)
+		mat.InitializeParamsTarget(provider, 6)
+
+		suite.rendererMock.EXPECT().InitTextureView(provider, 0, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitSampler(provider, 1, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitTextureView(provider, 2, mock.MatchedBy(func(staging common.TextureStagingData) bool {
+			return staging.Linear && len(staging.Pixels) == 4 &&
+				staging.Pixels[0] == 128 && staging.Pixels[1] == 128 && staging.Pixels[2] == 255 && staging.Pixels[3] == 255
+		})).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitSampler(provider, 3, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitTextureView(provider, 4, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitSampler(provider, 5, mock.MatchedBy(func(staging common.SamplerStagingData) bool {
+			return staging.MagFilter == wgpu.FilterModeNearest
+		})).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(provider, mock.Anything, mock.MatchedBy(func(m map[int]wgpu.BufferUsage) bool { return m == nil }), mock.MatchedBy(func(overrides map[int]uint64) bool {
+			return overrides[6] == uint64((&material.GPUMaterialParams{}).Size())
+		})).Return(nil).Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Once()
+
+		suite.scene.materialGPUStates[mat] = &materialGPUState{
+			fragmentShader: fragMock,
+			groups: []materialGroupGPUState{{
+				groupIdx: 2,
+				provider: provider,
+				bindingRoles: map[int]shader.AnnotationArg{
+					0: shader.AnnotationArgDiffuseTexture,
+					1: shader.AnnotationArgDiffuseSampler,
+					2: shader.AnnotationArgNormalTexture,
+					3: shader.AnnotationArgNormalSampler,
+					4: shader.AnnotationArgMetallicRoughnessTexture,
+					5: shader.AnnotationArgMetallicRoughnessSampler,
+				},
+				paramsBinding: 6,
+			}},
+		}
+
+		suite.NoError(suite.scene.refreshMaterialTextures(mat))
+	})
+}
+
+func (suite *sceneImplTest) TestFallbackTextureStaging() {
+	suite.Run("diffuse role falls back to opaque white non-linear", func() {
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		staging := fallbackTextureStaging(shader.AnnotationArgDiffuseTexture, matMock)
+		suite.Equal([]byte{255, 255, 255, 255}, staging.Pixels)
+		suite.Equal(uint32(1), staging.Width)
+		suite.Equal(uint32(1), staging.Height)
+		suite.False(staging.Linear)
+	})
+
+	suite.Run("normal role falls back to flat tangent-space normal with linear color", func() {
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		staging := fallbackTextureStaging(shader.AnnotationArgNormalTexture, matMock)
+		suite.Equal([]byte{128, 128, 255, 255}, staging.Pixels)
+		suite.True(staging.Linear)
+	})
+
+	suite.Run("metallic roughness role encodes scalar roughness and metallic bytes", func() {
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().Roughness().Return(float32(0.8)).Once()
+		matMock.EXPECT().Metallic().Return(float32(0.2)).Once()
+		staging := fallbackTextureStaging(shader.AnnotationArgMetallicRoughnessTexture, matMock)
+		suite.Equal([]byte{0, 204, 51, 255}, staging.Pixels)
+		suite.True(staging.Linear)
+	})
+
+	suite.Run("unknown role falls back to opaque white non-linear", func() {
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		staging := fallbackTextureStaging(shader.AnnotationArg("unknown"), matMock)
+		suite.Equal([]byte{255, 255, 255, 255}, staging.Pixels)
+		suite.False(staging.Linear)
+	})
+}
+
+func (suite *sceneImplTest) TestReleaseMaterialGPUResources() {
+	suite.Run("nil bind group and empty maps are safe no-ops", func() {
+		suite.NotPanics(func() {
+			releaseMaterialGPUResources(nil, nil, nil)
+		})
+	})
+
+	suite.Run("nil texture views and samplers are skipped", func() {
+		bindGroup := &wgpu.BindGroup{}
+		views := map[int]*wgpu.TextureView{0: nil, 1: nil}
+		samplers := map[int]*wgpu.Sampler{0: nil, 1: nil}
+		suite.NotPanics(func() {
+			releaseMaterialGPUResources(bindGroup, views, samplers)
+		})
+	})
+
+	suite.Run("duplicate pointers are released once and distinct pointers are released", func() {
+		sharedView := &wgpu.TextureView{}
+		distinctView := &wgpu.TextureView{}
+		sharedSampler := &wgpu.Sampler{}
+		distinctSampler := &wgpu.Sampler{}
+		bindGroup := &wgpu.BindGroup{}
+		views := map[int]*wgpu.TextureView{0: sharedView, 1: sharedView, 2: distinctView}
+		samplers := map[int]*wgpu.Sampler{0: sharedSampler, 1: sharedSampler, 2: distinctSampler}
+		suite.NotPanics(func() {
+			releaseMaterialGPUResources(bindGroup, views, samplers)
+		})
+	})
+}
+
+// panicValue runs fn and returns the recovered panic value, or nil when fn does
+// not panic. It is used to assert panic messages without relying on exact-value
+// matchers.
+func panicValue(fn func()) (recovered any) {
+	defer func() {
+		recovered = recover()
+	}()
+	fn()
+	return nil
+}
+
+func (suite *sceneImplTest) TestInitFluidRefractionTextures() {
+	suite.Run("returns early when screen dimensions are non-positive", func() {
+		suite.scene.initFluidRefractionTextures()
+		suite.Nil(suite.scene.fluidRefractionColorView)
+		suite.Nil(suite.scene.fluidRefractionColorTex)
+		suite.Nil(suite.scene.fluidRefractionDepthView)
+		suite.Nil(suite.scene.fluidRefractionDepthTex)
+	})
+
+	suite.Run("returns early when renderer is nil", func() {
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		suite.scene.r = nil
+		suite.scene.initFluidRefractionTextures()
+		suite.Nil(suite.scene.fluidRefractionColorView)
+		suite.Nil(suite.scene.fluidRefractionColorTex)
+		suite.Nil(suite.scene.fluidRefractionDepthView)
+		suite.Nil(suite.scene.fluidRefractionDepthTex)
+	})
+
+	suite.Run("assigns color and depth views and textures", func() {
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		colorView := &wgpu.TextureView{}
+		colorTex := &wgpu.Texture{}
+		depthView := &wgpu.TextureView{}
+		depthTex := &wgpu.Texture{}
+		suite.rendererMock.EXPECT().CreateCompositionTextures(800, 600, uint32(1)).
+			Return(colorView, colorTex, nil, nil, depthView, depthTex).Once()
+
+		suite.scene.initFluidRefractionTextures()
+
+		suite.Same(colorView, suite.scene.fluidRefractionColorView)
+		suite.Same(colorTex, suite.scene.fluidRefractionColorTex)
+		suite.Same(depthView, suite.scene.fluidRefractionDepthView)
+		suite.Same(depthTex, suite.scene.fluidRefractionDepthTex)
+	})
+}
+
+func (suite *sceneImplTest) TestUpdateFluidRefractionParams() {
+	vp := [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}
+
+	makeBase := func() (*light_mocks.MockLightingHandler, *composition_mocks.MockHandler, *bgp_mocks.MockBindGroupProvider, *wgpu.Buffer) {
+		lh := light_mocks.NewMockLightingHandler(suite.T())
+		comp := composition_mocks.NewMockHandler(suite.T())
+		ssaoBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		paramBuf := &wgpu.Buffer{}
+		suite.scene.lightHandler = lh
+		suite.scene.compositionHandler = comp
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		suite.scene.fluidRefractionColorTex = &wgpu.Texture{}
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		return lh, comp, ssaoBGP, paramBuf
+	}
+
+	suite.Run("returns early when light handler is nil", func() {
+		makeBase()
+		suite.scene.lightHandler = nil
+		suite.NotPanics(func() { suite.scene.updateFluidRefractionParams(vp) })
+	})
+
+	suite.Run("returns early when composition handler is nil", func() {
+		makeBase()
+		suite.scene.compositionHandler = nil
+		suite.NotPanics(func() { suite.scene.updateFluidRefractionParams(vp) })
+	})
+
+	suite.Run("returns early when composition is disabled", func() {
+		_, comp, _, _ := makeBase()
+		comp.EXPECT().Enabled().Return(false).Once()
+		suite.NotPanics(func() { suite.scene.updateFluidRefractionParams(vp) })
+	})
+
+	suite.Run("returns early when refraction color texture is nil", func() {
+		_, comp, _, _ := makeBase()
+		comp.EXPECT().Enabled().Return(true).Once()
+		suite.scene.fluidRefractionColorTex = nil
+		suite.NotPanics(func() { suite.scene.updateFluidRefractionParams(vp) })
+	})
+
+	suite.Run("returns early when refraction depth texture is nil", func() {
+		_, comp, _, _ := makeBase()
+		comp.EXPECT().Enabled().Return(true).Once()
+		suite.scene.fluidRefractionDepthTex = nil
+		suite.NotPanics(func() { suite.scene.updateFluidRefractionParams(vp) })
+	})
+
+	suite.Run("returns early when ssao lit bind group is nil", func() {
+		lh, comp, _, _ := makeBase()
+		comp.EXPECT().Enabled().Return(true).Once()
+		lh.EXPECT().Bgp("ssao_lit").Return(nil).Once()
+		suite.NotPanics(func() { suite.scene.updateFluidRefractionParams(vp) })
+	})
+
+	suite.Run("returns early when ssao lit param buffer is nil", func() {
+		lh, comp, ssaoBGP, _ := makeBase()
+		comp.EXPECT().Enabled().Return(true).Once()
+		lh.EXPECT().Bgp("ssao_lit").Return(ssaoBGP).Once()
+		ssaoBGP.EXPECT().Buffer(6).Return(nil).Once()
+		suite.NotPanics(func() { suite.scene.updateFluidRefractionParams(vp) })
+	})
+
+	suite.Run("writes marshaled refraction params", func() {
+		lh, comp, ssaoBGP, paramBuf := makeBase()
+		comp.EXPECT().Enabled().Return(true).Once()
+		lh.EXPECT().Bgp("ssao_lit").Return(ssaoBGP).Once()
+		ssaoBGP.EXPECT().Buffer(6).Return(paramBuf).Once()
+		suite.rendererMock.EXPECT().WriteRawBuffer(paramBuf, uint64(0), mock.MatchedBy(func(data []byte) bool {
+			if len(data) != 96 {
+				return false
+			}
+			enabled := math.Float32frombits(binary.LittleEndian.Uint32(data[88:92]))
+			minThickness := math.Float32frombits(binary.LittleEndian.Uint32(data[92:96]))
+			return enabled == 1.0 && minThickness == 3.75
+		})).Return().Once()
+
+		suite.scene.updateFluidRefractionParams(vp)
+	})
+}
+
+func (suite *sceneImplTest) TestRebindFluidSSAOLit() {
+	makeReady := func() (*light_mocks.MockLightingHandler, *shader_mocks.MockShader, *bgp_mocks.MockBindGroupProvider) {
+		lh := light_mocks.NewMockLightingHandler(suite.T())
+		frag := shader_mocks.NewMockShader(suite.T())
+		ssaoBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.lightHandler = lh
+		suite.scene.fluidRefractionColorView = &wgpu.TextureView{}
+		suite.scene.fluidRefractionDepthView = &wgpu.TextureView{}
+		return lh, frag, ssaoBGP
+	}
+
+	suite.Run("returns early when light handler is nil", func() {
+		_, frag, _ := makeReady()
+		suite.scene.lightHandler = nil
+		suite.NotPanics(func() { suite.scene.rebindFluidSSAOLit(frag) })
+	})
+
+	suite.Run("returns early when lit fragment shader is nil", func() {
+		makeReady()
+		suite.NotPanics(func() { suite.scene.rebindFluidSSAOLit(nil) })
+	})
+
+	suite.Run("returns early when refraction color view is nil", func() {
+		_, frag, _ := makeReady()
+		suite.scene.fluidRefractionColorView = nil
+		suite.NotPanics(func() { suite.scene.rebindFluidSSAOLit(frag) })
+	})
+
+	suite.Run("returns early when refraction depth view is nil", func() {
+		_, frag, _ := makeReady()
+		suite.scene.fluidRefractionDepthView = nil
+		suite.NotPanics(func() { suite.scene.rebindFluidSSAOLit(frag) })
+	})
+
+	suite.Run("returns early when ssao lit bind group is nil", func() {
+		lh, frag, _ := makeReady()
+		lh.EXPECT().Bgp("ssao_lit").Return(nil).Once()
+		suite.NotPanics(func() { suite.scene.rebindFluidSSAOLit(frag) })
+	})
+
+	suite.Run("binds texture views and rebinds ssao lit bind group", func() {
+		lh, frag, ssaoBGP := makeReady()
+		colorView := suite.scene.fluidRefractionColorView
+		depthView := suite.scene.fluidRefractionDepthView
+		desc := wgpu.BindGroupLayoutDescriptor{}
+		lh.EXPECT().Bgp("ssao_lit").Return(ssaoBGP).Once()
+		ssaoBGP.EXPECT().SetTextureView(4, colorView).Return().Once()
+		ssaoBGP.EXPECT().SetTextureView(5, depthView).Return().Once()
+		frag.EXPECT().BindGroupLayoutDescriptor(6).Return(desc).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(ssaoBGP, desc, mock.Anything, mock.Anything).Return(nil).Once()
+
+		suite.NotPanics(func() { suite.scene.rebindFluidSSAOLit(frag) })
+	})
+
+	suite.Run("panics when ssao lit rebind fails", func() {
+		lh, frag, ssaoBGP := makeReady()
+		desc := wgpu.BindGroupLayoutDescriptor{}
+		lh.EXPECT().Bgp("ssao_lit").Return(ssaoBGP).Once()
+		ssaoBGP.EXPECT().SetTextureView(mock.Anything, mock.Anything).Return().Maybe()
+		frag.EXPECT().BindGroupLayoutDescriptor(6).Return(desc).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(ssaoBGP, desc, mock.Anything, mock.Anything).Return(errors.New("rebind err")).Once()
+
+		pv := panicValue(func() { suite.scene.rebindFluidSSAOLit(frag) })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "scene: failed to rebind fluid SSAO lit bind group:")
+	})
+}
+
+func (suite *sceneImplTest) TestDrawFluidGBuffer() {
+	makeReady := func() *fluidDrawSetup {
+		st := &fluidDrawSetup{
+			flu:         fluid_mocks.NewMockFluid(suite.T()),
+			buffersBGP:  bgp_mocks.NewMockBindGroupProvider(suite.T()),
+			meshBGP:     bind_group_provider.NewBindGroupProvider("surface_mesh"),
+			cam:         camera_mocks.NewMockCamera(suite.T()),
+			cameraBGP:   bind_group_provider.NewBindGroupProvider("camera"),
+			mat:         material_mocks.NewMockMaterial(suite.T()),
+			matBGP:      bind_group_provider.NewBindGroupProvider("material"),
+			gb:          gbuffer_mocks.NewMockGBufferHandler(suite.T()),
+			indirect:    &wgpu.Buffer{},
+			instanceBGP: bind_group_provider.NewBindGroupProvider("instance"),
+		}
+		st.toggle = &fluidDrawToggle{MockFluid: st.flu, drawEnabled: true}
+		suite.scene.fluidHandler = st.toggle
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceMaterial = st.mat
+		suite.scene.fluidSurfaceInstanceBGP = st.instanceBGP
+		suite.scene.gBufferHandler = st.gb
+		suite.scene.cam = st.cam
+		return st
+	}
+
+	expectFetches := func(st *fluidDrawSetup, cameraBGP, matBGP, meshBGP bind_group_provider.BindGroupProvider, indirect *wgpu.Buffer, buffersTimes int) {
+		st.cam.EXPECT().BindGroupProvider().Return(cameraBGP).Once()
+		st.mat.EXPECT().BindGroupProvider().Return(matBGP).Once()
+		st.flu.EXPECT().SurfaceMeshProvider().Return(meshBGP).Once()
+		st.flu.EXPECT().Buffers().Return(st.buffersBGP).Times(buffersTimes)
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirect).Return(indirect).Once()
+	}
+
+	suite.Run("returns early when fluid handler is nil", func() {
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when fluid is not initialized", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when surface material is nil", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.scene.fluidInitialized = true
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when instance bind group is nil", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceMaterial = material_mocks.NewMockMaterial(suite.T())
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when surface draw is disabled", func() {
+		st := makeReady()
+		st.toggle.drawEnabled = false
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when gbuffer handler is nil", func() {
+		makeReady()
+		suite.scene.gBufferHandler = nil
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when gbuffer is disabled", func() {
+		st := makeReady()
+		st.gb.EXPECT().Enabled().Return(false).Once()
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when static pipeline key is empty", func() {
+		st := makeReady()
+		st.gb.EXPECT().Enabled().Return(true).Once()
+		st.gb.EXPECT().PipelineKey("static").Return("").Once()
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when camera bind group is nil", func() {
+		st := makeReady()
+		st.gb.EXPECT().Enabled().Return(true).Once()
+		st.gb.EXPECT().PipelineKey("static").Return("gb_static").Once()
+		expectFetches(st, nil, st.matBGP, st.meshBGP, st.indirect, 1)
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when material bind group is nil", func() {
+		st := makeReady()
+		st.gb.EXPECT().Enabled().Return(true).Once()
+		st.gb.EXPECT().PipelineKey("static").Return("gb_static").Once()
+		expectFetches(st, st.cameraBGP, nil, st.meshBGP, st.indirect, 1)
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when surface mesh is nil", func() {
+		st := makeReady()
+		st.gb.EXPECT().Enabled().Return(true).Once()
+		st.gb.EXPECT().PipelineKey("static").Return("gb_static").Once()
+		expectFetches(st, st.cameraBGP, st.matBGP, nil, st.indirect, 1)
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("returns early when indirect buffer is nil", func() {
+		st := makeReady()
+		st.gb.EXPECT().Enabled().Return(true).Once()
+		st.gb.EXPECT().PipelineKey("static").Return("gb_static").Once()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.meshBGP, nil, 1)
+		suite.NotPanics(func() { suite.scene.drawFluidGBuffer() })
+	})
+
+	suite.Run("issues gbuffer draw call for the main indirect buffer", func() {
+		st := makeReady()
+		st.gb.EXPECT().Enabled().Return(true).Once()
+		st.gb.EXPECT().PipelineKey("static").Return("gb_static").Once()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.meshBGP, st.indirect, 1)
+		suite.rendererMock.EXPECT().GBufferDrawCallIndirect("gb_static", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.scene.drawFluidGBuffer()
+	})
+
+	suite.Run("air material with nil air indirect issues only the main draw call", func() {
+		st := makeReady()
+		suite.scene.fluidSurfaceAirMaterial = material_mocks.NewMockMaterial(suite.T())
+		st.gb.EXPECT().Enabled().Return(true).Once()
+		st.gb.EXPECT().PipelineKey("static").Return("gb_static").Once()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.meshBGP, st.indirect, 2)
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(nil).Once()
+		suite.rendererMock.EXPECT().GBufferDrawCallIndirect("gb_static", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.scene.drawFluidGBuffer()
+	})
+
+	suite.Run("air material with air indirect issues two draw calls", func() {
+		st := makeReady()
+		suite.scene.fluidSurfaceAirMaterial = material_mocks.NewMockMaterial(suite.T())
+		airIndirect := &wgpu.Buffer{}
+		st.gb.EXPECT().Enabled().Return(true).Once()
+		st.gb.EXPECT().PipelineKey("static").Return("gb_static").Once()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.meshBGP, st.indirect, 2)
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(airIndirect).Once()
+		suite.rendererMock.EXPECT().GBufferDrawCallIndirect("gb_static", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().GBufferDrawCallIndirect("gb_static", st.meshBGP, airIndirect, mock.Anything).Return(nil).Once()
+
+		suite.scene.drawFluidGBuffer()
+	})
+}
+
+func (suite *sceneImplTest) TestDrawFluidForward() {
+	makeReady := func() *fluidForwardSetup {
+		st := &fluidForwardSetup{
+			flu:            fluid_mocks.NewMockFluid(suite.T()),
+			buffersBGP:     bgp_mocks.NewMockBindGroupProvider(suite.T()),
+			meshBGP:        bind_group_provider.NewBindGroupProvider("surface_mesh"),
+			cam:            camera_mocks.NewMockCamera(suite.T()),
+			cameraBGP:      bind_group_provider.NewBindGroupProvider("camera"),
+			mat:            material_mocks.NewMockMaterial(suite.T()),
+			matBGP:         bind_group_provider.NewBindGroupProvider("material"),
+			lh:             light_mocks.NewMockLightingHandler(suite.T()),
+			sh:             light_mocks.NewMockShadowHandler(suite.T()),
+			lightsBGP:      bind_group_provider.NewBindGroupProvider("lights"),
+			shadowBGP:      bind_group_provider.NewBindGroupProvider("shadow"),
+			tilesBGP:       bind_group_provider.NewBindGroupProvider("tiles"),
+			ssaoBGP:        bind_group_provider.NewBindGroupProvider("ssao"),
+			indirect:       &wgpu.Buffer{},
+			instanceBGP:    bind_group_provider.NewBindGroupProvider("instance"),
+			prepassPoolBGP: bind_group_provider.NewBindGroupProvider("prepass_pool"),
+		}
+		st.toggle = &fluidDrawToggle{MockFluid: st.flu, drawEnabled: true}
+		suite.scene.fluidHandler = st.toggle
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceMaterial = st.mat
+		suite.scene.fluidSurfaceInstanceBGP = st.instanceBGP
+		suite.scene.fluidSurfaceLitKey = "fluid_surface_lit"
+		suite.scene.fluidSurfacePrepassKey = "fluid_surface_prepass"
+		suite.scene.fluidSurfacePrepassPoolBGP = st.prepassPoolBGP
+		suite.scene.cam = st.cam
+		suite.scene.lightHandler = st.lh
+		suite.scene.name = "test-scene"
+		return st
+	}
+
+	expectFetches := func(st *fluidForwardSetup, cameraBGP, matBGP, lightsBGP, shadowBGP, tilesBGP, ssaoBGP, meshBGP bind_group_provider.BindGroupProvider, indirect *wgpu.Buffer, buffersTimes int) {
+		st.lh.EXPECT().Enabled().Return(true).Once()
+		st.lh.EXPECT().ShadowHandler().Return(st.sh).Once()
+		st.cam.EXPECT().BindGroupProvider().Return(cameraBGP).Once()
+		st.mat.EXPECT().BindGroupProvider().Return(matBGP).Once()
+		st.lh.EXPECT().Bgp("lights").Return(lightsBGP).Once()
+		st.sh.EXPECT().Bgp("csm_shadow_lit").Return(shadowBGP).Once()
+		st.lh.EXPECT().Bgp("tile_lit").Return(tilesBGP).Once()
+		st.lh.EXPECT().Bgp("ssao_lit").Return(ssaoBGP).Once()
+		st.flu.EXPECT().SurfaceMeshProvider().Return(meshBGP).Once()
+		st.flu.EXPECT().Buffers().Return(st.buffersBGP).Times(buffersTimes)
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirect).Return(indirect).Once()
+	}
+
+	suite.Run("returns nil when fluid handler is nil", func() {
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when fluid is not initialized", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when surface material is nil", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.scene.fluidInitialized = true
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when instance bind group is nil", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceMaterial = material_mocks.NewMockMaterial(suite.T())
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when lit key is empty", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceMaterial = material_mocks.NewMockMaterial(suite.T())
+		suite.scene.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when prepass key is empty", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceMaterial = material_mocks.NewMockMaterial(suite.T())
+		suite.scene.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		suite.scene.fluidSurfaceLitKey = "fluid_surface_lit"
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when prepass pool bind group is nil", func() {
+		suite.scene.fluidHandler = fluid_mocks.NewMockFluid(suite.T())
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceMaterial = material_mocks.NewMockMaterial(suite.T())
+		suite.scene.fluidSurfaceInstanceBGP = bind_group_provider.NewBindGroupProvider("instance")
+		suite.scene.fluidSurfaceLitKey = "fluid_surface_lit"
+		suite.scene.fluidSurfacePrepassKey = "fluid_surface_prepass"
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when air material set but air prepass bind group is nil", func() {
+		makeReady()
+		suite.scene.fluidSurfaceAirMaterial = material_mocks.NewMockMaterial(suite.T())
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when surface draw is disabled", func() {
+		st := makeReady()
+		st.toggle.drawEnabled = false
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when light handler is nil", func() {
+		makeReady()
+		suite.scene.lightHandler = nil
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when lighting is disabled", func() {
+		st := makeReady()
+		st.lh.EXPECT().Enabled().Return(false).Once()
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when shadow handler is nil", func() {
+		st := makeReady()
+		st.lh.EXPECT().Enabled().Return(true).Once()
+		st.lh.EXPECT().ShadowHandler().Return(nil).Once()
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when camera bind group is nil", func() {
+		st := makeReady()
+		expectFetches(st, nil, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when material bind group is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, nil, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when lights bind group is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, nil, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when shadow bind group is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, nil, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when tiles bind group is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, nil, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when ssao bind group is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, nil, st.meshBGP, st.indirect, 1)
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when surface mesh is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, nil, st.indirect, 1)
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("returns nil when indirect buffer is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, nil, 1)
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("draws prepass and lit passes", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("prepass draw call error is wrapped", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(errors.New("prepass boom")).Once()
+
+		err := suite.scene.drawFluidForward()
+		suite.Error(err)
+		suite.Contains(err.Error(), `fluid depth prepass failed in scene "test-scene"`)
+		suite.Contains(err.Error(), "prepass boom")
+	})
+
+	suite.Run("lit draw call error is wrapped", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(errors.New("lit boom")).Once()
+
+		err := suite.scene.drawFluidForward()
+		suite.Error(err)
+		suite.Contains(err.Error(), `fluid draw call failed in scene "test-scene"`)
+		suite.Contains(err.Error(), "lit boom")
+	})
+
+	suite.Run("snapshots hdr textures when composition is enabled", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		comp := composition_mocks.NewMockHandler(suite.T())
+		hdrTex := &wgpu.Texture{}
+		suite.scene.compositionHandler = comp
+		suite.scene.fluidRefractionColorTex = &wgpu.Texture{}
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		comp.EXPECT().Enabled().Return(true).Maybe()
+		comp.EXPECT().HDRTexture().Return(hdrTex).Maybe()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+		sr.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		sr.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+		suite.Equal(1, sr.snapshotCalls)
+		suite.Same(hdrTex, sr.lastSrc)
+		suite.Same(suite.scene.fluidRefractionColorTex, sr.lastDst)
+		suite.Equal(uint32(800), sr.lastWidth)
+		suite.Equal(uint32(600), sr.lastHeight)
+	})
+
+	suite.Run("snapshot skipped when composition is disabled", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		comp := composition_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = comp
+		suite.scene.fluidRefractionColorTex = &wgpu.Texture{}
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		comp.EXPECT().Enabled().Return(false).Maybe()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+		sr.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		sr.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+		suite.Equal(0, sr.snapshotCalls)
+	})
+
+	suite.Run("snapshot skipped when hdr texture is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		comp := composition_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = comp
+		suite.scene.fluidRefractionColorTex = &wgpu.Texture{}
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		comp.EXPECT().Enabled().Return(true).Maybe()
+		comp.EXPECT().HDRTexture().Return(nil).Maybe()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+		sr.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		sr.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+		suite.Equal(0, sr.snapshotCalls)
+	})
+
+	suite.Run("snapshot skipped when depth texture is nil", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		comp := composition_mocks.NewMockHandler(suite.T())
+		hdrTex := &wgpu.Texture{}
+		suite.scene.compositionHandler = comp
+		suite.scene.fluidRefractionColorTex = &wgpu.Texture{}
+		suite.scene.fluidRefractionDepthTex = nil
+		comp.EXPECT().Enabled().Return(true).Maybe()
+		comp.EXPECT().HDRTexture().Return(hdrTex).Maybe()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+		sr.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		sr.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+		suite.Equal(0, sr.snapshotCalls)
+	})
+
+	suite.Run("field forward refreshes snapshot", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		comp := composition_mocks.NewMockHandler(suite.T())
+		hdrTex := &wgpu.Texture{}
+		suite.scene.compositionHandler = comp
+		suite.scene.fluidRefractionColorTex = &wgpu.Texture{}
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		comp.EXPECT().Enabled().Return(true).Maybe()
+		comp.EXPECT().HDRTexture().Return(hdrTex).Maybe()
+		suite.scene.fluidFieldHandler = fluid.NewFluidField()
+		suite.scene.fluidFieldInitialized = true
+		suite.scene.fluidFieldMaterial = material.NewMaterial()
+		suite.scene.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+		sr.EXPECT().DrawCall("fluid_surface_prepass", mock.Anything, uint32(1), mock.Anything).Return(nil).Once()
+		sr.EXPECT().DrawCall("fluid_surface_lit", mock.Anything, uint32(1), mock.Anything).Return(nil).Once()
+		sr.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		sr.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+		suite.Equal(2, sr.snapshotCalls)
+	})
+
+	suite.Run("air material refreshes snapshot", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 2)
+		comp := composition_mocks.NewMockHandler(suite.T())
+		hdrTex := &wgpu.Texture{}
+		suite.scene.compositionHandler = comp
+		suite.scene.fluidRefractionColorTex = &wgpu.Texture{}
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		comp.EXPECT().Enabled().Return(true).Maybe()
+		comp.EXPECT().HDRTexture().Return(hdrTex).Maybe()
+		airMat := material_mocks.NewMockMaterial(suite.T())
+		suite.scene.fluidSurfaceAirMaterial = airMat
+		suite.scene.fluidSurfacePrepassAirBGP = bind_group_provider.NewBindGroupProvider("air_prepass")
+		airMat.EXPECT().BindGroupProvider().Return(bind_group_provider.NewBindGroupProvider("air_material")).Once()
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(nil).Once()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+		sr.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		sr.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+		suite.Equal(2, sr.snapshotCalls)
+	})
+
+	suite.Run("field forward success then surface draws", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.scene.fluidFieldHandler = fluid.NewFluidField()
+		suite.scene.fluidFieldInitialized = true
+		suite.scene.fluidFieldMaterial = material.NewMaterial()
+		suite.scene.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+		suite.rendererMock.EXPECT().DrawCall("fluid_surface_prepass", mock.Anything, uint32(1), mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCall("fluid_surface_lit", mock.Anything, uint32(1), mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("field forward error propagates", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 1)
+		suite.scene.fluidFieldHandler = fluid.NewFluidField()
+		suite.scene.fluidFieldInitialized = true
+		suite.scene.fluidFieldMaterial = material.NewMaterial()
+		suite.scene.fluidFieldPrepassBGP = bind_group_provider.NewBindGroupProvider("prepass")
+		suite.rendererMock.EXPECT().DrawCall("fluid_surface_prepass", mock.Anything, uint32(1), mock.Anything).Return(errors.New("field prepass boom")).Once()
+
+		err := suite.scene.drawFluidForward()
+		suite.Error(err)
+		suite.Contains(err.Error(), `fluid field depth prepass failed in scene "test-scene"`)
+		suite.Contains(err.Error(), "field prepass boom")
+	})
+
+	suite.Run("air material success issues four draw calls", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 2)
+		airMat := material_mocks.NewMockMaterial(suite.T())
+		airBGP := bind_group_provider.NewBindGroupProvider("air_material")
+		airIndirect := &wgpu.Buffer{}
+		suite.scene.fluidSurfaceAirMaterial = airMat
+		suite.scene.fluidSurfacePrepassAirBGP = bind_group_provider.NewBindGroupProvider("air_prepass")
+		airMat.EXPECT().BindGroupProvider().Return(airBGP).Once()
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(airIndirect).Once()
+
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, airIndirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, airIndirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("air material with nil air indirect skips air passes", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 2)
+		airMat := material_mocks.NewMockMaterial(suite.T())
+		airBGP := bind_group_provider.NewBindGroupProvider("air_material")
+		suite.scene.fluidSurfaceAirMaterial = airMat
+		suite.scene.fluidSurfacePrepassAirBGP = bind_group_provider.NewBindGroupProvider("air_prepass")
+		airMat.EXPECT().BindGroupProvider().Return(airBGP).Once()
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(nil).Once()
+
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+
+		suite.NoError(suite.scene.drawFluidForward())
+	})
+
+	suite.Run("air prepass draw call error is wrapped", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 2)
+		airMat := material_mocks.NewMockMaterial(suite.T())
+		airBGP := bind_group_provider.NewBindGroupProvider("air_material")
+		airIndirect := &wgpu.Buffer{}
+		suite.scene.fluidSurfaceAirMaterial = airMat
+		suite.scene.fluidSurfacePrepassAirBGP = bind_group_provider.NewBindGroupProvider("air_prepass")
+		airMat.EXPECT().BindGroupProvider().Return(airBGP).Once()
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(airIndirect).Once()
+
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, airIndirect, mock.Anything).Return(errors.New("air prepass boom")).Once()
+
+		err := suite.scene.drawFluidForward()
+		suite.Error(err)
+		suite.Contains(err.Error(), `fluid air depth prepass failed in scene "test-scene"`)
+		suite.Contains(err.Error(), "air prepass boom")
+	})
+
+	suite.Run("air lit draw call error is wrapped", func() {
+		st := makeReady()
+		expectFetches(st, st.cameraBGP, st.matBGP, st.lightsBGP, st.shadowBGP, st.tilesBGP, st.ssaoBGP, st.meshBGP, st.indirect, 2)
+		airMat := material_mocks.NewMockMaterial(suite.T())
+		airBGP := bind_group_provider.NewBindGroupProvider("air_material")
+		airIndirect := &wgpu.Buffer{}
+		suite.scene.fluidSurfaceAirMaterial = airMat
+		suite.scene.fluidSurfacePrepassAirBGP = bind_group_provider.NewBindGroupProvider("air_prepass")
+		airMat.EXPECT().BindGroupProvider().Return(airBGP).Once()
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(airIndirect).Once()
+
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, st.indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, airIndirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_lit", st.meshBGP, airIndirect, mock.Anything).Return(errors.New("air lit boom")).Once()
+
+		err := suite.scene.drawFluidForward()
+		suite.Error(err)
+		suite.Contains(err.Error(), `fluid air draw call failed in scene "test-scene"`)
+		suite.Contains(err.Error(), "air lit boom")
+	})
+}
+
+func (suite *sceneImplTest) TestDrawFluidShadow() {
+	makeReady := func() (*fluidDrawToggle, *bgp_mocks.MockBindGroupProvider, bind_group_provider.BindGroupProvider, *light_mocks.MockLightingHandler, bind_group_provider.BindGroupProvider, *wgpu.Buffer) {
+		flu := fluid_mocks.NewMockFluid(suite.T())
+		buffersBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		meshBGP := bind_group_provider.NewBindGroupProvider("surface_mesh")
+		toggle := &fluidDrawToggle{MockFluid: flu, drawEnabled: true}
+		lh := light_mocks.NewMockLightingHandler(suite.T())
+		targetBGP := bind_group_provider.NewBindGroupProvider("target")
+		indirect := &wgpu.Buffer{}
+		suite.scene.fluidHandler = toggle
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceShadowBGP = bind_group_provider.NewBindGroupProvider("shadow_instance")
+		suite.scene.fluidSurfaceShadowKey = "fluid_shadow_key"
+		suite.scene.lightHandler = lh
+		return toggle, buffersBGP, meshBGP, lh, targetBGP, indirect
+	}
+
+	suite.Run("returns early when target bind group is nil", func() {
+		makeReady()
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(nil) })
+	})
+
+	suite.Run("returns early when fluid handler is nil", func() {
+		_, _, _, _, targetBGP, _ := makeReady()
+		suite.scene.fluidHandler = nil
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("returns early when fluid is not initialized", func() {
+		_, _, _, _, targetBGP, _ := makeReady()
+		suite.scene.fluidInitialized = false
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("returns early when shadow bind group is nil", func() {
+		_, _, _, _, targetBGP, _ := makeReady()
+		suite.scene.fluidSurfaceShadowBGP = nil
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("returns early when surface draw is disabled", func() {
+		toggle, _, _, _, targetBGP, _ := makeReady()
+		toggle.drawEnabled = false
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("returns early when light handler is nil", func() {
+		_, _, _, _, targetBGP, _ := makeReady()
+		suite.scene.lightHandler = nil
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("returns early when lighting is disabled", func() {
+		_, _, _, lh, targetBGP, _ := makeReady()
+		lh.EXPECT().Enabled().Return(false).Once()
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("returns early when shadow pipeline key is empty", func() {
+		_, _, _, lh, targetBGP, _ := makeReady()
+		lh.EXPECT().Enabled().Return(true).Once()
+		suite.scene.fluidSurfaceShadowKey = ""
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("returns early when surface mesh is nil", func() {
+		flu, buffersBGP, _, lh, targetBGP, indirect := makeReady()
+		lh.EXPECT().Enabled().Return(true).Once()
+		flu.EXPECT().SurfaceMeshProvider().Return(nil).Once()
+		flu.EXPECT().Buffers().Return(buffersBGP).Once()
+		buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirect).Return(indirect).Once()
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("returns early when indirect buffer is nil", func() {
+		flu, buffersBGP, meshBGP, lh, targetBGP, _ := makeReady()
+		lh.EXPECT().Enabled().Return(true).Once()
+		flu.EXPECT().SurfaceMeshProvider().Return(meshBGP).Once()
+		flu.EXPECT().Buffers().Return(buffersBGP).Once()
+		buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirect).Return(nil).Once()
+		suite.NotPanics(func() { suite.scene.drawFluidShadow(targetBGP) })
+	})
+
+	suite.Run("issues shadow draw call with target and shadow bind groups", func() {
+		flu, buffersBGP, meshBGP, lh, targetBGP, indirect := makeReady()
+		lh.EXPECT().Enabled().Return(true).Once()
+		flu.EXPECT().SurfaceMeshProvider().Return(meshBGP).Once()
+		flu.EXPECT().Buffers().Return(buffersBGP).Once()
+		buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirect).Return(indirect).Once()
+		suite.rendererMock.EXPECT().ShadowDrawCallIndirect("fluid_shadow_key", meshBGP, indirect, mock.Anything).Return(nil).Once()
+
+		suite.scene.drawFluidShadow(targetBGP)
+	})
+
+	suite.Run("air material with nil air indirect issues only the main draw call", func() {
+		flu, buffersBGP, meshBGP, lh, targetBGP, indirect := makeReady()
+		suite.scene.fluidSurfaceAirMaterial = material_mocks.NewMockMaterial(suite.T())
+		lh.EXPECT().Enabled().Return(true).Once()
+		flu.EXPECT().SurfaceMeshProvider().Return(meshBGP).Once()
+		flu.EXPECT().Buffers().Return(buffersBGP).Twice()
+		buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirect).Return(indirect).Once()
+		buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(nil).Once()
+		suite.rendererMock.EXPECT().ShadowDrawCallIndirect("fluid_shadow_key", meshBGP, indirect, mock.Anything).Return(nil).Once()
+
+		suite.scene.drawFluidShadow(targetBGP)
+	})
+
+	suite.Run("air material with air indirect issues two draw calls", func() {
+		flu, buffersBGP, meshBGP, lh, targetBGP, indirect := makeReady()
+		suite.scene.fluidSurfaceAirMaterial = material_mocks.NewMockMaterial(suite.T())
+		airIndirect := &wgpu.Buffer{}
+		lh.EXPECT().Enabled().Return(true).Once()
+		flu.EXPECT().SurfaceMeshProvider().Return(meshBGP).Once()
+		flu.EXPECT().Buffers().Return(buffersBGP).Twice()
+		buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirect).Return(indirect).Once()
+		buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirectAir).Return(airIndirect).Once()
+		suite.rendererMock.EXPECT().ShadowDrawCallIndirect("fluid_shadow_key", meshBGP, indirect, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().ShadowDrawCallIndirect("fluid_shadow_key", meshBGP, airIndirect, mock.Anything).Return(nil).Once()
+
+		suite.scene.drawFluidShadow(targetBGP)
+	})
+}
+
+func (suite *sceneImplTest) TestInitFluid() {
+	makeFluid := func(level float32) *waveFluid {
+		return &waveFluid{Fluid: fluid.NewFluid(), level: level}
+	}
+
+	broadBase := func() {
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Maybe()
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+	}
+
+	broadMaterial := func() {
+		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	}
+
+	broadBGP := func() {
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	}
+
+	suite.Run("initializes surface without physics or air split", func() {
+		fl := makeFluid(0)
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(800, 600, uint32(1)).Return(&wgpu.TextureView{}, &wgpu.Texture{}, nil, nil, &wgpu.TextureView{}, &wgpu.Texture{}).Once()
+
+		suite.NotPanics(func() { suite.scene.initFluid() })
+
+		suite.True(suite.scene.fluidInitialized)
+		suite.NotNil(suite.scene.fluidSurfaceMaterial)
+		suite.Nil(suite.scene.fluidSurfaceAirMaterial)
+		suite.Nil(suite.scene.fluidSurfacePrepassAirBGP)
+		suite.NotNil(suite.scene.fluidSurfaceInstanceBGP)
+		suite.NotNil(suite.scene.fluidSurfaceShadowBGP)
+		suite.NotEmpty(suite.scene.fluidSurfaceShadowKey)
+		suite.NotEmpty(suite.scene.fluidSurfaceLitKey)
+		suite.NotEmpty(suite.scene.fluidSurfacePrepassKey)
+		suite.NotNil(suite.scene.fluidSurfacePrepassPoolBGP)
+		suite.NotNil(suite.scene.fluidRefractionColorView)
+		suite.NotNil(suite.scene.fluidRefractionColorTex)
+		suite.NotNil(suite.scene.fluidRefractionDepthView)
+		suite.NotNil(suite.scene.fluidRefractionDepthTex)
+	})
+
+	suite.Run("initializes air material split when wave level is positive", func() {
+		fl := makeFluid(1.5)
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.initFluid() })
+
+		suite.True(suite.scene.fluidInitialized)
+		suite.NotNil(suite.scene.fluidSurfaceAirMaterial)
+		suite.NotNil(suite.scene.fluidSurfacePrepassAirBGP)
+	})
+
+	suite.Run("coupling stage with nil physics buffers uses size overrides", func() {
+		fl := makeFluid(0)
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		ph := physics_mocks.NewMockPhysics(suite.T())
+		buffersBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.physicsHandler = ph
+		ph.EXPECT().SlotsPerCell().Return(uint32(16)).Maybe()
+		ph.EXPECT().BodyIdxMask().Return(uint32(0xFFFFFF)).Maybe()
+		ph.EXPECT().Buffers().Return(buffersBGP).Maybe()
+		buffersBGP.EXPECT().Buffer(0).Return(nil).Maybe()
+		buffersBGP.EXPECT().Buffer(1).Return(nil).Maybe()
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.initFluid() })
+
+		suite.True(suite.scene.fluidInitialized)
+		suite.NotEmpty(fl.PipelineKey("coupling"))
+	})
+
+	suite.Run("coupling stage with non-nil physics buffers binds rigid buffers", func() {
+		fl := makeFluid(0)
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		ph := physics_mocks.NewMockPhysics(suite.T())
+		buffersBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.physicsHandler = ph
+		ph.EXPECT().SlotsPerCell().Return(uint32(16)).Maybe()
+		ph.EXPECT().BodyIdxMask().Return(uint32(0xFFFFFF)).Maybe()
+		ph.EXPECT().Buffers().Return(buffersBGP).Maybe()
+		buffersBGP.EXPECT().Buffer(0).Return(&wgpu.Buffer{}).Maybe()
+		buffersBGP.EXPECT().Buffer(1).Return(&wgpu.Buffer{}).Maybe()
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.initFluid() })
+
+		suite.True(suite.scene.fluidInitialized)
+		suite.NotEmpty(fl.PipelineKey("coupling"))
+	})
+
+	suite.Run("coupling stage with body buffer and nil particle buffer uses particle size override", func() {
+		fl := makeFluid(0)
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		ph := physics_mocks.NewMockPhysics(suite.T())
+		buffersBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.physicsHandler = ph
+		ph.EXPECT().SlotsPerCell().Return(uint32(16)).Maybe()
+		ph.EXPECT().BodyIdxMask().Return(uint32(0xFFFFFF)).Maybe()
+		ph.EXPECT().Buffers().Return(buffersBGP).Maybe()
+		buffersBGP.EXPECT().Buffer(0).Return(&wgpu.Buffer{}).Maybe()
+		buffersBGP.EXPECT().Buffer(1).Return(nil).Maybe()
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.initFluid() })
+
+		suite.True(suite.scene.fluidInitialized)
+		suite.NotEmpty(fl.PipelineKey("coupling"))
+	})
+
+	suite.Run("clamps surface node count below one", func() {
+		fl := makeFluid(0)
+		zero := 0
+		fl.nodeCount = &zero
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.initFluid() })
+		suite.True(suite.scene.fluidInitialized)
+	})
+
+	suite.Run("clamps undersized buffer allocations", func() {
+		fl := makeFluid(0)
+		zero := 0
+		fl.maxParticles = &zero
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.initFluid() })
+		suite.True(suite.scene.fluidInitialized)
+	})
+
+	suite.Run("rebinds ssao lit bind group when light handler provides it", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		lh := light_mocks.NewMockLightingHandler(suite.T())
+		sh := light_mocks.NewMockShadowHandler(suite.T())
+		ssaoLitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.lightHandler = lh
+		lh.EXPECT().TileSize().Return(16).Maybe()
+		lh.EXPECT().MaxLightsPerTile().Return(32).Maybe()
+		lh.EXPECT().ShadowHandler().Return(sh).Maybe()
+		sh.EXPECT().PCFSamples().Return(uint32(16)).Maybe()
+		sh.EXPECT().PCFSamplesSpot().Return(uint32(8)).Maybe()
+		lh.EXPECT().Bgp("ssao_lit").Return(ssaoLitBGP).Maybe()
+		ssaoLitBGP.EXPECT().SetBuffer(mock.Anything, mock.Anything).Maybe()
+		ssaoLitBGP.EXPECT().SetTextureView(mock.Anything, mock.Anything).Maybe()
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.initFluid() })
+		suite.True(suite.scene.fluidInitialized)
+	})
+
+	suite.Run("panics when surface instance bind group fails to initialize", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("instance err")).Once()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to init fluid surface instance BGP")
+	})
+
+	suite.Run("panics when surface shadow bind group fails to initialize", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("shadow err")).Once()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to init fluid surface shadow BGP")
+	})
+
+	suite.Run("panics when shadow depth pipeline fails to register", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(2)
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(errors.New("shadow pipe err")).Once()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to register fluid surface shadow depth pipeline")
+	})
+
+	suite.Run("panics when surface material fails to initialize", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(2)
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Once()
+		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(errors.New("mat tex err")).Once()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to init fluid surface material")
+	})
+
+	suite.Run("panics when surface lit pipeline fails to register", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(errors.New("lit err")).Once()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to register fluid surface lit pipeline")
+	})
+
+	suite.Run("panics when air material fails to initialize", func() {
+		suite.scene.fluidHandler = makeFluid(1.5)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			RunAndReturn(func(p bind_group_provider.BindGroupProvider, d wgpu.BindGroupLayoutDescriptor, u map[int]wgpu.BufferUsage, o map[int]uint64) error {
+				if p != nil && strings.HasPrefix(p.Label(), "fluid_surface_air_material") {
+					return errors.New("air mat err")
+				}
+				return nil
+			}).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to init fluid surface air material")
+	})
+
+	suite.Run("panics when surface depth prepass pipeline fails to register", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(errors.New("prepass err")).Once()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to register fluid surface depth prepass pipeline")
+	})
+
+	suite.Run("panics when pool prepass material bind group fails to initialize", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			RunAndReturn(func(p bind_group_provider.BindGroupProvider, d wgpu.BindGroupLayoutDescriptor, u map[int]wgpu.BufferUsage, o map[int]uint64) error {
+				if p != nil && p.Label() == "fluid_surface_prepass_pool_material" {
+					return errors.New("pool bg err")
+				}
+				return nil
+			}).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to init fluid pool prepass material BGP")
+	})
+
+	suite.Run("panics when air prepass material bind group fails to initialize", func() {
+		suite.scene.fluidHandler = makeFluid(1.5)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			RunAndReturn(func(p bind_group_provider.BindGroupProvider, d wgpu.BindGroupLayoutDescriptor, u map[int]wgpu.BufferUsage, o map[int]uint64) error {
+				if p != nil && p.Label() == "fluid_surface_prepass_air_material" {
+					return errors.New("air bg err")
+				}
+				return nil
+			}).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to init fluid air prepass material BGP")
+	})
+
+	suite.Run("panics when a per-stage bind group fails to initialize", func() {
+		fl := makeFluid(0)
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		spawnBGP := fl.Bgp("spawn")
+		suite.rendererMock.EXPECT().InitBindGroup(spawnBGP, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("stage bg err")).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, `failed to init fluid BGP "spawn"`)
+	})
+
+	suite.Run("panics when a per-stage pipeline fails to register", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		broadBase()
+		broadMaterial()
+		broadBGP()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(2)
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(errors.New("stage pipe err")).Once()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, `failed to register fluid pipeline "spawn"`)
+	})
+
+	suite.Run("panics when ssao lit bind group rebind fails", func() {
+		suite.scene.fluidHandler = makeFluid(0)
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		lh := light_mocks.NewMockLightingHandler(suite.T())
+		sh := light_mocks.NewMockShadowHandler(suite.T())
+		ssaoLitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.lightHandler = lh
+		lh.EXPECT().TileSize().Return(16).Maybe()
+		lh.EXPECT().MaxLightsPerTile().Return(32).Maybe()
+		lh.EXPECT().ShadowHandler().Return(sh).Maybe()
+		sh.EXPECT().PCFSamples().Return(uint32(16)).Maybe()
+		sh.EXPECT().PCFSamplesSpot().Return(uint32(8)).Maybe()
+		lh.EXPECT().Bgp("ssao_lit").Return(ssaoLitBGP).Maybe()
+		ssaoLitBGP.EXPECT().SetBuffer(mock.Anything, mock.Anything).Maybe()
+		ssaoLitBGP.EXPECT().SetTextureView(mock.Anything, mock.Anything).Maybe()
+		broadBase()
+		broadMaterial()
+		suite.rendererMock.EXPECT().InitBindGroup(ssaoLitBGP, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("rebind err")).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, nil, nil, nil, nil).Maybe()
+
+		pv := panicValue(func() { suite.scene.initFluid() })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "failed to rebind fluid SSAO lit bind group")
+	})
+}
+
+// fluidDrawToggle wraps MockFluid and adds the optional SurfaceDrawEnabled and
+// SurfaceWaveLevel capability methods used by the draw path type assertions.
+type fluidDrawToggle struct {
+	*fluid_mocks.MockFluid
+	drawEnabled bool
+	waveLevel   float32
+}
+
+func (f *fluidDrawToggle) SurfaceDrawEnabled() bool  { return f.drawEnabled }
+func (f *fluidDrawToggle) SurfaceWaveLevel() float32 { return f.waveLevel }
+
+// snapshotRenderer wraps MockRenderer and adds the optional SnapshotHDRTextures
+// capability used by drawFluidForward, the optional SnapshotGBufferDepth
+// capability used by PrepareGBuffer, and the optional fluid fallback view
+// capabilities used by initSSAOLitBindGroup.
+type snapshotRenderer struct {
+	*renderer_mocks.MockRenderer
+	snapshotCalls int
+	lastSrc       *wgpu.Texture
+	lastDst       *wgpu.Texture
+	lastWidth     uint32
+	lastHeight    uint32
+
+	depthSnapshotCalls int
+	lastDepthSrc       *wgpu.Texture
+	lastDepthDst       *wgpu.Texture
+	lastDepthWidth     uint32
+	lastDepthHeight    uint32
+
+	fallbackColorView *wgpu.TextureView
+	fallbackDepthView *wgpu.TextureView
+}
+
+func (r *snapshotRenderer) SnapshotHDRTextures(srcColor, dstColor *wgpu.Texture, width, height uint32) {
+	r.snapshotCalls++
+	r.lastSrc = srcColor
+	r.lastDst = dstColor
+	r.lastWidth = width
+	r.lastHeight = height
+}
+
+func (r *snapshotRenderer) SnapshotGBufferDepth(srcDepth, dstDepth *wgpu.Texture, width, height uint32) {
+	r.depthSnapshotCalls++
+	r.lastDepthSrc = srcDepth
+	r.lastDepthDst = dstDepth
+	r.lastDepthWidth = width
+	r.lastDepthHeight = height
+}
+
+func (r *snapshotRenderer) FluidFallbackColorView() *wgpu.TextureView { return r.fallbackColorView }
+func (r *snapshotRenderer) FluidFallbackDepthView() *wgpu.TextureView { return r.fallbackDepthView }
+
+// waveFluid wraps a real fluid and controls the optional SurfaceWaveLevel
+// capability used by initFluid's air-material split, plus overrides for clamp
+// branch coverage.
+type waveFluid struct {
+	fluid.Fluid
+	level        float32
+	nodeCount    *int
+	maxParticles *int
+}
+
+func (f *waveFluid) SurfaceWaveLevel() float32 { return f.level }
+
+func (f *waveFluid) SurfaceNodeCount() int {
+	if f.nodeCount != nil {
+		return *f.nodeCount
+	}
+	return f.Fluid.SurfaceNodeCount()
+}
+
+func (f *waveFluid) MaxParticles() int {
+	if f.maxParticles != nil {
+		return *f.maxParticles
+	}
+	return f.Fluid.MaxParticles()
+}
+
+type fluidDrawSetup struct {
+	flu         *fluid_mocks.MockFluid
+	toggle      *fluidDrawToggle
+	buffersBGP  *bgp_mocks.MockBindGroupProvider
+	meshBGP     bind_group_provider.BindGroupProvider
+	cam         *camera_mocks.MockCamera
+	cameraBGP   bind_group_provider.BindGroupProvider
+	mat         *material_mocks.MockMaterial
+	matBGP      bind_group_provider.BindGroupProvider
+	gb          *gbuffer_mocks.MockGBufferHandler
+	indirect    *wgpu.Buffer
+	instanceBGP bind_group_provider.BindGroupProvider
+}
+
+type fluidForwardSetup struct {
+	flu            *fluid_mocks.MockFluid
+	toggle         *fluidDrawToggle
+	buffersBGP     *bgp_mocks.MockBindGroupProvider
+	meshBGP        bind_group_provider.BindGroupProvider
+	cam            *camera_mocks.MockCamera
+	cameraBGP      bind_group_provider.BindGroupProvider
+	mat            *material_mocks.MockMaterial
+	matBGP         bind_group_provider.BindGroupProvider
+	lh             *light_mocks.MockLightingHandler
+	sh             *light_mocks.MockShadowHandler
+	lightsBGP      bind_group_provider.BindGroupProvider
+	shadowBGP      bind_group_provider.BindGroupProvider
+	tilesBGP       bind_group_provider.BindGroupProvider
+	ssaoBGP        bind_group_provider.BindGroupProvider
+	indirect       *wgpu.Buffer
+	instanceBGP    bind_group_provider.BindGroupProvider
+	prepassPoolBGP bind_group_provider.BindGroupProvider
+}
+
+// ─── PrepareCompute fluid integration coverage ─────────────────────────────
+// These tests exercise the fluid dispatch closures built inside PrepareCompute
+// (fluidDispatchGroups, fluidParticleDispatch, dispatchFluidSubstep,
+// dispatchFluidCoupling, dispatchFluidSurface) and the fluid-only / coupled /
+// paused solver cadence branches.
+
+func (suite *sceneImplTest) TestPrepareComputeFluidHook() {
+	suite.Run("fluid attached but not initialized calls initFluid then refraction update", func() {
+		prepareComputeCam(suite)
+		fl := &waveFluid{Fluid: fluid.NewFluid(), level: 0}
+		suite.scene.fluidHandler = fl
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return(&wgpu.Buffer{}).Maybe()
+		suite.rendererMock.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().InitTextureView(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().InitSampler(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterShadowDepthPipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().CreateCompositionTextures(800, 600, uint32(1)).Return(&wgpu.TextureView{}, &wgpu.Texture{}, nil, nil, &wgpu.TextureView{}, &wgpu.Texture{}).Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+
+		suite.True(suite.scene.fluidInitialized)
+		suite.NotNil(suite.scene.fluidSurfaceMaterial)
+	})
+
+	suite.Run("fluid initialized updates refraction without reinitializing", func() {
+		prepareComputeCam(suite)
+		fl := fluid_mocks.NewMockFluid(suite.T())
+		fl.EXPECT().PipelineKey(mock.Anything).RunAndReturn(func(key string) string { return "fl_" + key }).Maybe()
+		fl.EXPECT().Step(mock.Anything, mock.Anything).Return().Once()
+		fl.EXPECT().StagedWriteData().Return(nil).Once()
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+
+	suite.Run("fluid field handler not initialized calls initFluidField", func() {
+		prepareComputeCam(suite)
+		suite.scene.fluidFieldHandler = fluid.NewFluidField()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+		suite.False(suite.scene.fluidFieldInitialized)
+	})
+
+	suite.Run("fluid field handler initialized dispatches fluid field", func() {
+		prepareComputeCam(suite)
+		suite.scene.fluidFieldHandler = fluid.NewFluidField()
+		suite.scene.fluidFieldInitialized = true
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Maybe()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+}
+
+func (suite *sceneImplTest) TestPrepareComputeFluidSubstep() {
+	run := func(iterations, current, sources int, particles, cells uint32, pipelineFn func(string) pipeline.Pipeline) (*[]renderer.ComputeDispatch, *[]bind_group_provider.BufferWrite) {
+		prepareComputeCam(suite)
+		cfg := defaultPrepareFluidConfig()
+		cfg.solverIterations = iterations
+		cfg.maxSources = sources
+		cfg.particleCount = particles
+		cfg.gridCellCount = cells
+		fl := newPrepareFluid(suite, cfg)
+		fl.EXPECT().Step(mock.Anything, mock.Anything).Return().Once()
+		if current < 0 {
+			suite.scene.fluidHandler = fl
+		} else {
+			suite.scene.fluidHandler = &fluidSolverFluid{MockFluid: fl, currentIterations: current}
+		}
+		suite.scene.fluidInitialized = true
+		dispatched := &[]renderer.ComputeDispatch{}
+		writes := &[]bind_group_provider.BufferWrite{}
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).RunAndReturn(func(d []renderer.ComputeDispatch) {
+			*dispatched = append(*dispatched, d...)
+		}).Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).RunAndReturn(func(w []bind_group_provider.BufferWrite) {
+			*writes = append(*writes, w...)
+		}).Maybe()
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).RunAndReturn(pipelineFn).Maybe()
+		suite.scene.PrepareCompute(0.02)
+		return dispatched, writes
+	}
+
+	suite.Run("full substep sequence one iteration with nil pipelines", func() {
+		dispatched, _ := run(1, -1, 100, 256, 64, func(key string) pipeline.Pipeline { return nil })
+		d := *dispatched
+		suite.Equal(fluidSubstepKeys(1), dispatchPipelineKeys(d[:18]))
+		suite.Equal([3]uint32{1, 1, 1}, d[0].WorkGroupCount)
+		suite.Nil(d[0].IndirectBuffer)
+		suite.Nil(d[1].IndirectBuffer)
+		suite.NotNil(d[2].IndirectBuffer)
+		suite.Nil(d[4].IndirectBuffer)
+		suite.NotNil(d[5].IndirectBuffer)
+		suite.Nil(d[7].IndirectBuffer)
+		suite.NotNil(d[17].IndirectBuffer)
+	})
+
+	suite.Run("nil shader yields one workgroup", func() {
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(nil).Maybe()
+		dispatched, _ := run(1, -1, 100, 256, 64, func(key string) pipeline.Pipeline { return mockPipe })
+		suite.Equal([3]uint32{1, 1, 1}, (*dispatched)[0].WorkGroupCount)
+	})
+
+	suite.Run("zero workgroup size clamps x to one", func() {
+		mockShdr := shader_mocks.NewMockShader(suite.T())
+		mockShdr.EXPECT().WorkgroupSize().Return([3]uint32{0, 1, 1}).Maybe()
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(mockShdr).Maybe()
+		dispatched, _ := run(1, -1, 100, 256, 64, func(key string) pipeline.Pipeline { return mockPipe })
+		suite.Equal([3]uint32{100, 1, 1}, (*dispatched)[0].WorkGroupCount)
+	})
+
+	suite.Run("normal rounding rounds workgroup count up", func() {
+		mockShdr := shader_mocks.NewMockShader(suite.T())
+		mockShdr.EXPECT().WorkgroupSize().Return([3]uint32{64, 1, 1}).Maybe()
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(mockShdr).Maybe()
+		dispatched, _ := run(1, -1, 100, 256, 64, func(key string) pipeline.Pipeline { return mockPipe })
+		d := *dispatched
+		suite.Equal([3]uint32{2, 1, 1}, d[0].WorkGroupCount)
+		suite.Equal([3]uint32{1, 1, 1}, d[4].WorkGroupCount)
+		suite.Equal([3]uint32{1, 1, 1}, d[7].WorkGroupCount)
+	})
+
+	suite.Run("zero item count clamps groups to one", func() {
+		mockShdr := shader_mocks.NewMockShader(suite.T())
+		mockShdr.EXPECT().WorkgroupSize().Return([3]uint32{64, 1, 1}).Maybe()
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(mockShdr).Maybe()
+		dispatched, _ := run(1, -1, 0, 256, 64, func(key string) pipeline.Pipeline { return mockPipe })
+		suite.Equal([3]uint32{1, 1, 1}, (*dispatched)[0].WorkGroupCount)
+	})
+
+	suite.Run("current solver iterations override produces final iteration boundary only", func() {
+		dispatched, _ := run(1, 2, 100, 256, 64, func(key string) pipeline.Pipeline { return nil })
+		d := *dispatched
+		suite.Equal(fluidSubstepKeys(2), dispatchPipelineKeys(d[:21]))
+	})
+
+	suite.Run("solver iterations below one clamps to one", func() {
+		dispatched, _ := run(0, 0, 100, 256, 64, func(key string) pipeline.Pipeline { return nil })
+		d := *dispatched
+		suite.Equal(fluidSubstepKeys(1), dispatchPipelineKeys(d[:18]))
+	})
+
+	suite.Run("zero particle count skips substep loop and surface returns after reset", func() {
+		dispatched, writes := run(1, -1, 100, 0, 64, func(key string) pipeline.Pipeline { return nil })
+		suite.Empty(*dispatched)
+		suite.Len(*writes, 2)
+	})
+}
+
+func (suite *sceneImplTest) TestPrepareComputeFluidSurface() {
+	run := func(particles, cells uint32, surfaceNodes, surfaceCells int, pipelineKey func(string) string, surfaceEnabled *bool) (*[]renderer.ComputeDispatch, *[]bind_group_provider.BufferWrite) {
+		prepareComputeCam(suite)
+		cfg := defaultPrepareFluidConfig()
+		cfg.particleCount = particles
+		cfg.gridCellCount = cells
+		cfg.surfaceNodeCount = surfaceNodes
+		cfg.surfaceCellCount = surfaceCells
+		cfg.pipelineKey = pipelineKey
+		fl := newPrepareFluid(suite, cfg)
+		fl.EXPECT().Step(mock.Anything, mock.Anything).Return().Once()
+		if surfaceEnabled == nil {
+			suite.scene.fluidHandler = fl
+		} else {
+			suite.scene.fluidHandler = &fluidSurfaceFluid{MockFluid: fl, surfaceEnabled: *surfaceEnabled}
+		}
+		suite.scene.fluidInitialized = true
+		dispatched := &[]renderer.ComputeDispatch{}
+		writes := &[]bind_group_provider.BufferWrite{}
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).RunAndReturn(func(d []renderer.ComputeDispatch) {
+			*dispatched = append(*dispatched, d...)
+		}).Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).RunAndReturn(func(w []bind_group_provider.BufferWrite) {
+			*writes = append(*writes, w...)
+		}).Maybe()
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.scene.PrepareCompute(0.02)
+		return dispatched, writes
+	}
+
+	suite.Run("surface extraction disabled skips reset and dispatch", func() {
+		disabled := false
+		dispatched, writes := run(256, 64, 4096, 2048, nil, &disabled)
+		suite.Len(*dispatched, 18)
+		suite.Empty(*writes)
+	})
+
+	suite.Run("surface reset writes max vertices and zeroes air indirect args", func() {
+		prepareComputeCam(suite)
+		cfg := defaultPrepareFluidConfig()
+		cfg.maxSurfaceVertices = 12345
+		fl := newPrepareFluid(suite, cfg)
+		fl.EXPECT().Step(mock.Anything, mock.Anything).Return().Once()
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+		writes := &[]bind_group_provider.BufferWrite{}
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).RunAndReturn(func(w []bind_group_provider.BufferWrite) {
+			*writes = append(*writes, w...)
+		}).Maybe()
+		suite.scene.PrepareCompute(0.02)
+		suite.Len(*writes, 2)
+		suite.Equal(fluid.BindingSurfaceIndirect, (*writes)[0].Binding)
+		suite.Len((*writes)[0].Data, 20)
+		suite.Equal(uint32(12345), binary.LittleEndian.Uint32((*writes)[0].Data[12:16]))
+		suite.Equal(fluid.BindingSurfaceIndirectAir, (*writes)[1].Binding)
+		suite.Len((*writes)[1].Data, 20)
+		suite.Equal(make([]byte, 20), (*writes)[1].Data)
+	})
+
+	suite.Run("missing surface pipeline key returns after reset", func() {
+		dispatched, writes := run(256, 64, 4096, 2048, func(key string) string {
+			if key == "surface_bounds_reset" {
+				return ""
+			}
+			return "fl_" + key
+		}, nil)
+		suite.Len(*dispatched, 18)
+		suite.Len(*writes, 2)
+	})
+
+	suite.Run("zero surface node count returns after reset", func() {
+		dispatched, writes := run(256, 64, 0, 2048, nil, nil)
+		suite.Len(*dispatched, 18)
+		suite.Len(*writes, 2)
+	})
+
+	suite.Run("zero surface cell count returns after reset", func() {
+		dispatched, writes := run(256, 64, 4096, 0, nil, nil)
+		suite.Len(*dispatched, 18)
+		suite.Len(*writes, 2)
+	})
+
+	suite.Run("zero grid cell count returns after reset and skips substep", func() {
+		dispatched, writes := run(256, 0, 4096, 2048, nil, nil)
+		suite.Empty(*dispatched)
+		suite.Len(*writes, 2)
+	})
+
+	suite.Run("zero simulation particle count returns after reset and skips substep", func() {
+		dispatched, writes := run(0, 64, 4096, 2048, nil, nil)
+		suite.Empty(*dispatched)
+		suite.Len(*writes, 2)
+	})
+
+	suite.Run("empty wave step key skips wave dispatch", func() {
+		dispatched, _ := run(256, 64, 4096, 2048, func(key string) string {
+			if key == "wave_step" {
+				return ""
+			}
+			return "fl_" + key
+		}, nil)
+		d := *dispatched
+		suite.Len(d, 33)
+		suite.Equal(fluidSurfaceKeys(false), dispatchPipelineKeys(d[18:]))
+	})
+
+	suite.Run("full surface dispatch sequence with extraction enabled", func() {
+		enabled := true
+		dispatched, writes := run(256, 64, 4096, 2048, nil, &enabled)
+		d := *dispatched
+		suite.Len(d, 34)
+		suite.Equal(fluidSurfaceKeys(true), dispatchPipelineKeys(d[18:]))
+		suite.Len(*writes, 2)
+	})
+}
+
+func (suite *sceneImplTest) TestPrepareComputeFluidOnly() {
+	suite.Run("nil fluid handler skips fluid only path", func() {
+		prepareComputeCam(suite)
+		suite.scene.fluidHandler = nil
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+		suite.InDelta(float64(0), float64(suite.scene.fluidAccumulator), 1e-6)
+	})
+
+	suite.Run("nil physics handler defaults fixed dt to one sixtieth", func() {
+		prepareComputeCam(suite)
+		fl := newPrepareFluid(suite, defaultPrepareFluidConfig())
+		fl.EXPECT().Step(mock.MatchedBy(func(dt float32) bool {
+			return math.Abs(float64(dt)-1.0/60.0) < 1e-6
+		}), mock.MatchedBy(func(sub int) bool { return sub == 1 })).Return().Once()
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.scene.PrepareCompute(0.02)
+	})
+
+	suite.Run("stopped physics handler stays fluid only with custom fixed dt", func() {
+		prepareComputeCam(suite)
+		fl := newPrepareFluid(suite, defaultPrepareFluidConfig())
+		fl.EXPECT().Step(mock.MatchedBy(func(dt float32) bool {
+			return math.Abs(float64(dt)-0.02) < 1e-6
+		}), mock.Anything).Return().Once()
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+		ph := physics_mocks.NewMockPhysics(suite.T())
+		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateStopped))).Maybe()
+		ph.EXPECT().FixedDt().Return(float32(0.02)).Once()
+		suite.scene.physicsHandler = ph
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.scene.PrepareCompute(0.02)
+	})
+
+	suite.Run("stopped physics handler with default fixed dt stays fluid only", func() {
+		prepareComputeCam(suite)
+		fl := newPrepareFluid(suite, defaultPrepareFluidConfig())
+		fl.EXPECT().Step(mock.MatchedBy(func(dt float32) bool {
+			return math.Abs(float64(dt)-1.0/60.0) < 1e-6
+		}), mock.Anything).Return().Once()
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+		ph := physics_mocks.NewMockPhysics(suite.T())
+		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateStopped))).Maybe()
+		ph.EXPECT().FixedDt().Return(float32(0)).Once()
+		suite.scene.physicsHandler = ph
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.scene.PrepareCompute(0.02)
+	})
+
+	suite.Run("accumulator below fixed dt yields zero substeps", func() {
+		prepareComputeCam(suite)
+		fl := newPrepareFluid(suite, defaultPrepareFluidConfig())
+		fl.EXPECT().Step(mock.Anything, mock.MatchedBy(func(sub int) bool { return sub == 0 })).Return().Once()
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.scene.PrepareCompute(0.016)
+	})
+
+	suite.Run("accumulator clamps at max substeps and fixed dt", func() {
+		prepareComputeCam(suite)
+		fl := newPrepareFluid(suite, defaultPrepareFluidConfig())
+		fl.EXPECT().Step(mock.Anything, mock.MatchedBy(func(sub int) bool { return sub == 4 })).Return().Once()
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+		dispatched := &[]renderer.ComputeDispatch{}
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).RunAndReturn(func(d []renderer.ComputeDispatch) {
+			*dispatched = append(*dispatched, d...)
+		}).Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.scene.PrepareCompute(0.1)
+		suite.Len(*dispatched, 88)
+		suite.InDelta(float64(1.0/60.0), float64(suite.scene.fluidAccumulator), 1e-6)
+	})
+
+	suite.Run("staged write data non-empty flushes write buffers", func() {
+		prepareComputeCam(suite)
+		cfg := defaultPrepareFluidConfig()
+		cfg.stagedWrites = []bind_group_provider.BufferWrite{{Binding: 9}}
+		fl := newPrepareFluid(suite, cfg)
+		fl.EXPECT().Step(mock.Anything, mock.Anything).Return().Once()
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+		writes := &[]bind_group_provider.BufferWrite{}
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).RunAndReturn(func(w []bind_group_provider.BufferWrite) {
+			*writes = append(*writes, w...)
+		}).Maybe()
+		suite.scene.PrepareCompute(0.016)
+		suite.Len(*writes, 1)
+		suite.Equal(9, (*writes)[0].Binding)
+	})
+}
+
+func (suite *sceneImplTest) TestPrepareComputeFluidCoupled() {
+	run := func(fixedDt float32, particleCount, substeps int, flParticles, flCells uint32, stepDT *float32) (*[]renderer.ComputeDispatch, *[]bind_group_provider.BufferWrite) {
+		prepareComputeCam(suite)
+		cfg := defaultPrepareFluidConfig()
+		cfg.particleCount = flParticles
+		cfg.gridCellCount = flCells
+		cfg.stagedWrites = []bind_group_provider.BufferWrite{{Binding: 9}}
+		fl := newPrepareFluid(suite, cfg)
+		if stepDT != nil {
+			fl.EXPECT().Step(mock.MatchedBy(func(dt float32) bool {
+				return math.Abs(float64(dt)-float64(*stepDT)) < 1e-6
+			}), mock.MatchedBy(func(sub int) bool { return sub == substeps })).Return().Once()
+		} else {
+			fl.EXPECT().Step(mock.Anything, mock.Anything).Return().Once()
+		}
+		suite.scene.fluidHandler = fl
+		suite.scene.fluidInitialized = true
+
+		stageBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		bufBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		ph := physics_mocks.NewMockPhysics(suite.T())
+		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		ph.EXPECT().ReadbackPending().Return(false).Once()
+		ph.EXPECT().PrepareStep(mock.Anything).Return(substeps, make([]byte, 16)).Once()
+		ph.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{{Binding: 8}}).Once()
+		ph.EXPECT().FixedDt().Return(fixedDt).Maybe()
+		ph.EXPECT().BodiesCount().Return(0).Once()
+		ph.EXPECT().ParticleCount().Return(particleCount).Maybe()
+		ph.EXPECT().MaxGridCells().Return(100).Maybe()
+		ph.EXPECT().Buffers().Return(bufBGP).Maybe()
+		ph.EXPECT().PipelineKey(mock.Anything).Return("ph_key").Maybe()
+		ph.EXPECT().Bgp(mock.Anything).Return(stageBGP).Maybe()
+		ph.EXPECT().ConsumeReadbackRequest().Return(false).Maybe()
+		suite.scene.physicsHandler = ph
+
+		dispatched := &[]renderer.ComputeDispatch{}
+		writes := &[]bind_group_provider.BufferWrite{}
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).RunAndReturn(func(d []renderer.ComputeDispatch) {
+			*dispatched = append(*dispatched, d...)
+		}).Maybe()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).RunAndReturn(func(w []bind_group_provider.BufferWrite) {
+			*writes = append(*writes, w...)
+		}).Maybe()
+		suite.scene.PrepareCompute(0.02)
+		return dispatched, writes
+	}
+
+	suite.Run("coupled running steps fluid with default fixed dt dispatches coupling and surface", func() {
+		dt := float32(1.0 / 60.0)
+		dispatched, writes := run(0, 2, 1, 256, 64, &dt)
+		d := *dispatched
+		suite.True(containsDispatchKey(d, "fl_coupling"))
+		suite.True(containsDispatchKey(d, "fl_surface_mesh_finalize"))
+		suite.Len(*writes, 8)
+		suite.Equal(8, (*writes)[0].Binding)
+		suite.Equal(9, (*writes)[1].Binding)
+		suite.Equal(3, (*writes)[2].Binding)
+		suite.Len((*writes)[2].Data, 16)
+	})
+
+	suite.Run("coupled running steps fluid with custom fixed dt", func() {
+		dt := float32(0.02)
+		dispatched, _ := run(dt, 2, 1, 256, 64, &dt)
+		suite.True(containsDispatchKey(*dispatched, "fl_coupling"))
+	})
+
+	suite.Run("coupled running zero rigid particles skips coupling dispatch", func() {
+		dt := float32(1.0 / 60.0)
+		dispatched, _ := run(0, 0, 1, 256, 64, &dt)
+		suite.False(containsDispatchKey(*dispatched, "fl_coupling"))
+		suite.True(containsDispatchKey(*dispatched, "fl_surface_mesh_finalize"))
+	})
+
+	suite.Run("coupled running zero substeps steps fluid with zero and flushes staged writes", func() {
+		dt := float32(1.0 / 60.0)
+		dispatched, writes := run(0, 0, 0, 256, 64, &dt)
+		suite.Empty(*dispatched)
+		suite.Len(*writes, 2)
+		suite.Equal(8, (*writes)[0].Binding)
+		suite.Equal(9, (*writes)[1].Binding)
+	})
+
+	suite.Run("coupled running zero fluid particle count returns substep early", func() {
+		dt := float32(1.0 / 60.0)
+		dispatched, _ := run(0, 2, 1, 0, 64, &dt)
+		d := *dispatched
+		suite.False(containsDispatchKey(d, "fl_spawn"))
+		suite.True(containsDispatchKey(d, "fl_coupling"))
+		suite.False(containsDispatchKey(d, "fl_surface_mesh_finalize"))
+	})
+
+	suite.Run("coupled running zero fluid grid cell count returns substep early", func() {
+		dt := float32(1.0 / 60.0)
+		dispatched, _ := run(0, 2, 1, 256, 0, &dt)
+		d := *dispatched
+		suite.False(containsDispatchKey(d, "fl_spawn"))
+		suite.True(containsDispatchKey(d, "fl_coupling"))
+		suite.False(containsDispatchKey(d, "fl_surface_mesh_finalize"))
+	})
+}
+
+func (suite *sceneImplTest) TestPrepareComputeFluidPaused() {
+	run := func(fixedDt float32, withFluid bool, stepDT *float32) *[]bind_group_provider.BufferWrite {
+		prepareComputeCam(suite)
+		ph := physics_mocks.NewMockPhysics(suite.T())
+		bufBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Maybe()
+		ph.EXPECT().StagedWriteData().Return(nil).Once()
+		ph.EXPECT().BodiesCount().Return(0).Once()
+		ph.EXPECT().Buffers().Return(bufBGP).Once()
+		ph.EXPECT().FixedDt().Return(fixedDt).Maybe()
+		suite.scene.physicsHandler = ph
+		if withFluid {
+			cfg := defaultPrepareFluidConfig()
+			cfg.stagedWrites = []bind_group_provider.BufferWrite{{Binding: 9}}
+			fl := newPrepareFluid(suite, cfg)
+			if stepDT != nil {
+				fl.EXPECT().Step(mock.MatchedBy(func(dt float32) bool {
+					return math.Abs(float64(dt)-float64(*stepDT)) < 1e-6
+				}), mock.MatchedBy(func(sub int) bool { return sub == 0 })).Return().Once()
+			} else {
+				fl.EXPECT().Step(mock.Anything, mock.Anything).Return().Once()
+			}
+			suite.scene.fluidHandler = fl
+			suite.scene.fluidInitialized = true
+		}
+		writes := &[]bind_group_provider.BufferWrite{}
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).RunAndReturn(func(w []bind_group_provider.BufferWrite) {
+			*writes = append(*writes, w...)
+		}).Maybe()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Maybe()
+		suite.scene.PrepareCompute(0.016)
+		return writes
+	}
+
+	suite.Run("paused with nil fluid skips fluid step", func() {
+		writes := run(0, false, nil)
+		suite.Len(*writes, 1)
+		suite.Equal(3, (*writes)[0].Binding)
+		suite.Equal(uint64(20), (*writes)[0].Offset)
+		suite.Len((*writes)[0].Data, 4)
+	})
+
+	suite.Run("paused fluid steps with zero substeps and default fixed dt", func() {
+		dt := float32(1.0 / 60.0)
+		writes := run(0, true, &dt)
+		suite.Len(*writes, 2)
+		suite.Equal(3, (*writes)[0].Binding)
+		suite.Equal(9, (*writes)[1].Binding)
+	})
+
+	suite.Run("paused fluid steps with zero substeps and custom fixed dt", func() {
+		dt := float32(0.02)
+		writes := run(dt, true, &dt)
+		suite.Len(*writes, 2)
+		suite.Equal(3, (*writes)[0].Binding)
+		suite.Equal(9, (*writes)[1].Binding)
+	})
+}
+
+// ─── Remaining fluid integration coverage ──────────────────────────────────
+// These tests cover the fluid-specific lines that were still uncovered in
+// scene.go and scene_impl.go: the PrepareGBuffer depth snapshot, the DrawCalls
+// fluid forward error propagation, the AddGameObject mesh-collider/fluid
+// collider registration, the initSSAOLitBindGroup fluid fallback bindings, the
+// resolution-dependent and scene resource fluid releases, and the
+// resizePostProcessing fluid/SSAO/composition/SSR branches.
+
+func (suite *sceneImplTest) TestPrepareGBufferFluidSnapshot() {
+	gbufferBeginEnd := func() {
+		suite.rendererMock.EXPECT().BeginGBufferFrame().Return().Once()
+		suite.rendererMock.EXPECT().BeginGBufferPass(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().EndGBufferPass().Return().Once()
+		suite.rendererMock.EXPECT().EndGBufferFrame().Return().Once()
+	}
+
+	suite.Run("skips animator whose lifecycle state is not running", func() {
+		suite.scene.gBufferHandler.SetEnabled(true)
+		gbufferBeginEnd()
+
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Once()
+		mapKey := model_mocks.NewMockModel(suite.T())
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {animMock}}
+
+		suite.NotPanics(func() { suite.scene.PrepareGBuffer() })
+	})
+
+	suite.Run("skips depth snapshot when fluid is not initialized", func() {
+		suite.scene.gBufferHandler.SetEnabled(true)
+		suite.scene.fluidInitialized = false
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		gbufferBeginEnd()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+
+		suite.NotPanics(func() { suite.scene.PrepareGBuffer() })
+		suite.Equal(0, sr.depthSnapshotCalls)
+	})
+
+	suite.Run("skips depth snapshot when refraction depth texture is nil", func() {
+		suite.scene.gBufferHandler.SetEnabled(true)
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidRefractionDepthTex = nil
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		gbufferBeginEnd()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+
+		suite.NotPanics(func() { suite.scene.PrepareGBuffer() })
+		suite.Equal(0, sr.depthSnapshotCalls)
+	})
+
+	suite.Run("skips depth snapshot when gbuffer depth texture is nil", func() {
+		suite.scene.gBufferHandler.SetEnabled(true)
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		gbufferBeginEnd()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+
+		suite.NotPanics(func() { suite.scene.PrepareGBuffer() })
+		suite.Equal(0, sr.depthSnapshotCalls)
+	})
+
+	suite.Run("snapshots gbuffer depth into the fluid refraction depth texture", func() {
+		suite.scene.gBufferHandler.SetEnabled(true)
+		depthTex := &wgpu.Texture{}
+		suite.scene.gBufferHandler.SetDepthTexture(depthTex)
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		gbufferBeginEnd()
+
+		sr := &snapshotRenderer{MockRenderer: suite.rendererMock}
+		suite.scene.r = sr
+
+		suite.NotPanics(func() { suite.scene.PrepareGBuffer() })
+
+		suite.Equal(1, sr.depthSnapshotCalls)
+		suite.Same(depthTex, sr.lastDepthSrc)
+		suite.Same(suite.scene.fluidRefractionDepthTex, sr.lastDepthDst)
+		suite.Equal(uint32(800), sr.lastDepthWidth)
+		suite.Equal(uint32(600), sr.lastDepthHeight)
+	})
+}
+
+func (suite *sceneImplTest) TestDrawCallsFluidForwardError() {
+	suite.Run("propagates drawFluidForward error", func() {
+		st := &fluidForwardSetup{
+			flu:            fluid_mocks.NewMockFluid(suite.T()),
+			buffersBGP:     bgp_mocks.NewMockBindGroupProvider(suite.T()),
+			meshBGP:        bind_group_provider.NewBindGroupProvider("surface_mesh"),
+			cam:            camera_mocks.NewMockCamera(suite.T()),
+			cameraBGP:      bind_group_provider.NewBindGroupProvider("camera"),
+			mat:            material_mocks.NewMockMaterial(suite.T()),
+			matBGP:         bind_group_provider.NewBindGroupProvider("material"),
+			lh:             light_mocks.NewMockLightingHandler(suite.T()),
+			sh:             light_mocks.NewMockShadowHandler(suite.T()),
+			lightsBGP:      bind_group_provider.NewBindGroupProvider("lights"),
+			shadowBGP:      bind_group_provider.NewBindGroupProvider("shadow"),
+			tilesBGP:       bind_group_provider.NewBindGroupProvider("tiles"),
+			ssaoBGP:        bind_group_provider.NewBindGroupProvider("ssao"),
+			indirect:       &wgpu.Buffer{},
+			instanceBGP:    bind_group_provider.NewBindGroupProvider("instance"),
+			prepassPoolBGP: bind_group_provider.NewBindGroupProvider("prepass_pool"),
+		}
+		st.toggle = &fluidDrawToggle{MockFluid: st.flu, drawEnabled: true}
+		suite.scene.fluidHandler = st.toggle
+		suite.scene.fluidInitialized = true
+		suite.scene.fluidSurfaceMaterial = st.mat
+		suite.scene.fluidSurfaceInstanceBGP = st.instanceBGP
+		suite.scene.fluidSurfaceLitKey = "fluid_surface_lit"
+		suite.scene.fluidSurfacePrepassKey = "fluid_surface_prepass"
+		suite.scene.fluidSurfacePrepassPoolBGP = st.prepassPoolBGP
+		suite.scene.cam = st.cam
+		suite.scene.lightHandler = st.lh
+		suite.scene.name = "test-scene"
+
+		st.lh.EXPECT().Enabled().Return(true).Once()
+		st.lh.EXPECT().ShadowHandler().Return(st.sh).Once()
+		st.cam.EXPECT().BindGroupProvider().Return(st.cameraBGP).Once()
+		st.mat.EXPECT().BindGroupProvider().Return(st.matBGP).Once()
+		st.lh.EXPECT().Bgp("lights").Return(st.lightsBGP).Once()
+		st.sh.EXPECT().Bgp("csm_shadow_lit").Return(st.shadowBGP).Once()
+		st.lh.EXPECT().Bgp("tile_lit").Return(st.tilesBGP).Once()
+		st.lh.EXPECT().Bgp("ssao_lit").Return(st.ssaoBGP).Once()
+		st.flu.EXPECT().SurfaceMeshProvider().Return(st.meshBGP).Once()
+		st.flu.EXPECT().Buffers().Return(st.buffersBGP).Once()
+		st.buffersBGP.EXPECT().Buffer(fluid.BindingSurfaceIndirect).Return(st.indirect).Once()
+		suite.rendererMock.EXPECT().DrawCallIndirect("fluid_surface_prepass", st.meshBGP, st.indirect, mock.Anything).Return(errors.New("fluid forward boom")).Once()
+
+		err := suite.scene.DrawCalls()
+
+		suite.Error(err)
+		suite.Contains(err.Error(), `fluid depth prepass failed in scene "test-scene"`)
+		suite.Contains(err.Error(), "fluid forward boom")
+	})
+}
+
+func (suite *sceneImplTest) TestDrawCallsPrePassNonRunningLane() {
+	suite.Run("dirty pre-pass skips animator in a non-running non-paused state", func() {
+		suite.scene.drawCacheDirty = true
+		suite.scene.drawBindGroupCache = make(map[drawCacheKey][]bind_group_provider.BindGroupProvider)
+		suite.scene.drawBindGroupsPool = []bind_group_provider.BindGroupProvider{}
+
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRegistered))).Maybe()
+		mapKey := model_mocks.NewMockModel(suite.T())
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {animMock}}
+
+		suite.NoError(suite.scene.DrawCalls())
+	})
+}
+
+func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
+	setup := func(skinned, static bool) (*model_mocks.MockModel, *physics_mocks.MockPhysics, *game_object_mocks.MockGameObject) {
+		suite.scene.buildInjectionMap()
+		suite.scene.animatorPool = make(map[model.Model][]animator.Animator)
+		suite.scene.instanceLookup = make(map[animator.Animator]map[uint32]uint64)
+		suite.scene.registry = make(map[uint64]game_object.GameObject)
+
+		poolKey := model_mocks.NewMockModel(suite.T())
+		poolKey.EXPECT().Skinned().Return(skinned).Maybe()
+		poolKey.EXPECT().Name().Return("testmeshcollider").Maybe()
+
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		animMock.EXPECT().InstanceCount().Return(uint32(0)).Once()
+		animMock.EXPECT().MaxInstances().Return(uint32(1)).Once()
+		animMock.EXPECT().AddInstance().Return(uint32(0), nil).Once()
+		animMock.EXPECT().SetInstanceData(uint32(0), mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{poolKey: {animMock}}
+		suite.scene.physicsSyncAnimMap = map[animator.Animator]int{animMock: 0}
+		suite.scene.physicsSyncGroup = map[int]bind_group_provider.BindGroupProvider{0: nil}
+
+		ph := physics_mocks.NewMockPhysics(suite.T())
+		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		ph.EXPECT().RegisterBody(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(0).Once()
+		suite.scene.physicsHandler = ph
+
+		opts := []physics.RigidBodyOption{physics.WithMeshCollider(true)}
+		if static {
+			opts = append(opts, physics.WithStatic(true))
+		}
+		rb := physics.NewRigidBody(opts...)
+
+		objMock := game_object_mocks.NewMockGameObject(suite.T())
+		objMock.EXPECT().Model().Return(poolKey).Maybe()
+		objMock.EXPECT().ID().Return(uint64(0)).Maybe()
+		objMock.EXPECT().SetID(mock.Anything).Once()
+		objMock.EXPECT().TransformData().Return([3]float32{}, [3]float32{1, 1, 1}, [3]float32{}, [3]float32{}).Once()
+		objMock.EXPECT().SetAnimator(animMock).Once()
+		objMock.EXPECT().SetAnimatorInstanceID(0).Once()
+		objMock.EXPECT().ContactShadowExcluded().Return(false).Once()
+		objMock.EXPECT().Ephemeral().Return(false).Once()
+		objMock.EXPECT().Light().Return(nil).Once()
+		objMock.EXPECT().RigidBody().Return(rb).Maybe()
+		objMock.EXPECT().AnimatorInstanceID().Return(int(0)).Maybe()
+
+		return poolKey, ph, objMock
+	}
+
+	suite.Run("registers mesh collider and skips fluid when fluid handler is nil", func() {
+		poolKey, ph, objMock := setup(false, true)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+
+		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
+	})
+
+	suite.Run("registers static fluid collider on success", func() {
+		poolKey, ph, objMock := setup(false, true)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		fl := fluid_mocks.NewMockFluid(suite.T())
+		fl.EXPECT().AddStaticCollider(poolKey, mock.Anything).Return(nil).Once()
+		suite.scene.fluidHandler = fl
+
+		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
+	})
+
+	suite.Run("panics when static fluid collider registration fails", func() {
+		poolKey, ph, objMock := setup(false, true)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		fl := fluid_mocks.NewMockFluid(suite.T())
+		fl.EXPECT().AddStaticCollider(poolKey, mock.Anything).Return(errors.New("static boom")).Once()
+		suite.scene.fluidHandler = fl
+
+		pv := panicValue(func() { suite.scene.AddGameObject(objMock) })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "scene: failed to register static fluid collider for model")
+	})
+
+	suite.Run("registers dynamic fluid body on success", func() {
+		poolKey, ph, objMock := setup(false, false)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		fl := fluid_mocks.NewMockFluid(suite.T())
+		fl.EXPECT().AddDynamicBody(poolKey, mock.Anything, 0).Return(nil).Once()
+		suite.scene.fluidHandler = fl
+
+		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
+	})
+
+	suite.Run("panics when dynamic fluid body registration fails", func() {
+		poolKey, ph, objMock := setup(false, false)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		fl := fluid_mocks.NewMockFluid(suite.T())
+		fl.EXPECT().AddDynamicBody(poolKey, mock.Anything, 0).Return(errors.New("dynamic boom")).Once()
+		suite.scene.fluidHandler = fl
+
+		pv := panicValue(func() { suite.scene.AddGameObject(objMock) })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "scene: failed to register dynamic fluid body for model")
+	})
+
+	suite.Run("panics when mesh collider registration fails", func() {
+		poolKey, ph, objMock := setup(false, false)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(0, errors.New("mesh boom")).Once()
+
+		pv := panicValue(func() { suite.scene.AddGameObject(objMock) })
+		suite.NotNil(pv)
+		msg, ok := pv.(string)
+		suite.True(ok)
+		suite.Contains(msg, "scene: failed to register mesh collider for model")
+	})
+
+	suite.Run("skinned model with skeleton creates mesh collider update group and returns early", func() {
+		poolKey, ph, objMock := setup(true, false)
+		poolKey.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}}}).Once()
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		ph.EXPECT().MeshColliderSizes(7).Return(uint32(0), uint32(0), false).Once()
+
+		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
+	})
+}
+
+func (suite *sceneImplTest) TestInitSSAOLitBindGroupFluidFallback() {
+	ssaoGroup := 6
+	desc := wgpu.BindGroupLayoutDescriptor{
+		Entries: []wgpu.BindGroupLayoutEntry{
+			{Binding: 4, Texture: wgpu.TextureBindingLayout{SampleType: wgpu.TextureSampleTypeFloat}},
+			{Binding: 5, Texture: wgpu.TextureBindingLayout{SampleType: wgpu.TextureSampleTypeFloat}},
+		},
+	}
+
+	newShader := func() *shader_mocks.MockShader {
+		sh := shader_mocks.NewMockShader(suite.T())
+		sh.EXPECT().Declarations().Return([]shader.Annotation{{
+			Type:  shader.AnnotationTypeProvider,
+			Group: &ssaoGroup,
+			Args:  []shader.AnnotationArg{shader.AnnotationArgSSAO},
+		}}).Once()
+		sh.EXPECT().BindGroupLayoutDescriptor(ssaoGroup).Return(desc).Once()
+		return sh
+	}
+
+	newReady := func() (*light_mocks.MockLightingHandler, *bgp_mocks.MockBindGroupProvider) {
+		ssaoMock := ssao_mocks.NewMockHandler(suite.T())
+		ssaoMock.EXPECT().Enabled().Return(false).Once()
+		suite.scene.ssaoHandler = ssaoMock
+
+		lh := light_mocks.NewMockLightingHandler(suite.T())
+		bgp := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		lh.EXPECT().Bgp("ssao_lit").Return(bgp).Once()
+		suite.scene.lightHandler = lh
+		suite.rendererMock.EXPECT().InitBindGroup(bgp, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		return lh, bgp
+	}
+
+	suite.Run("binds fluid refraction color and depth views", func() {
+		sh := newShader()
+		_, bgp := newReady()
+		colorView := &wgpu.TextureView{}
+		depthView := &wgpu.TextureView{}
+		suite.scene.fluidRefractionColorView = colorView
+		suite.scene.fluidRefractionDepthView = depthView
+		suite.scene.r = &snapshotRenderer{MockRenderer: suite.rendererMock}
+
+		bgp.EXPECT().SetTextureView(4, colorView).Once()
+		bgp.EXPECT().SetTextureView(5, depthView).Once()
+
+		suite.scene.initSSAOLitBindGroup(sh)
+	})
+
+	suite.Run("binds fallback color view when refraction color view is nil", func() {
+		sh := newShader()
+		_, bgp := newReady()
+		depthView := &wgpu.TextureView{}
+		fallbackColor := &wgpu.TextureView{}
+		suite.scene.fluidRefractionColorView = nil
+		suite.scene.fluidRefractionDepthView = depthView
+		suite.scene.r = &snapshotRenderer{MockRenderer: suite.rendererMock, fallbackColorView: fallbackColor}
+
+		bgp.EXPECT().SetTextureView(4, fallbackColor).Once()
+		bgp.EXPECT().SetTextureView(5, depthView).Once()
+
+		suite.scene.initSSAOLitBindGroup(sh)
+	})
+
+	suite.Run("skips binding 4 when color view and fallback color view are nil", func() {
+		sh := newShader()
+		_, bgp := newReady()
+		depthView := &wgpu.TextureView{}
+		suite.scene.fluidRefractionColorView = nil
+		suite.scene.fluidRefractionDepthView = depthView
+		suite.scene.r = &snapshotRenderer{MockRenderer: suite.rendererMock}
+
+		bgp.EXPECT().SetTextureView(5, depthView).Once()
+
+		suite.scene.initSSAOLitBindGroup(sh)
+		bgp.AssertNotCalled(suite.T(), "SetTextureView", 4, mock.Anything)
+	})
+
+	suite.Run("binds CSM atlas view for depth when refraction depth view is nil", func() {
+		sh := newShader()
+		lh, bgp := newReady()
+		colorView := &wgpu.TextureView{}
+		atlasView := &wgpu.TextureView{}
+		suite.scene.fluidRefractionColorView = colorView
+		suite.scene.fluidRefractionDepthView = nil
+		suite.scene.r = &snapshotRenderer{MockRenderer: suite.rendererMock}
+
+		shMock := light_mocks.NewMockShadowHandler(suite.T())
+		// CSMAtlasTextureView is consulted once in the guard and once to fetch
+		// the value bound at slot 5.
+		shMock.EXPECT().CSMAtlasTextureView().Return(atlasView).Twice()
+		lh.EXPECT().ShadowHandler().Return(shMock).Once()
+
+		bgp.EXPECT().SetTextureView(4, colorView).Once()
+		bgp.EXPECT().SetTextureView(5, atlasView).Once()
+
+		suite.scene.initSSAOLitBindGroup(sh)
+	})
+
+	suite.Run("binds fallback depth view when CSM atlas view is nil", func() {
+		sh := newShader()
+		lh, bgp := newReady()
+		colorView := &wgpu.TextureView{}
+		fallbackDepth := &wgpu.TextureView{}
+		suite.scene.fluidRefractionColorView = colorView
+		suite.scene.fluidRefractionDepthView = nil
+		suite.scene.r = &snapshotRenderer{MockRenderer: suite.rendererMock, fallbackDepthView: fallbackDepth}
+
+		shMock := light_mocks.NewMockShadowHandler(suite.T())
+		shMock.EXPECT().CSMAtlasTextureView().Return(nil).Once()
+		lh.EXPECT().ShadowHandler().Return(shMock).Once()
+
+		bgp.EXPECT().SetTextureView(4, colorView).Once()
+		bgp.EXPECT().SetTextureView(5, fallbackDepth).Once()
+
+		suite.scene.initSSAOLitBindGroup(sh)
+	})
+
+	suite.Run("binds fallback depth view when shadow handler is nil", func() {
+		sh := newShader()
+		lh, bgp := newReady()
+		colorView := &wgpu.TextureView{}
+		fallbackDepth := &wgpu.TextureView{}
+		suite.scene.fluidRefractionColorView = colorView
+		suite.scene.fluidRefractionDepthView = nil
+		suite.scene.r = &snapshotRenderer{MockRenderer: suite.rendererMock, fallbackDepthView: fallbackDepth}
+
+		lh.EXPECT().ShadowHandler().Return(nil).Once()
+
+		bgp.EXPECT().SetTextureView(4, colorView).Once()
+		bgp.EXPECT().SetTextureView(5, fallbackDepth).Once()
+
+		suite.scene.initSSAOLitBindGroup(sh)
+	})
+
+	suite.Run("skips binding 5 when depth view, atlas, and fallback are all unavailable", func() {
+		sh := newShader()
+		lh, bgp := newReady()
+		colorView := &wgpu.TextureView{}
+		suite.scene.fluidRefractionColorView = colorView
+		suite.scene.fluidRefractionDepthView = nil
+		suite.scene.r = &snapshotRenderer{MockRenderer: suite.rendererMock}
+
+		shMock := light_mocks.NewMockShadowHandler(suite.T())
+		shMock.EXPECT().CSMAtlasTextureView().Return(nil).Once()
+		lh.EXPECT().ShadowHandler().Return(shMock).Once()
+
+		bgp.EXPECT().SetTextureView(4, colorView).Once()
+
+		suite.scene.initSSAOLitBindGroup(sh)
+		bgp.AssertNotCalled(suite.T(), "SetTextureView", 5, mock.Anything)
+	})
+
+	suite.Run("skips both bindings when renderer does not implement fluid fallback views", func() {
+		sh := newShader()
+		_, bgp := newReady()
+		suite.scene.fluidRefractionColorView = nil
+		suite.scene.fluidRefractionDepthView = nil
+		// s.r remains the plain MockRenderer, which does not implement
+		// FluidFallbackColorView / FluidFallbackDepthView.
+
+		suite.scene.initSSAOLitBindGroup(sh)
+		bgp.AssertNotCalled(suite.T(), "SetTextureView", 4, mock.Anything)
+		bgp.AssertNotCalled(suite.T(), "SetTextureView", 5, mock.Anything)
+	})
+}
+
+func (suite *sceneImplTest) TestReleaseResolutionDependentResourcesFluid() {
+	suite.Run("releases and nils fluid refraction resources", func() {
+		// The default handlers are all disabled, so the other release blocks are
+		// skipped; only the fluid refraction release block runs.
+		suite.scene.fluidRefractionColorView = &wgpu.TextureView{}
+		suite.scene.fluidRefractionColorTex = &wgpu.Texture{}
+		suite.scene.fluidRefractionDepthView = &wgpu.TextureView{}
+		suite.scene.fluidRefractionDepthTex = &wgpu.Texture{}
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+
+		suite.Nil(suite.scene.fluidRefractionColorView)
+		suite.Nil(suite.scene.fluidRefractionColorTex)
+		suite.Nil(suite.scene.fluidRefractionDepthView)
+		suite.Nil(suite.scene.fluidRefractionDepthTex)
+	})
+}
+
+func (suite *sceneImplTest) TestReleaseSceneResourcesHiZFallback() {
+	suite.Run("releases and nils hiz fallback view and texture", func() {
+		suite.rendererMock.EXPECT().WaitIdle().Return().Once()
+
+		suite.scene.hizFallbackView = &wgpu.TextureView{}
+		suite.scene.hizFallbackTexture = &wgpu.Texture{}
+
+		err := suite.scene.releaseSceneResources()
+
+		suite.NoError(err)
+		suite.Nil(suite.scene.hizFallbackView)
+		suite.Nil(suite.scene.hizFallbackTexture)
+	})
+}
+
+func (suite *sceneImplTest) TestResizePostProcessingFluidAndBranches() {
+	commonHandlers := func() (*light_mocks.MockLightingHandler, *gbuffer_mocks.MockGBufferHandler, *ssao_mocks.MockHandler, *light_mocks.MockContactShadowHandler, *light_mocks.MockShadowHandler, *ssr_mocks.MockHandler) {
+		lh := light_mocks.NewMockLightingHandler(suite.T())
+		gb := gbuffer_mocks.NewMockGBufferHandler(suite.T())
+		ssaoH := ssao_mocks.NewMockHandler(suite.T())
+		csh := light_mocks.NewMockContactShadowHandler(suite.T())
+		sh := light_mocks.NewMockShadowHandler(suite.T())
+		ssrH := ssr_mocks.NewMockHandler(suite.T())
+
+		suite.scene.gBufferHandler = gb
+		suite.scene.ssaoHandler = ssaoH
+		suite.scene.ssrHandler = ssrH
+		suite.scene.lightHandler = lh
+
+		lh.EXPECT().Bgp("ssao_lit").Return(nil).Maybe()
+		lh.EXPECT().ContactShadowHandler().Return(csh).Maybe()
+		lh.EXPECT().ShadowHandler().Return(sh).Maybe()
+		csh.EXPECT().Enabled().Return(false).Maybe()
+		sh.EXPECT().CSMAtlasTexture().Return(nil).Maybe()
+
+		return lh, gb, ssaoH, csh, sh, ssrH
+	}
+
+	suite.Run("initializes fluid refraction textures and rebinds the lit bind group", func() {
+		suite.scene.buildInjectionMap()
+		suite.scene.postProcessingInitialized = true
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+		suite.scene.fluidInitialized = true
+
+		_, gb, ssaoH, _, _, ssrH := commonHandlers()
+		gb.EXPECT().Enabled().Return(false).Maybe()
+		ssaoH.EXPECT().Enabled().Return(false).Maybe()
+		ssrH.EXPECT().Enabled().Return(false).Maybe()
+
+		comp := composition_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = comp
+		enabledCalls := 0
+		comp.EXPECT().Enabled().RunAndReturn(func() bool {
+			enabledCalls++
+			return enabledCalls >= 3
+		}).Maybe()
+
+		suite.rendererMock.EXPECT().WaitIdle().Return().Once()
+		colorView := &wgpu.TextureView{}
+		colorTex := &wgpu.Texture{}
+		depthView := &wgpu.TextureView{}
+		depthTex := &wgpu.Texture{}
+		suite.rendererMock.EXPECT().CreateCompositionTextures(800, 600, uint32(1)).
+			Return(colorView, colorTex, nil, nil, depthView, depthTex).Once()
+
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
+
+		suite.Same(colorView, suite.scene.fluidRefractionColorView)
+		suite.Same(colorTex, suite.scene.fluidRefractionColorTex)
+		suite.Same(depthView, suite.scene.fluidRefractionDepthView)
+		suite.Same(depthTex, suite.scene.fluidRefractionDepthTex)
+	})
+
+	suite.Run("calls initSSAO when the ssao handler is enabled", func() {
+		suite.scene.buildInjectionMap()
+		suite.scene.postProcessingInitialized = true
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+
+		_, gb, ssaoH, _, _, ssrH := commonHandlers()
+		gb.EXPECT().Enabled().Return(false).Maybe()
+		ssrH.EXPECT().Enabled().Return(false).Maybe()
+		enabledCalls := 0
+		ssaoH.EXPECT().Enabled().RunAndReturn(func() bool {
+			enabledCalls++
+			return enabledCalls >= 2
+		}).Maybe()
+
+		// compositionHandler stays the default real handler (disabled), so the
+		// composition and fluid branches are skipped.
+		suite.rendererMock.EXPECT().WaitIdle().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
+	})
+
+	suite.Run("calls initComposition when the composition handler is enabled", func() {
+		suite.scene.buildInjectionMap()
+		suite.scene.postProcessingInitialized = true
+		suite.scene.screenWidth = 0
+		suite.scene.screenHeight = 0
+
+		_, gb, ssaoH, _, _, ssrH := commonHandlers()
+		gb.EXPECT().Enabled().Return(false).Maybe()
+		ssaoH.EXPECT().Enabled().Return(false).Maybe()
+		ssrH.EXPECT().Enabled().Return(false).Maybe()
+
+		comp := composition_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = comp
+		enabledCalls := 0
+		comp.EXPECT().Enabled().RunAndReturn(func() bool {
+			enabledCalls++
+			return enabledCalls >= 2
+		}).Maybe()
+
+		suite.rendererMock.EXPECT().WaitIdle().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
+	})
+
+	suite.Run("calls initSSR when the ssr handler is enabled", func() {
+		suite.scene.buildInjectionMap()
+		suite.scene.postProcessingInitialized = true
+		suite.scene.screenWidth = 800
+		suite.scene.screenHeight = 600
+
+		_, gb, ssaoH, _, _, ssrH := commonHandlers()
+		gb.EXPECT().Enabled().Return(false).Maybe()
+		ssaoH.EXPECT().Enabled().Return(false).Maybe()
+
+		comp := composition_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = comp
+		comp.EXPECT().Enabled().Return(false).Maybe()
+
+		enabledCalls := 0
+		ssrH.EXPECT().Enabled().RunAndReturn(func() bool {
+			enabledCalls++
+			return enabledCalls >= 2
+		}).Maybe()
+
+		suite.rendererMock.EXPECT().WaitIdle().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.resizePostProcessing() })
+	})
+}
+
+// fluidSubstepKeys returns the ordered pipeline-key sequence dispatched by one
+// full PBF substep for the given solver iteration count.
+func fluidSubstepKeys(iterations int) []string {
+	keys := []string{
+		"fl_spawn", "fl_dispatch_args", "fl_predict", "fl_boundary",
+		"fl_grid_clear", "fl_grid_count", "fl_grid_scan", "fl_grid_block_offsets",
+		"fl_grid_finalize", "fl_grid_scatter", "fl_neighbor_build",
+	}
+	for i := 0; i < iterations; i++ {
+		keys = append(keys, "fl_density", "fl_correct", "fl_apply_correct")
+		if i == iterations-1 {
+			keys = append(keys, "fl_boundary")
+		}
+	}
+	return append(keys, "fl_velocity", "fl_wave_inject", "fl_despawn")
+}
+
+// fluidSurfaceKeys returns the ordered pipeline-key sequence dispatched by the
+// surface extraction stage, optionally including the wave_step advance stage.
+func fluidSurfaceKeys(withWave bool) []string {
+	keys := []string{
+		"fl_dispatch_args", "fl_grid_clear", "fl_grid_count", "fl_grid_scan",
+		"fl_grid_block_offsets", "fl_grid_finalize", "fl_grid_scatter",
+		"fl_surface_bounds_reset", "fl_surface_bounds_reduce",
+	}
+	if withWave {
+		keys = append(keys, "fl_wave_step")
+	}
+	return append(keys,
+		"fl_surface_density", "fl_surface_smooth_x", "fl_surface_smooth",
+		"fl_surface_gradient", "fl_surface_mesh", "fl_surface_mesh_finalize",
+	)
+}
+
+func dispatchPipelineKeys(dispatches []renderer.ComputeDispatch) []string {
+	keys := make([]string, 0, len(dispatches))
+	for _, d := range dispatches {
+		keys = append(keys, d.PipelineKey)
+	}
+	return keys
+}
+
+func containsDispatchKey(dispatches []renderer.ComputeDispatch, key string) bool {
+	for _, d := range dispatches {
+		if d.PipelineKey == key {
+			return true
+		}
+	}
+	return false
+}
+
+// prepareComputeCam configures a minimal camera for PrepareCompute and resets
+// the write pool so the per-frame animator write batch stays empty.
+func prepareComputeCam(suite *sceneImplTest) {
+	camMock := camera_mocks.NewMockCamera(suite.T())
+	camMock.EXPECT().Update().Return().Once()
+	camMock.EXPECT().ViewProjectionMatrix().Return([16]float32{}).Once()
+	camMock.EXPECT().ProjectionMatrix().Return([16]float32{}).Once()
+	camMock.EXPECT().BindGroupProvider().Return(nil).Once()
+	suite.scene.cam = camMock
+	suite.scene.writePool = []bind_group_provider.BufferWrite{}
+}
+
+// prepareFluidConfig carries the per-case values fed into newPrepareFluid.
+type prepareFluidConfig struct {
+	solverIterations   int
+	maxSources         int
+	particleCount      uint32
+	gridCellCount      uint32
+	surfaceNodeCount   int
+	surfaceCellCount   int
+	maxSurfaceVertices int
+	pipelineKey        func(string) string
+	stagedWrites       []bind_group_provider.BufferWrite
+}
+
+func defaultPrepareFluidConfig() prepareFluidConfig {
+	return prepareFluidConfig{
+		solverIterations:   1,
+		maxSources:         100,
+		particleCount:      256,
+		gridCellCount:      64,
+		surfaceNodeCount:   4096,
+		surfaceCellCount:   2048,
+		maxSurfaceVertices: 65536,
+	}
+}
+
+// newPrepareFluid builds a MockFluid and wires the per-stage and buffer
+// bind-group providers needed by the fluid dispatch closures inside
+// PrepareCompute. Callers must still register the Step expectation.
+func newPrepareFluid(suite *sceneImplTest, cfg prepareFluidConfig) *fluid_mocks.MockFluid {
+	flu := fluid_mocks.NewMockFluid(suite.T())
+	stageBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+	buffersBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+	buffersBGP.EXPECT().Buffer(mock.Anything).Return(&wgpu.Buffer{}).Maybe()
+	flu.EXPECT().Bgp(mock.Anything).Return(stageBGP).Maybe()
+	flu.EXPECT().Buffers().Return(buffersBGP).Maybe()
+	pk := cfg.pipelineKey
+	if pk == nil {
+		pk = func(key string) string { return "fl_" + key }
+	}
+	flu.EXPECT().PipelineKey(mock.Anything).RunAndReturn(pk).Maybe()
+	flu.EXPECT().SimulationParticleCount().Return(cfg.particleCount).Maybe()
+	flu.EXPECT().GridCellCount().Return(cfg.gridCellCount).Maybe()
+	flu.EXPECT().SolverIterations().Return(cfg.solverIterations).Maybe()
+	flu.EXPECT().MaxSources().Return(cfg.maxSources).Maybe()
+	flu.EXPECT().MaxSurfaceVertices().Return(cfg.maxSurfaceVertices).Maybe()
+	flu.EXPECT().SurfaceNodeCount().Return(cfg.surfaceNodeCount).Maybe()
+	flu.EXPECT().SurfaceCellCount().Return(cfg.surfaceCellCount).Maybe()
+	flu.EXPECT().StagedWriteData().Return(cfg.stagedWrites).Maybe()
+	return flu
+}
+
+// fluidSolverFluid wraps MockFluid and exposes the optional
+// CurrentSolverIterations capability used by dispatchFluidSubstep.
+type fluidSolverFluid struct {
+	*fluid_mocks.MockFluid
+	currentIterations int
+}
+
+func (f *fluidSolverFluid) CurrentSolverIterations() int { return f.currentIterations }
+
+// fluidSurfaceFluid wraps MockFluid and exposes the optional
+// SurfaceExtractionEnabled capability used by dispatchFluidSurface.
+type fluidSurfaceFluid struct {
+	*fluid_mocks.MockFluid
+	surfaceEnabled bool
+}
+
+func (f *fluidSurfaceFluid) SurfaceExtractionEnabled() bool { return f.surfaceEnabled }
+
+func (suite *sceneImplTest) TestCreateMeshColliderUpdateGroup() {
+	makeBase := func() (*physics_mocks.MockPhysics, *animator_mocks.MockAnimator, *model_mocks.MockModel) {
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		mdlMock := model_mocks.NewMockModel(suite.T())
+		suite.scene.physicsHandler = phMock
+		suite.scene.meshColliderUpdateGroups = nil
+		return phMock, animMock, mdlMock
+	}
+
+	makePhysBGPMock := func() *bgp_mocks.MockBindGroupProvider {
+		bgpMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		bgpMock.EXPECT().Buffer(8).Return(nil).Maybe()
+		return bgpMock
+	}
+
+	makeAnimBGPMock := func() *bgp_mocks.MockBindGroupProvider {
+		bgpMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		bgpMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		bgpMock.EXPECT().Buffer(5).Return(nil).Maybe()
+		bgpMock.EXPECT().Buffer(6).Return(nil).Maybe()
+		bgpMock.EXPECT().Buffer(2).Return(nil).Maybe()
+		return bgpMock
+	}
+
+	makePipe := func() (*pipeline_mocks.MockPipeline, *shader_mocks.MockShader) {
+		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
+		shaderMock := shader_mocks.NewMockShader(suite.T())
+		shaderMock.EXPECT().BindGroupLayoutDescriptor(0).Return(wgpu.BindGroupLayoutDescriptor{}).Maybe()
+		pipeMock.EXPECT().Shader(shader.ShaderTypeCompute).Return(shaderMock).Maybe()
+		return pipeMock, shaderMock
+	}
+
+	suite.Run("sizes not found returns early", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(3).Return(uint32(0), uint32(0), false).Once()
+		suite.NotPanics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 3, mdlMock, 0)
+		})
+		suite.Len(suite.scene.meshColliderUpdateGroups, 0)
+	})
+
+	suite.Run("zero triangles returns early", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(3).Return(uint32(0), uint32(5), true).Once()
+		suite.NotPanics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 3, mdlMock, 0)
+		})
+		suite.Len(suite.scene.meshColliderUpdateGroups, 0)
+	})
+
+	suite.Run("zero nodes returns early", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(3).Return(uint32(5), uint32(0), true).Once()
+		suite.NotPanics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 3, mdlMock, 0)
+		})
+		suite.Len(suite.scene.meshColliderUpdateGroups, 0)
+	})
+
+	suite.Run("zero bone count returns early", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(3).Return(uint32(5), uint32(5), true).Once()
+		mdlMock.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{}}).Once()
+		suite.NotPanics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 3, mdlMock, 0)
+		})
+		suite.Len(suite.scene.meshColliderUpdateGroups, 0)
+	})
+
+	suite.Run("collider skin pipeline nil panics", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(4).Return(uint32(6), uint32(7), true).Once()
+		mdlMock.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}}}).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(0).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(nil).Once()
+		suite.Panics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 4, mdlMock, 0)
+		})
+	})
+
+	suite.Run("collider refit pipeline nil panics", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(4).Return(uint32(6), uint32(7), true).Once()
+		mdlMock.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}}}).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(0).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		skinPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(nil).Once()
+		suite.Panics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 4, mdlMock, 0)
+		})
+	})
+
+	suite.Run("InitBindGroup skin slot 0 error panics", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(4).Return(uint32(6), uint32(7), true).Once()
+		mdlMock.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}}}).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(0).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		skinPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		refitPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+		animMock.EXPECT().ComputeBindGroupProvider().Return(makeAnimBGPMock()).Once()
+		phMock.EXPECT().Buffers().Return(makePhysBGPMock()).Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("skin init err")).Once()
+		suite.Panics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 4, mdlMock, 0)
+		})
+	})
+
+	suite.Run("InitBindGroup skin slot 1 error panics", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(4).Return(uint32(6), uint32(7), true).Once()
+		mdlMock.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}}}).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(0).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		skinPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		refitPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+		animMock.EXPECT().ComputeBindGroupProvider().Return(makeAnimBGPMock()).Once()
+		phMock.EXPECT().Buffers().Return(makePhysBGPMock()).Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("skin slot 1 init err")).Once()
+		suite.Panics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 4, mdlMock, 0)
+		})
+	})
+
+	suite.Run("InitBindGroup refit slot 0 error panics", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(4).Return(uint32(6), uint32(7), true).Once()
+		mdlMock.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}}}).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(0).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		skinPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		refitPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+		animMock.EXPECT().ComputeBindGroupProvider().Return(makeAnimBGPMock()).Once()
+		phMock.EXPECT().Buffers().Return(makePhysBGPMock()).Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Twice()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("refit init err")).Once()
+		suite.Panics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 4, mdlMock, 0)
+		})
+	})
+
+	suite.Run("InitBindGroup refit slot 1 error panics", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(4).Return(uint32(6), uint32(7), true).Once()
+		mdlMock.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}}}).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(0).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		skinPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		refitPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+		animMock.EXPECT().ComputeBindGroupProvider().Return(makeAnimBGPMock()).Once()
+		phMock.EXPECT().Buffers().Return(makePhysBGPMock()).Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("refit slot 1 init err")).Once()
+		suite.Panics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 4, mdlMock, 0)
+		})
+	})
+
+	suite.Run("happy path appends mesh collider update group", func() {
+		phMock, animMock, mdlMock := makeBase()
+		phMock.EXPECT().MeshColliderSizes(5).Return(uint32(6), uint32(7), true).Once()
+		mdlMock.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}, {Name: "spine"}}}).Once()
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		skinPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		refitPipe, _ := makePipe()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+		animMock.EXPECT().ComputeBindGroupProvider().Return(makeAnimBGPMock()).Once()
+		phMock.EXPECT().Buffers().Return(makePhysBGPMock()).Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(4)
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+
+		suite.NotPanics(func() {
+			suite.scene.createMeshColliderUpdateGroup(animMock, 5, mdlMock, 9)
+		})
+
+		suite.Len(suite.scene.meshColliderUpdateGroups, 1)
+		grp := suite.scene.meshColliderUpdateGroups[0]
+		suite.Equal(uint32(5), grp.colliderID)
+		suite.Equal(uint32(2), grp.boneCount)
+		suite.Equal(uint32(9), grp.instanceIndex)
+		suite.Equal(uint32(6), grp.triCount)
+		suite.Equal(uint32(7), grp.nodeCount)
+		suite.NotNil(grp.skinBGP)
+		suite.NotNil(grp.refitBGP)
+	})
+}
+
+func (suite *sceneImplTest) TestInitAnimatorGPUModelNilPanics() {
+	suite.Run("panics when animator has no model", func() {
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().Model().Return(nil).Once()
+		suite.Panics(func() {
+			suite.scene.initAnimatorGPU(animMock, nil, nil, nil)
+		})
+	})
+}
+
+func (suite *sceneImplTest) TestReleaseResolutionDependentResourcesNonNil() {
+	suite.Run("releases nonnil gbuffer textures", func() {
+		gbhMock := gbuffer_mocks.NewMockGBufferHandler(suite.T())
+		suite.scene.gBufferHandler = gbhMock
+		gbhMock.EXPECT().Enabled().Return(true).Once()
+		gbhMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		gbhMock.EXPECT().NormalTextureView().Return(&wgpu.TextureView{}).Maybe()
+		gbhMock.EXPECT().NormalTexture().Return(&wgpu.Texture{}).Maybe()
+		gbhMock.EXPECT().AlbedoTextureView().Return(&wgpu.TextureView{}).Maybe()
+		gbhMock.EXPECT().AlbedoTexture().Return(&wgpu.Texture{}).Maybe()
+		gbhMock.EXPECT().DepthTextureView().Return(&wgpu.TextureView{}).Maybe()
+		gbhMock.EXPECT().DepthTexture().Return(&wgpu.Texture{}).Maybe()
+		gbhMock.EXPECT().SetNormalTextureView(mock.Anything).Maybe()
+		gbhMock.EXPECT().SetNormalTexture(mock.Anything).Maybe()
+		gbhMock.EXPECT().SetAlbedoTextureView(mock.Anything).Maybe()
+		gbhMock.EXPECT().SetAlbedoTexture(mock.Anything).Maybe()
+		gbhMock.EXPECT().SetDepthTextureView(mock.Anything).Maybe()
+		gbhMock.EXPECT().SetDepthTexture(mock.Anything).Maybe()
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+	})
+
+	suite.Run("releases nonnil ssao textures and bind group", func() {
+		ssaoMock := ssao_mocks.NewMockHandler(suite.T())
+		suite.scene.ssaoHandler = ssaoMock
+		ssaoMock.EXPECT().Enabled().Return(true).Once()
+		ssaoMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		ssaoMock.EXPECT().RawTextureView().Return(&wgpu.TextureView{}).Maybe()
+		ssaoMock.EXPECT().RawTexture().Return(&wgpu.Texture{}).Maybe()
+		ssaoMock.EXPECT().BlurredTextureView().Return(&wgpu.TextureView{}).Maybe()
+		ssaoMock.EXPECT().BlurredTexture().Return(&wgpu.Texture{}).Maybe()
+		ssaoMock.EXPECT().ScratchTextureView().Return(&wgpu.TextureView{}).Maybe()
+		ssaoMock.EXPECT().ScratchTexture().Return(&wgpu.Texture{}).Maybe()
+		ssaoMock.EXPECT().SetRawTextureView(mock.Anything).Maybe()
+		ssaoMock.EXPECT().SetRawTexture(mock.Anything).Maybe()
+		ssaoMock.EXPECT().SetBlurredTextureView(mock.Anything).Maybe()
+		ssaoMock.EXPECT().SetBlurredTexture(mock.Anything).Maybe()
+		ssaoMock.EXPECT().SetScratchTextureView(mock.Anything).Maybe()
+		ssaoMock.EXPECT().SetScratchTexture(mock.Anything).Maybe()
+
+		ssaoBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		ssaoBGP.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		ssaoBGP.EXPECT().SetBindGroup(mock.Anything).Once()
+		ssaoMock.EXPECT().Bgp("ssao_compute").Return(ssaoBGP).Once()
+		ssaoMock.EXPECT().Bgp("ssao_blur_h").Return(nil).Maybe()
+		ssaoMock.EXPECT().Bgp("ssao_blur_v").Return(nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+	})
+
+	suite.Run("releases nonnil ssao lit bind group", func() {
+		lhMock := light_mocks.NewMockLightingHandler(suite.T())
+		suite.scene.lightHandler = lhMock
+
+		ssaoLitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		ssaoLitBGP.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		ssaoLitBGP.EXPECT().SetBindGroup(mock.Anything).Once()
+		lhMock.EXPECT().Bgp("ssao_lit").Return(ssaoLitBGP).Once()
+
+		cshMock := light_mocks.NewMockContactShadowHandler(suite.T())
+		cshMock.EXPECT().Enabled().Return(false).Once()
+		lhMock.EXPECT().ContactShadowHandler().Return(cshMock).Once()
+
+		shMock := light_mocks.NewMockShadowHandler(suite.T())
+		shMock.EXPECT().CSMAtlasTexture().Return(nil).Once()
+		lhMock.EXPECT().ShadowHandler().Return(shMock).Once()
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+	})
+
+	suite.Run("releases nonnil contact shadow textures and bind group", func() {
+		lhMock := light_mocks.NewMockLightingHandler(suite.T())
+		suite.scene.lightHandler = lhMock
+		lhMock.EXPECT().Bgp("ssao_lit").Return(nil).Once()
+
+		cshMock := light_mocks.NewMockContactShadowHandler(suite.T())
+		cshMock.EXPECT().Enabled().Return(true).Once()
+		cshMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		cshMock.EXPECT().TextureView().Return(&wgpu.TextureView{}).Maybe()
+		cshMock.EXPECT().Texture().Return(&wgpu.Texture{}).Maybe()
+		cshMock.EXPECT().SetTextureView(mock.Anything).Maybe()
+		cshMock.EXPECT().SetTexture(mock.Anything).Maybe()
+
+		csBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		csBGP.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		csBGP.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Maybe()
+		csBGP.EXPECT().SetBindGroup(mock.Anything).Maybe()
+		cshMock.EXPECT().Bgp("contact_shadow_compute").Return(csBGP).Once()
+		lhMock.EXPECT().ContactShadowHandler().Return(cshMock).Once()
+
+		shMock := light_mocks.NewMockShadowHandler(suite.T())
+		shMock.EXPECT().CSMAtlasTexture().Return(nil).Once()
+		lhMock.EXPECT().ShadowHandler().Return(shMock).Once()
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+	})
+
+	suite.Run("releases nonnil csm shadow lit bind group", func() {
+		lhMock := light_mocks.NewMockLightingHandler(suite.T())
+		suite.scene.lightHandler = lhMock
+		lhMock.EXPECT().Bgp("ssao_lit").Return(nil).Once()
+
+		cshMock := light_mocks.NewMockContactShadowHandler(suite.T())
+		cshMock.EXPECT().Enabled().Return(false).Once()
+		lhMock.EXPECT().ContactShadowHandler().Return(cshMock).Once()
+
+		shMock := light_mocks.NewMockShadowHandler(suite.T())
+		shMock.EXPECT().CSMAtlasTexture().Return(&wgpu.Texture{}).Once()
+		csmBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		csmBGP.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		csmBGP.EXPECT().SetBindGroup(mock.Anything).Once()
+		shMock.EXPECT().Bgp("csm_shadow_lit").Return(csmBGP).Once()
+		lhMock.EXPECT().ShadowHandler().Return(shMock).Once()
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+	})
+
+	suite.Run("releases nonnil composition textures and bind groups", func() {
+		chMock := composition_mocks.NewMockHandler(suite.T())
+		suite.scene.compositionHandler = chMock
+
+		chMock.EXPECT().Enabled().Return(true).Once()
+		chMock.EXPECT().BloomMipCount().Return(0).Once()
+		chMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		chMock.EXPECT().HDRTextureView().Return(&wgpu.TextureView{}).Maybe()
+		chMock.EXPECT().HDRTexture().Return(&wgpu.Texture{}).Maybe()
+		chMock.EXPECT().MSAATextureView().Return(&wgpu.TextureView{}).Maybe()
+		chMock.EXPECT().MSAATexture().Return(&wgpu.Texture{}).Maybe()
+		chMock.EXPECT().DepthTextureView().Return(&wgpu.TextureView{}).Maybe()
+		chMock.EXPECT().DepthTexture().Return(&wgpu.Texture{}).Maybe()
+		chMock.EXPECT().SetHDRTextureView(mock.Anything).Maybe()
+		chMock.EXPECT().SetHDRTexture(mock.Anything).Maybe()
+		chMock.EXPECT().SetMSAATextureView(mock.Anything).Maybe()
+		chMock.EXPECT().SetMSAATexture(mock.Anything).Maybe()
+		chMock.EXPECT().SetDepthTextureView(mock.Anything).Maybe()
+		chMock.EXPECT().SetDepthTexture(mock.Anything).Maybe()
+		chMock.EXPECT().BloomDownTexture().Return(&wgpu.Texture{}).Maybe()
+		chMock.EXPECT().BloomDownReadViews().Return([]*wgpu.TextureView{&wgpu.TextureView{}}).Maybe()
+		chMock.EXPECT().BloomDownStorageViews().Return([]*wgpu.TextureView{&wgpu.TextureView{}}).Maybe()
+		chMock.EXPECT().SetBloomDownTexture(mock.Anything).Maybe()
+		chMock.EXPECT().SetBloomDownReadViews(mock.Anything).Maybe()
+		chMock.EXPECT().SetBloomDownStorageViews(mock.Anything).Maybe()
+		chMock.EXPECT().BloomUpTexture().Return(&wgpu.Texture{}).Maybe()
+		chMock.EXPECT().BloomUpReadViews().Return([]*wgpu.TextureView{&wgpu.TextureView{}}).Maybe()
+		chMock.EXPECT().BloomUpStorageViews().Return([]*wgpu.TextureView{&wgpu.TextureView{}}).Maybe()
+		chMock.EXPECT().BloomUpMip0View().Return(&wgpu.TextureView{}).Maybe()
+		chMock.EXPECT().SetBloomUpTexture(mock.Anything).Maybe()
+		chMock.EXPECT().SetBloomUpReadViews(mock.Anything).Maybe()
+		chMock.EXPECT().SetBloomUpStorageViews(mock.Anything).Maybe()
+		chMock.EXPECT().SetBloomUpMip0View(mock.Anything).Maybe()
+
+		compBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		compBGP.EXPECT().SetSampler(1, mock.Anything).Once()
+		compBGP.EXPECT().SetSampler(3, mock.Anything).Once()
+		compBGP.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		compBGP.EXPECT().SetBindGroup(mock.Anything).Once()
+		chMock.EXPECT().Bgp("composition").Return(compBGP).Once()
+
+		lumBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		lumBGP.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		lumBGP.EXPECT().SetBindGroup(mock.Anything).Once()
+		chMock.EXPECT().Bgp("luminance_compute").Return(lumBGP).Once()
+
+		chMock.EXPECT().LinearSampler().Return(&wgpu.Sampler{}).Once()
+		chMock.EXPECT().SetLinearSampler(mock.Anything).Once()
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+	})
+
+	suite.Run("releases nonnil ssr textures and bind group", func() {
+		ssrMock := ssr_mocks.NewMockHandler(suite.T())
+		suite.scene.ssrHandler = ssrMock
+
+		ssrMock.EXPECT().Enabled().Return(true).Once()
+		ssrMock.EXPECT().HiZMipCount().Return(0).Once()
+		ssrMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		ssrMock.EXPECT().SSRTextureView().Return(&wgpu.TextureView{}).Maybe()
+		ssrMock.EXPECT().SSRTexture().Return(&wgpu.Texture{}).Maybe()
+		ssrMock.EXPECT().HiZTextureView().Return(&wgpu.TextureView{}).Maybe()
+		ssrMock.EXPECT().HiZTexture().Return(&wgpu.Texture{}).Maybe()
+		ssrMock.EXPECT().HiZMipReadViews().Return([]*wgpu.TextureView{&wgpu.TextureView{}}).Maybe()
+		ssrMock.EXPECT().HiZStorageViews().Return([]*wgpu.TextureView{&wgpu.TextureView{}}).Maybe()
+		ssrMock.EXPECT().SetSSRTextureView(mock.Anything).Maybe()
+		ssrMock.EXPECT().SetSSRTexture(mock.Anything).Maybe()
+		ssrMock.EXPECT().SetHiZTextureView(mock.Anything).Maybe()
+		ssrMock.EXPECT().SetHiZTexture(mock.Anything).Maybe()
+		ssrMock.EXPECT().SetHiZMipReadViews(mock.Anything).Maybe()
+		ssrMock.EXPECT().SetHiZStorageViews(mock.Anything).Maybe()
+
+		ssrBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		ssrBGP.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		ssrBGP.EXPECT().SetBindGroup(mock.Anything).Once()
+		ssrMock.EXPECT().Bgp("ssr_compute").Return(ssrBGP).Once()
+		ssrMock.EXPECT().Bgp("hiz_init").Return(nil).Maybe()
+		ssrMock.EXPECT().Bgp("hiz_init_max").Return(nil).Maybe()
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+	})
+
+	suite.Run("releases nonnil taa textures and bind groups", func() {
+		taaMock := taa_mocks.NewMockHandler(suite.T())
+		suite.scene.taaHandler = taaMock
+
+		taaMock.EXPECT().Enabled().Return(true).Once()
+		taaMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		taaMock.EXPECT().TAATextureView().Return(&wgpu.TextureView{}).Maybe()
+		taaMock.EXPECT().TAATexture().Return(&wgpu.Texture{}).Maybe()
+		taaMock.EXPECT().SetTAATextureView(mock.Anything).Maybe()
+		taaMock.EXPECT().SetTAATexture(mock.Anything).Maybe()
+		taaMock.EXPECT().SharpenTextureView().Return(&wgpu.TextureView{}).Maybe()
+		taaMock.EXPECT().SharpenTexture().Return(&wgpu.Texture{}).Maybe()
+		taaMock.EXPECT().SetSharpenTextureView(mock.Anything).Maybe()
+		taaMock.EXPECT().SetSharpenTexture(mock.Anything).Maybe()
+
+		resolveBGP0 := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		resolveBGP0.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		resolveBGP0.EXPECT().SetBindGroup(mock.Anything).Once()
+		resolveBGP1 := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		resolveBGP1.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		resolveBGP1.EXPECT().SetBindGroup(mock.Anything).Once()
+		sharpenBGP0 := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		sharpenBGP0.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		sharpenBGP0.EXPECT().SetBindGroup(mock.Anything).Once()
+		sharpenBGP1 := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		sharpenBGP1.EXPECT().BindGroup().Return(&wgpu.BindGroup{}).Once()
+		sharpenBGP1.EXPECT().SetBindGroup(mock.Anything).Once()
+
+		taaMock.EXPECT().Bgp("taa_resolve_0").Return(resolveBGP0).Once()
+		taaMock.EXPECT().Bgp("taa_resolve_1").Return(resolveBGP1).Once()
+		taaMock.EXPECT().Bgp("taa_sharpen_0").Return(sharpenBGP0).Once()
+		taaMock.EXPECT().Bgp("taa_sharpen_1").Return(sharpenBGP1).Once()
+
+		suite.NotPanics(func() { suite.scene.releaseResolutionDependentResources() })
+	})
+}
+
+// TestPrepareSSRSlotOneSuffix covers scene.go lines 775-778: the slot == 1
+// branch that switches the Hi-Z bind group keys to their "_1" suffixed variants.
+func (suite *sceneImplTest) TestPrepareSSRSlotOneSuffix() {
+	suite.Run("slot one appends suffix to hi-z bind group keys", func() {
+		ssrMock := ssr_mocks.NewMockHandler(suite.T())
+		ssrMock.EXPECT().Enabled().Return(true).Once()
+		ssrMock.EXPECT().ScreenWidth().Return(4).Once()
+		ssrMock.EXPECT().ScreenHeight().Return(4).Once()
+		ssrMock.EXPECT().MaxDistance().Return(float32(0)).Maybe()
+		ssrMock.EXPECT().Thickness().Return(float32(0)).Maybe()
+		ssrMock.EXPECT().Stride().Return(float32(0)).Maybe()
+		ssrMock.EXPECT().MaxSteps().Return(0).Maybe()
+		ssrMock.EXPECT().RoughnessCutoff().Return(float32(0)).Maybe()
+		ssrMock.EXPECT().HiZMipCount().Return(1).Maybe()
+		ssrMock.EXPECT().PipelineKey(mock.Anything).Return("").Maybe()
+		ssrMock.EXPECT().Bgp("ssr_compute").Return(nil).Once()
+		ssrMock.EXPECT().Bgp("hiz_init_1").Return(nil).Once()
+		ssrMock.EXPECT().Bgp("hiz_init_max_1").Return(nil).Once()
+		suite.scene.ssrHandler = ssrMock
+		suite.scene.compositionHandler.SetEnabled(true)
+
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camMock.EXPECT().ProjectionMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().InverseProjectionMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().ViewMatrix().Return([16]float32{}).Once()
+		suite.scene.cam = camMock
+
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(int(1)).Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().BeginComputeFrame().Return().Once()
+		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Times(4)
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(3)
+		suite.rendererMock.EXPECT().EndComputeFrame().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareSSR() })
+	})
+}
+
+// TestPrepareShadowsNonRunningAnimatorSkips covers scene.go lines 1314, 1342,
+// 1498, and 1585: the running-state continue fired in the shadow indirect-args
+// loop, the shadow transform cache build, the CSM cascade loop, and the spot
+// depth pass loop when an animator's lifecycle state is not Running.
+func (suite *sceneImplTest) TestPrepareShadowsNonRunningAnimatorSkips() {
+	suite.Run("cascade loop skips non-running animator", func() {
+		suite.scene.lightHandler.SetEnabled(true)
+		sh := suite.scene.lightHandler.ShadowHandler()
+		csmBGPMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		sh.SetBgp("csm_shadow_lit", csmBGPMock)
+		csmBGPMock.EXPECT().Buffer(2).Return(&wgpu.Buffer{}).Once()
+		csmBGPMock.EXPECT().Buffer(4).Return(nil).Once()
+
+		dl := light_mocks.NewMockLight(suite.T())
+		dl.EXPECT().Enabled().Return(true).Maybe()
+		dl.EXPECT().CastsShadows().Return(true).Maybe()
+		dl.EXPECT().Type().Return(light.LightTypeDirectional).Maybe()
+		dl.EXPECT().Direction().Return([3]float32{0, 0, -1}).Maybe()
+		dl.EXPECT().ShadowBias().Return(float32(0.005)).Maybe()
+		suite.scene.lightHandler.AddLight(dl)
+
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camMock.EXPECT().Near().Return(float32(0.1)).Once()
+		camMock.EXPECT().Controller().Return(nil).Once()
+		camMock.EXPECT().Fov().Return(float32(1.0)).Once()
+		camMock.EXPECT().Aspect().Return(float32(1.0)).Once()
+		camMock.EXPECT().ViewMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().ViewProjectionMatrix().Return([16]float32{}).Once()
+		suite.scene.cam = camMock
+
+		mapKey := model_mocks.NewMockModel(suite.T())
+		mockAnim := animator_mocks.NewMockAnimator(suite.T())
+		mockAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Maybe()
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {mockAnim}}
+
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().BeginShadowFrame().Return().Once()
+		suite.rendererMock.EXPECT().BeginShadowAtlasPass(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().SetShadowViewport(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Twice()
+		suite.rendererMock.EXPECT().EndShadowAtlasPass().Return().Once()
+		suite.rendererMock.EXPECT().EndShadowFrame().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareShadows() })
+	})
+
+	suite.Run("spot depth pass skips non-running animator", func() {
+		suite.scene.lightHandler.SetEnabled(true)
+		sh := suite.scene.lightHandler.ShadowHandler()
+		sh.SetLightShadowAtlasSlots(1)
+		sh.SetLightShadowAtlasCols(1)
+
+		sl := light_mocks.NewMockLight(suite.T())
+		sl.EXPECT().Enabled().Return(true).Maybe()
+		sl.EXPECT().CastsShadows().Return(true).Maybe()
+		sl.EXPECT().Type().Return(light.LightTypeSpot).Maybe()
+		sl.EXPECT().Position().Return([3]float32{0, 5, 0}).Maybe()
+		sl.EXPECT().Direction().Return([3]float32{0, -1, 0}).Maybe()
+		sl.EXPECT().Range().Return(float32(10)).Maybe()
+		sl.EXPECT().OuterCone().Return(float32(0.5)).Maybe()
+		sl.EXPECT().ShadowBias().Return(float32(0.005)).Maybe()
+		sl.EXPECT().InnerCone().Return(float32(0)).Maybe()
+		suite.scene.lightHandler.AddLight(sl)
+
+		mapKey := model_mocks.NewMockModel(suite.T())
+		mockAnim := animator_mocks.NewMockAnimator(suite.T())
+		mockAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Maybe()
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {mockAnim}}
+
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().BeginShadowFrame().Return().Once()
+		suite.rendererMock.EXPECT().BeginShadowAtlasPass(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().SetShadowViewport(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().EndShadowAtlasPass().Return().Once()
+		suite.rendererMock.EXPECT().EndShadowFrame().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareShadows() })
+	})
+}
+
+// TestPrepareShadowsPhysicsAnimMapSkip covers scene.go line 1355: the continue
+// in the shadow transform cache build when a shadow-casting animator is present
+// in physicsSyncAnimMap.
+func (suite *sceneImplTest) TestPrepareShadowsPhysicsAnimMapSkip() {
+	suite.Run("shadow transform cache skips physics-driven animator", func() {
+		suite.scene.lightHandler.SetEnabled(true)
+		sh := suite.scene.lightHandler.ShadowHandler()
+		sh.SetPipelineKey("shadow_static_back", "shadow_static_back")
+		csmBGPMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		sh.SetBgp("csm_shadow_lit", csmBGPMock)
+		csmBGPMock.EXPECT().Buffer(2).Return(&wgpu.Buffer{}).Once()
+		csmBGPMock.EXPECT().Buffer(4).Return(nil).Once()
+
+		dl := light_mocks.NewMockLight(suite.T())
+		dl.EXPECT().Enabled().Return(true).Maybe()
+		dl.EXPECT().CastsShadows().Return(true).Maybe()
+		dl.EXPECT().Type().Return(light.LightTypeDirectional).Maybe()
+		dl.EXPECT().Direction().Return([3]float32{0, 0, -1}).Maybe()
+		dl.EXPECT().ShadowBias().Return(float32(0.005)).Maybe()
+		suite.scene.lightHandler.AddLight(dl)
+
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camMock.EXPECT().Near().Return(float32(0.1)).Once()
+		camMock.EXPECT().Controller().Return(nil).Once()
+		camMock.EXPECT().Fov().Return(float32(1.0)).Once()
+		camMock.EXPECT().Aspect().Return(float32(1.0)).Once()
+		camMock.EXPECT().ViewMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().ViewProjectionMatrix().Return([16]float32{}).Once()
+		suite.scene.cam = camMock
+
+		mockModel := model_mocks.NewMockModel(suite.T())
+		mockModel.EXPECT().CastsShadows().Return(true).Maybe()
+		mockModel.EXPECT().LODCount().Return(1).Maybe()
+		mockModel.EXPECT().LODMeshProvider(0).Return(bgp_mocks.NewMockBindGroupProvider(suite.T())).Maybe()
+		mockModel.EXPECT().Skinned().Return(false).Maybe()
+		mockModel.EXPECT().ShadowCullMode().Return(model.ShadowCullModeBack).Maybe()
+		mockModel.EXPECT().BoundingMin().Return([3]float32{-1000, -1000, -1000}).Maybe()
+		mockModel.EXPECT().BoundingMax().Return([3]float32{1000, 1000, 1000}).Maybe()
+		mapKey := model_mocks.NewMockModel(suite.T())
+		mockAnim := animator_mocks.NewMockAnimator(suite.T())
+		mockAnim.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
+		mockAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		mockAnim.EXPECT().InstanceCount().Return(uint32(1)).Maybe()
+		mockAnim.EXPECT().Model().Return(mockModel).Maybe()
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {mockAnim}}
+		suite.scene.physicsSyncAnimMap = map[animator.Animator]int{mockAnim: 0}
+
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().BeginShadowFrame().Return().Once()
+		suite.rendererMock.EXPECT().BeginShadowAtlasPass(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().SetShadowViewport(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Twice()
+		suite.rendererMock.EXPECT().EndShadowAtlasPass().Return().Once()
+		suite.rendererMock.EXPECT().EndShadowFrame().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareShadows() })
+	})
+}
+
+// TestPrepareShadowsShadowAnimBGPNil covers scene.go lines 1536 and 1640: the
+// continue fired in the cascade and spot shadow draw loops when a running
+// shadow-casting animator resolves to a nil shadow animator bind group.
+func (suite *sceneImplTest) TestPrepareShadowsShadowAnimBGPNil() {
+	suite.Run("cascade loop skips nil shadow animator bind group", func() {
+		suite.scene.lightHandler.SetEnabled(true)
+		sh := suite.scene.lightHandler.ShadowHandler()
+		sh.SetPipelineKey("shadow_static_back", "shadow_static_back")
+		csmBGPMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		sh.SetBgp("csm_shadow_lit", csmBGPMock)
+		csmBGPMock.EXPECT().Buffer(2).Return(&wgpu.Buffer{}).Once()
+		csmBGPMock.EXPECT().Buffer(4).Return(nil).Once()
+
+		dl := light_mocks.NewMockLight(suite.T())
+		dl.EXPECT().Enabled().Return(true).Maybe()
+		dl.EXPECT().CastsShadows().Return(true).Maybe()
+		dl.EXPECT().Type().Return(light.LightTypeDirectional).Maybe()
+		dl.EXPECT().Direction().Return([3]float32{0, 0, -1}).Maybe()
+		dl.EXPECT().ShadowBias().Return(float32(0.005)).Maybe()
+		suite.scene.lightHandler.AddLight(dl)
+
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camMock.EXPECT().Near().Return(float32(0.1)).Once()
+		camMock.EXPECT().Controller().Return(nil).Once()
+		camMock.EXPECT().Fov().Return(float32(1.0)).Once()
+		camMock.EXPECT().Aspect().Return(float32(1.0)).Once()
+		camMock.EXPECT().ViewMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().ViewProjectionMatrix().Return([16]float32{}).Once()
+		suite.scene.cam = camMock
+
+		mockModel := model_mocks.NewMockModel(suite.T())
+		mockModel.EXPECT().CastsShadows().Return(true).Maybe()
+		mockModel.EXPECT().LODCount().Return(1).Maybe()
+		mockModel.EXPECT().LODMeshProvider(0).Return(bgp_mocks.NewMockBindGroupProvider(suite.T())).Maybe()
+		mockModel.EXPECT().Skinned().Return(false).Maybe()
+		mockModel.EXPECT().ShadowCullMode().Return(model.ShadowCullModeBack).Maybe()
+		mockModel.EXPECT().BoundingMin().Return([3]float32{-1000, -1000, -1000}).Maybe()
+		mockModel.EXPECT().BoundingMax().Return([3]float32{1000, 1000, 1000}).Maybe()
+		mapKey := model_mocks.NewMockModel(suite.T())
+		mockAnim := animator_mocks.NewMockAnimator(suite.T())
+		mockAnim.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
+		mockAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		mockAnim.EXPECT().InstanceCount().Return(uint32(1)).Maybe()
+		mockAnim.EXPECT().Model().Return(mockModel).Maybe()
+		mockAnim.EXPECT().InstanceTransform(uint32(0)).Return([3]float32{}, [3]float32{1, 1, 1}).Maybe()
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {mockAnim}}
+
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().BeginShadowFrame().Return().Once()
+		suite.rendererMock.EXPECT().BeginShadowAtlasPass(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().SetShadowViewport(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Twice()
+		suite.rendererMock.EXPECT().EndShadowAtlasPass().Return().Once()
+		suite.rendererMock.EXPECT().EndShadowFrame().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareShadows() })
+	})
+
+	suite.Run("spot depth pass skips nil shadow animator bind group", func() {
+		suite.scene.lightHandler.SetEnabled(true)
+		sh := suite.scene.lightHandler.ShadowHandler()
+		sh.SetLightShadowAtlasSlots(1)
+		sh.SetLightShadowAtlasCols(1)
+		sh.SetPipelineKey("shadow_static_back", "shadow_static_back")
+
+		sl := light_mocks.NewMockLight(suite.T())
+		sl.EXPECT().Enabled().Return(true).Maybe()
+		sl.EXPECT().CastsShadows().Return(true).Maybe()
+		sl.EXPECT().Type().Return(light.LightTypeSpot).Maybe()
+		sl.EXPECT().Position().Return([3]float32{0, 5, 0}).Maybe()
+		sl.EXPECT().Direction().Return([3]float32{0, -1, 0}).Maybe()
+		sl.EXPECT().Range().Return(float32(10)).Maybe()
+		sl.EXPECT().OuterCone().Return(float32(0.5)).Maybe()
+		sl.EXPECT().ShadowBias().Return(float32(0.005)).Maybe()
+		sl.EXPECT().InnerCone().Return(float32(0)).Maybe()
+		suite.scene.lightHandler.AddLight(sl)
+
+		mockModel := model_mocks.NewMockModel(suite.T())
+		mockModel.EXPECT().CastsShadows().Return(true).Maybe()
+		mockModel.EXPECT().LODCount().Return(1).Maybe()
+		mockModel.EXPECT().LODMeshProvider(0).Return(bgp_mocks.NewMockBindGroupProvider(suite.T())).Maybe()
+		mockModel.EXPECT().Skinned().Return(false).Maybe()
+		mockModel.EXPECT().ShadowCullMode().Return(model.ShadowCullModeBack).Maybe()
+		mockModel.EXPECT().BoundingMin().Return([3]float32{-1000, -1000, -1000}).Maybe()
+		mockModel.EXPECT().BoundingMax().Return([3]float32{1000, 1000, 1000}).Maybe()
+		mockModel.EXPECT().BoundingRadius().Return(float32(1000)).Maybe()
+		mapKey := model_mocks.NewMockModel(suite.T())
+		mockAnim := animator_mocks.NewMockAnimator(suite.T())
+		mockAnim.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
+		mockAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		mockAnim.EXPECT().InstanceCount().Return(uint32(1)).Maybe()
+		mockAnim.EXPECT().Model().Return(mockModel).Maybe()
+		mockAnim.EXPECT().InstanceTransform(uint32(0)).Return([3]float32{}, [3]float32{1, 1, 1}).Maybe()
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {mockAnim}}
+
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().BeginShadowFrame().Return().Once()
+		suite.rendererMock.EXPECT().BeginShadowAtlasPass(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().SetShadowViewport(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().EndShadowAtlasPass().Return().Once()
+		suite.rendererMock.EXPECT().EndShadowFrame().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareShadows() })
+	})
+}
+
+// TestPrepareShadowsPointFaceScanSkips covers scene.go lines 1681, 1691-1692,
+// and 1737: the non-running continue in the point light face geometry scan, the
+// physics-driven animator break outerScan, and the non-running continue in the
+// point light face second loop.
+func (suite *sceneImplTest) TestPrepareShadowsPointFaceScanSkips() {
+	suite.Run("point face scan skips non-running and breaks on physics animator", func() {
+		suite.scene.lightHandler.SetEnabled(true)
+		sh := suite.scene.lightHandler.ShadowHandler()
+		sh.SetLightShadowAtlasSlots(6)
+		sh.SetLightShadowAtlasCols(6)
+		sh.SetPipelineKey("shadow_static_back", "shadow_static_back")
+		suite.scene.cullingDisabled = true
+
+		pl := light_mocks.NewMockLight(suite.T())
+		pl.EXPECT().Enabled().Return(true).Maybe()
+		pl.EXPECT().CastsShadows().Return(true).Maybe()
+		pl.EXPECT().Type().Return(light.LightTypePoint).Maybe()
+		pl.EXPECT().Position().Return([3]float32{0, 5, 0}).Maybe()
+		pl.EXPECT().Range().Return(float32(20)).Maybe()
+		pl.EXPECT().ShadowBias().Return(float32(0.005)).Maybe()
+		pl.EXPECT().InnerCone().Return(float32(0)).Maybe()
+		pl.EXPECT().OuterCone().Return(float32(0)).Maybe()
+		pl.EXPECT().Direction().Return([3]float32{}).Maybe()
+		suite.scene.lightHandler.AddLight(pl)
+
+		nonRunAnim := animator_mocks.NewMockAnimator(suite.T())
+		nonRunAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Maybe()
+
+		physModel := model_mocks.NewMockModel(suite.T())
+		physModel.EXPECT().CastsShadows().Return(true).Maybe()
+		physModel.EXPECT().LODCount().Return(1).Maybe()
+		physModel.EXPECT().LODMeshProvider(0).Return(bgp_mocks.NewMockBindGroupProvider(suite.T())).Maybe()
+		physModel.EXPECT().Skinned().Return(false).Maybe()
+		physModel.EXPECT().ShadowCullMode().Return(model.ShadowCullModeBack).Maybe()
+		physModel.EXPECT().BoundingMin().Return([3]float32{-1000, -1000, -1000}).Maybe()
+		physModel.EXPECT().BoundingMax().Return([3]float32{1000, 1000, 1000}).Maybe()
+		physModel.EXPECT().BoundingRadius().Return(float32(1000)).Maybe()
+		physAnim := animator_mocks.NewMockAnimator(suite.T())
+		physAnim.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
+		physAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		physAnim.EXPECT().InstanceCount().Return(uint32(1)).Maybe()
+		physAnim.EXPECT().Model().Return(physModel).Maybe()
+
+		mapKey := model_mocks.NewMockModel(suite.T())
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {nonRunAnim, physAnim}}
+		suite.scene.physicsSyncAnimMap = map[animator.Animator]int{physAnim: 0}
+
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().BeginShadowFrame().Return().Once()
+		suite.rendererMock.EXPECT().BeginShadowAtlasPass(mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().SetShadowViewport(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Times(6)
+		suite.rendererMock.EXPECT().EndShadowAtlasPass().Return().Once()
+		suite.rendererMock.EXPECT().EndShadowFrame().Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareShadows() })
+	})
+}
+
+// TestAddGameObjectSkipsNonRunningAnimator covers scene.go line 1949: the
+// continue fired when an existing pool animator is not Running while a new
+// instance is being added.
+func (suite *sceneImplTest) TestAddGameObjectSkipsNonRunningAnimator() {
+	suite.Run("pool with non-running animator skips to running animator", func() {
+		suite.scene.buildInjectionMap()
+		suite.scene.animatorPool = make(map[model.Model][]animator.Animator)
+		suite.scene.instanceLookup = make(map[animator.Animator]map[uint32]uint64)
+		suite.scene.registry = make(map[uint64]game_object.GameObject)
+
+		poolKey := model_mocks.NewMockModel(suite.T())
+		poolKey.EXPECT().Skinned().Return(false).Maybe()
+		poolKey.EXPECT().Name().Return("testskipnonrun").Maybe()
+
+		pausedAnim := animator_mocks.NewMockAnimator(suite.T())
+		pausedAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Maybe()
+
+		runningAnim := animator_mocks.NewMockAnimator(suite.T())
+		runningAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		runningAnim.EXPECT().InstanceCount().Return(uint32(0)).Once()
+		runningAnim.EXPECT().MaxInstances().Return(uint32(1)).Once()
+		runningAnim.EXPECT().AddInstance().Return(uint32(0), nil).Once()
+		runningAnim.EXPECT().SetInstanceData(uint32(0), mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{poolKey: {pausedAnim, runningAnim}}
+
+		objMock := game_object_mocks.NewMockGameObject(suite.T())
+		objMock.EXPECT().Model().Return(poolKey).Once()
+		objMock.EXPECT().ID().Return(uint64(0)).Maybe()
+		objMock.EXPECT().SetID(mock.Anything).Once()
+		objMock.EXPECT().TransformData().Return([3]float32{}, [3]float32{1, 1, 1}, [3]float32{}, [3]float32{}).Once()
+		objMock.EXPECT().SetAnimator(runningAnim).Once()
+		objMock.EXPECT().SetAnimatorInstanceID(0).Once()
+		objMock.EXPECT().ContactShadowExcluded().Return(false).Once()
+		objMock.EXPECT().Ephemeral().Return(false).Once()
+		objMock.EXPECT().Light().Return(nil).Once()
+		objMock.EXPECT().RigidBody().Return(nil).Once()
+
+		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
+	})
+}
+
+// TestRemoveGameObjectPrunePausedAndDraining covers scene.go lines 2165 and
+// 2167: the SetState(Stopped) branch fired when pruning an empty animator whose
+// lifecycle state is Paused or Draining.
+func (suite *sceneImplTest) TestRemoveGameObjectPrunePausedAndDraining() {
+	suite.Run("prunes empty paused animator to stopped", func() {
+		animLC := lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().RemoveInstance(uint32(0)).Return(uint32(0), false).Once()
+		animMock.EXPECT().InstanceCount().Return(uint32(0)).Once()
+		animMock.EXPECT().Lifecycle().Return(animLC).Maybe()
+
+		objMock := game_object_mocks.NewMockGameObject(suite.T())
+		objMock.EXPECT().Light().Return(nil).Once()
+		objMock.EXPECT().Animator().Return(animMock).Once()
+		objMock.EXPECT().AnimatorInstanceID().Return(0).Once()
+		objMock.EXPECT().SetAnimatorInstanceID(-1).Once()
+
+		suite.scene.registry = map[uint64]game_object.GameObject{1: objMock}
+		suite.scene.RemoveGameObject(1)
+		suite.Equal(lifecycle.LifecycleStateRemoved, animLC.State())
+	})
+
+	suite.Run("prunes empty draining animator to stopped", func() {
+		animLC := lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateDraining))
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().RemoveInstance(uint32(0)).Return(uint32(0), false).Once()
+		animMock.EXPECT().InstanceCount().Return(uint32(0)).Once()
+		animMock.EXPECT().Lifecycle().Return(animLC).Maybe()
+
+		objMock := game_object_mocks.NewMockGameObject(suite.T())
+		objMock.EXPECT().Light().Return(nil).Once()
+		objMock.EXPECT().Animator().Return(animMock).Once()
+		objMock.EXPECT().AnimatorInstanceID().Return(0).Once()
+		objMock.EXPECT().SetAnimatorInstanceID(-1).Once()
+
+		suite.scene.registry = map[uint64]game_object.GameObject{1: objMock}
+		suite.scene.RemoveGameObject(1)
+		suite.Equal(lifecycle.LifecycleStateRemoved, animLC.State())
+	})
+}
+
+// TestSyncFrameSlotMeshColliderGroups covers scene.go lines 2330-2338: the
+// mesh collider update group slot switching with nil group and nil BGP guards.
+func (suite *sceneImplTest) TestSyncFrameSlotMeshColliderGroups() {
+	suite.Run("mesh collider update groups switch slots with nil guards", func() {
+		skinBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		skinBGP.EXPECT().SetSlot(2).Return().Once()
+		refitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		refitBGP.EXPECT().SetSlot(2).Return().Once()
+
+		mockLH := light_mocks.NewMockLightingHandler(suite.T())
+		mockLH.EXPECT().ContactShadowHandler().Return(nil).Once()
+		mockLH.EXPECT().ShadowHandler().Return(nil).Once()
+		mockLH.EXPECT().Bgp("lights").Return(nil).Once()
+		mockLH.EXPECT().Bgp("light_cull").Return(nil).Once()
+		mockLH.EXPECT().Bgp("tile_lit").Return(nil).Once()
+		suite.scene.lightHandler = mockLH
+		suite.scene.gBufferHandler = nil
+		suite.scene.ssaoHandler = nil
+		suite.scene.compositionHandler = nil
+		suite.scene.ssrHandler = nil
+		suite.scene.taaHandler = nil
+
+		suite.scene.meshColliderUpdateGroups = []*meshColliderUpdateGroup{
+			nil,
+			{skinBGP: nil, refitBGP: nil},
+			{skinBGP: skinBGP, refitBGP: nil},
+			{skinBGP: nil, refitBGP: refitBGP},
+		}
+
+		suite.NotPanics(func() { suite.scene.SyncFrameSlot(2) })
+	})
+}
+
+// TestPrepareComputeNonRunningAnimatorSkips covers scene.go lines 2407, 2439,
+// 2555, and 2588: the phase-skip continue fired for an animator whose lifecycle
+// state is neither Running nor Paused in the prepass, phase 1, phase 2, and both
+// dispatchAnimators passes.
+func (suite *sceneImplTest) TestPrepareComputeNonRunningAnimatorSkips() {
+	suite.Run("non-running non-paused animator skipped in every phase", func() {
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camMock.EXPECT().Update().Return().Once()
+		camMock.EXPECT().ViewProjectionMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().ProjectionMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().BindGroupProvider().Return(nil).Once()
+		suite.scene.cam = camMock
+		suite.scene.writePool = []bind_group_provider.BufferWrite{}
+
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateStopped))).Times(5)
+
+		mapKey := model_mocks.NewMockModel(suite.T())
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {animMock}}
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+}
+
+// TestPrepareComputePausedAnimatorDeltaTimeZero covers scene.go lines 2447-2448:
+// the animDeltaTime = 0 branch reached when a valid paused animator advances
+// through phase 1.
+func (suite *sceneImplTest) TestPrepareComputePausedAnimatorDeltaTimeZero() {
+	suite.Run("paused animator receives zero delta time", func() {
+		suite.scene.cullingDisabled = true
+		suite.scene.computePool = worker.NewDynamicWorkerPool(1, 256, 1*time.Second)
+
+		mockShdr := shader_mocks.NewMockShader(suite.T())
+		mockShdr.EXPECT().Declarations().Return([]shader.Annotation{}).Once()
+		mockShdr.EXPECT().WorkgroupSize().Return([3]uint32{0, 1, 1}).Once()
+		mockPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		mockPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(mockShdr).Times(2)
+
+		computeBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camMock.EXPECT().Update().Return().Once()
+		camMock.EXPECT().ViewProjectionMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().ProjectionMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().BindGroupProvider().Return(nil).Once()
+		suite.scene.cam = camMock
+		suite.scene.writePool = []bind_group_provider.BufferWrite{}
+
+		mockModel := model_mocks.NewMockModel(suite.T())
+		mockModel.EXPECT().ComputePipelineKey().Return("paused-key").Times(2)
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Times(5)
+		animMock.EXPECT().InstanceCount().Return(uint32(2)).Times(6)
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Times(2)
+		animMock.EXPECT().Model().Return(mockModel).Times(2)
+		animMock.EXPECT().CullingEnabled().Return(false).Once()
+		animMock.EXPECT().StagedWriteData().Return(nil).Once()
+		animMock.EXPECT().SetScreenSize(mock.Anything, mock.Anything).Return().Once()
+		animMock.EXPECT().SetProjectionX(mock.Anything).Return().Once()
+		animMock.EXPECT().SetHiZMipCount(mock.Anything).Return().Once()
+		animMock.EXPECT().SetViewProj(mock.Anything).Return().Once()
+		animMock.EXPECT().PrepareFrame(float32(0), mock.Anything).Return().Once()
+		animMock.EXPECT().Flush(mock.Anything, mock.Anything, mock.Anything).Return(uint32(2)).Once()
+		animMock.EXPECT().ComputeBindGroupProvider().Return(computeBGP).Once()
+		suite.rendererMock.EXPECT().Pipeline("paused-key").Return(mockPipe).Times(2)
+		animMock.EXPECT().HiZBindGroupProvider().Return(nil).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(d []renderer.ComputeDispatch) bool {
+			return len(d) == 1 && d[0].PipelineKey == "paused-key" && d[0].Providers[0].Provider == computeBGP
+		})).Return().Once()
+
+		mapKey := model_mocks.NewMockModel(suite.T())
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {animMock}}
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+}
+
+// TestPrepareComputeMeshColliderDispatch covers scene.go lines 2702-2749: the
+// mesh collider skinning and BVH refit dispatch block.
+func (suite *sceneImplTest) TestPrepareComputeMeshColliderDispatch() {
+	newCamera := func() {
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camMock.EXPECT().Update().Return().Once()
+		camMock.EXPECT().ViewProjectionMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().ProjectionMatrix().Return([16]float32{}).Once()
+		camMock.EXPECT().BindGroupProvider().Return(nil).Once()
+		suite.scene.cam = camMock
+		suite.scene.writePool = []bind_group_provider.BufferWrite{}
+	}
+
+	suite.Run("collider skin and refit pipelines nil skip entire block", func() {
+		newCamera()
+		skinBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		refitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.meshColliderUpdateGroups = []*meshColliderUpdateGroup{
+			{skinBGP: skinBGP, refitBGP: refitBGP, triCount: 1, nodeCount: 1},
+		}
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		suite.scene.physicsHandler = phMock
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(nil).Once()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(nil).Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+
+	suite.Run("collider skin and refit shaders nil skip dispatch", func() {
+		newCamera()
+		skinBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		refitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.meshColliderUpdateGroups = []*meshColliderUpdateGroup{
+			{skinBGP: skinBGP, refitBGP: refitBGP, triCount: 1, nodeCount: 1},
+		}
+		skinPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		skinPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(nil).Once()
+		refitPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(nil).Once()
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		suite.scene.physicsHandler = phMock
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+
+	suite.Run("collider skin workgroup size zero falls back and refit dispatches", func() {
+		newCamera()
+		skinBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		refitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.meshColliderUpdateGroups = []*meshColliderUpdateGroup{
+			{skinBGP: skinBGP, refitBGP: refitBGP, triCount: 1, nodeCount: 1},
+		}
+		skinShdr := shader_mocks.NewMockShader(suite.T())
+		skinShdr.EXPECT().WorkgroupSize().Return([3]uint32{0, 1, 1}).Once()
+		skinPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		skinPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(skinShdr).Once()
+		refitShdr := shader_mocks.NewMockShader(suite.T())
+		refitPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		suite.scene.physicsHandler = phMock
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(d []renderer.ComputeDispatch) bool {
+			return len(d) == 1 && d[0].PipelineKey == "skin_key" &&
+				d[0].Providers[0].Provider == skinBGP &&
+				d[0].WorkGroupCount == [3]uint32{1, 1, 1}
+		})).Return().Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(d []renderer.ComputeDispatch) bool {
+			return len(d) == 1 && d[0].PipelineKey == "refit_key" &&
+				d[0].Providers[0].Provider == refitBGP &&
+				d[0].WorkGroupCount == [3]uint32{1, 1, 1}
+		})).Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+
+	suite.Run("collider skin normal workgroup size dispatches multiple groups", func() {
+		newCamera()
+		skinBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		refitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.meshColliderUpdateGroups = []*meshColliderUpdateGroup{
+			{skinBGP: skinBGP, refitBGP: refitBGP, triCount: 8, nodeCount: 0},
+		}
+		skinShdr := shader_mocks.NewMockShader(suite.T())
+		skinShdr.EXPECT().WorkgroupSize().Return([3]uint32{4, 1, 1}).Once()
+		skinPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		skinPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(skinShdr).Once()
+		refitShdr := shader_mocks.NewMockShader(suite.T())
+		refitPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		suite.scene.physicsHandler = phMock
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(d []renderer.ComputeDispatch) bool {
+			return len(d) == 1 && d[0].PipelineKey == "skin_key" &&
+				d[0].Providers[0].Provider == skinBGP &&
+				d[0].WorkGroupCount == [3]uint32{2, 1, 1}
+		})).Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+
+	suite.Run("collider skin and refit guards skip all groups", func() {
+		newCamera()
+		skinBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		refitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.meshColliderUpdateGroups = []*meshColliderUpdateGroup{
+			nil,
+			{skinBGP: nil, refitBGP: nil, triCount: 1, nodeCount: 1},
+			{skinBGP: skinBGP, refitBGP: refitBGP, triCount: 0, nodeCount: 0},
+		}
+		skinShdr := shader_mocks.NewMockShader(suite.T())
+		skinShdr.EXPECT().WorkgroupSize().Return([3]uint32{2, 1, 1}).Once()
+		skinPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		skinPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(skinShdr).Once()
+		refitShdr := shader_mocks.NewMockShader(suite.T())
+		refitPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		suite.scene.physicsHandler = phMock
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+
+	suite.Run("collider skin empty refit dispatches one workgroup", func() {
+		newCamera()
+		skinBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		refitBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.meshColliderUpdateGroups = []*meshColliderUpdateGroup{
+			{skinBGP: skinBGP, refitBGP: refitBGP, triCount: 0, nodeCount: 5},
+		}
+		skinShdr := shader_mocks.NewMockShader(suite.T())
+		skinShdr.EXPECT().WorkgroupSize().Return([3]uint32{2, 1, 1}).Once()
+		skinPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		skinPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(skinShdr).Once()
+		refitShdr := shader_mocks.NewMockShader(suite.T())
+		refitPipe := pipeline_mocks.NewMockPipeline(suite.T())
+		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
+		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
+		suite.scene.physicsHandler = phMock
+		suite.rendererMock.EXPECT().Pipeline("skin_key").Return(skinPipe).Once()
+		suite.rendererMock.EXPECT().Pipeline("refit_key").Return(refitPipe).Once()
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(d []renderer.ComputeDispatch) bool {
+			return len(d) == 1 && d[0].PipelineKey == "refit_key" &&
+				d[0].Providers[0].Provider == refitBGP &&
+				d[0].WorkGroupCount == [3]uint32{1, 1, 1}
+		})).Return().Once()
+
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
 }

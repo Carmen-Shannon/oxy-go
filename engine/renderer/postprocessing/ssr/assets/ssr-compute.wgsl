@@ -80,8 +80,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let world_normal = normal_rough.xyz * 2.0 - 1.0;
     let roughness = normal_rough.w;
 
-    // Early out for rough surfaces.
-    if (roughness > ssr_params.roughness_cutoff) {
+    // Early out for rough surfaces or SSR-excluded surfaces (negative roughness).
+    if (roughness < 0.0 || roughness > ssr_params.roughness_cutoff) {
         textureStore(ssr_output, vec2<i32>(gid.xy), vec4<f32>(0.0, 0.0, 0.0, 0.0));
         return;
     }

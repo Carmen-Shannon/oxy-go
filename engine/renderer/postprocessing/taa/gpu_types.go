@@ -73,5 +73,8 @@ func (p *GPUTAAParams) Marshal() []byte {
 	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(p.HistoryRectificationScale))
 	off += 4
 	binary.LittleEndian.PutUint32(buf[off:off+4], math.Float32bits(p.RawHistoryOnly))
+	binary.LittleEndian.PutUint32(buf[off+4:off+8], math.Float32bits(p._pad[0]))
+	binary.LittleEndian.PutUint32(buf[off+8:off+12], math.Float32bits(p._pad[1]))
+	binary.LittleEndian.PutUint32(buf[off+12:off+16], math.Float32bits(p._pad[2]))
 	return buf
 }

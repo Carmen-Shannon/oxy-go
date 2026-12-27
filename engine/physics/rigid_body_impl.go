@@ -20,8 +20,8 @@ type rigidBody struct {
 	// velocity and angularVelocity represent the linear and angular velocity of the rigid body, respectively.
 	velocity, angularVelocity [3]float32
 
-	// mass, inverseMass, bounce, and friction are physical properties that affect how the rigid body interacts with forces and other rigid bodies.
-	mass, inverseMass, bounce, friction float32
+	// mass, inverseMass, bounce, friction, and rollingResistance are physical properties that affect how the rigid body interacts with forces and other rigid bodies.
+	mass, inverseMass, bounce, friction, rollingResistance float32
 
 	// active, static, and kinematic are state flags that determine how the rigid body interacts with other rigid bodies.
 	active, static, kinematic bool
@@ -34,6 +34,10 @@ type rigidBody struct {
 
 	// surfaceOnly indicates whether only surface particles are generated during voxelization (this is true by default)
 	surfaceOnly bool
+
+	// meshCollider indicates that collision for this body is provided by a GPU
+	// mesh collider (exact BVH triangle mesh) instead of voxelized particles.
+	meshCollider bool
 
 	// these properties are populated when creating the Rigid Body, and should not be manually set.
 

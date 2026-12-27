@@ -17,7 +17,7 @@
 //   @group(3) lights     — LightHeader + Light array (storage buffer)
 //   @group(4) shadow     — CSM depth atlas, spot/point atlas, comparison sampler, CSMData uniform, light shadow entries
 //   @group(5) tiles      — TileUniforms + per-tile light counts + per-tile light indices
-//   @group(6) ssao       — blurred SSAO occlusion texture + sampler (fallback: 1×1 white)
+//   @group(6) ssao       — blurred SSAO occlusion texture + sampler (fallback: 1×1 white); fluid surface gradients storage + params uniform at bindings 2-3; fluid scene color/depth snapshot + refraction params uniform at bindings 4-6
 //   @group(4) shadow     — (cont.) contact shadow texture + sampler at bindings 5–6
 
 struct FragmentInput {
@@ -36,9 +36,21 @@ struct FragmentInput {
 //@oxy:include csm_data
 //@oxy:include tile_uniforms
 //@oxy:include light_shadow_entry
+//@oxy:include fluid_surface_params
 
 struct MaterialParams {
     alpha_cutoff: f32,
+    shadow_normal_bias_scale: f32,
+    contact_shadow_excluded: f32,
+    shadow_normal_bias_floor: f32,
+    ssr_excluded: f32,
+    fluid_surface: f32,
+    fluid_clip_min: f32,
+    fluid_clip_max: f32,
+    base_color: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    use_mr_texture: f32,
 }
 
 // ── Bind groups ────────────────────────────────────────────────────
@@ -79,6 +91,26 @@ struct MaterialParams {
 @group(6) @binding(0) var ssao_texture: texture_2d<f32>;
 //@oxy:provider 6 1 ssao ssao_sampler
 @group(6) @binding(1) var ssao_sampler: sampler;
+//@oxy:provider 6 2 ssao fluid_surface_gradients
+@group(6) @binding(2) var<storage, read> fluid_surface_gradients: array<vec4<f32>>;
+//@oxy:provider 6 3 ssao fluid_surface_params
+@group(6) @binding(3) var<uniform> fluid_surface_params: FluidSurfaceParams;
+
+@group(6) @binding(4) var fluid_scene_color: texture_2d<f32>;
+@group(6) @binding(5) var fluid_scene_depth: texture_depth_2d;
+
+struct FluidRefractionParams {
+    inv_view_proj: mat4x4<f32>,
+    screen_size: vec2<f32>,
+    refraction_strength: f32,
+    absorption_strength: f32,
+    soft_distance: f32,
+    max_thickness: f32,
+    enabled: f32,
+    min_thickness: f32,
+};
+
+@group(6) @binding(6) var<uniform> fluid_refraction_params: FluidRefractionParams;
 
 //@oxy:provider 4 5 shadow contact_shadow_texture
 @group(4) @binding(5) var contact_shadow_texture: texture_2d<f32>;
@@ -91,6 +123,77 @@ struct MaterialParams {
 //@oxy:inject LIGHT_TYPE_SPOT u32 light_type_spot
 //@oxy:inject TILE_SIZE u32 tile_size
 const SPECULAR_AA_STRENGTH: f32 = 0.25;
+const FLUID_F0: f32 = 0.02;
+const FLUID_ABSORPTION: vec3<f32> = vec3<f32>(0.35, 0.12, 0.06);
+const FLUID_IOR: f32 = 1.333;
+const FLUID_REFRACTION_ABSORPTION: vec3<f32> = vec3<f32>(0.45, 0.18, 0.09);
+const FAR_SHORE_FADE_DISTANCE: f32 = 0.6;
+
+fn fluid_gradient_node(gx: i32, gy: i32, gz: i32, nx: i32, ny: i32, nz: i32) -> vec3<f32> {
+    let cx = clamp(gx, 0, nx - 1);
+    let cy = clamp(gy, 0, ny - 1);
+    let cz = clamp(gz, 0, nz - 1);
+    let idx = u32(cx + cy * nx + cz * nx * ny);
+    return fluid_surface_gradients[idx].xyz;
+}
+
+fn fluid_catmull_weights(t: f32) -> array<f32, 4> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return array<f32, 4>(
+        -0.5 * t3 + t2 - 0.5 * t,
+         1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+         0.5 * t3 - 0.5 * t2,
+    );
+}
+
+fn fluid_smooth_normal(world_pos: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let cell = max(fluid_surface_params.origin.w, 1e-6);
+    let dims = vec3<i32>(
+        i32(fluid_surface_params.dims.x),
+        i32(fluid_surface_params.dims.y),
+        i32(fluid_surface_params.dims.z),
+    );
+    let grid = (world_pos - fluid_surface_params.origin.xyz) / cell;
+
+    // Outside the surface grid domain, keep the interpolated vertex normal.
+    if (grid.x < -1.0 || grid.y < -1.0 || grid.z < -1.0 ||
+        grid.x > f32(dims.x) + 1.0 || grid.y > f32(dims.y) + 1.0 || grid.z > f32(dims.z) + 1.0) {
+        return fallback;
+    }
+
+    let clamped_grid = clamp(grid, vec3<f32>(0.0), vec3<f32>(f32(dims.x), f32(dims.y), f32(dims.z)));
+    let base = min(
+        vec3<i32>(floor(clamped_grid)),
+        max(dims - vec3<i32>(1, 1, 1), vec3<i32>(0, 0, 0)),
+    );
+    let t = clamped_grid - vec3<f32>(base);
+
+    let wx = fluid_catmull_weights(t.x);
+    let wy = fluid_catmull_weights(t.y);
+    let wz = fluid_catmull_weights(t.z);
+
+    let nx = dims.x + 1;
+    let ny = dims.y + 1;
+    let nz = dims.z + 1;
+
+    var sum = vec3<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        for (var j = 0; j < 4; j++) {
+            for (var i = 0; i < 4; i++) {
+                let g = fluid_gradient_node(base.x + i - 1, base.y + j - 1, base.z + k - 1, nx, ny, nz);
+                sum += g * (wx[i] * wy[j] * wz[k]);
+            }
+        }
+    }
+
+    let gl = length(sum);
+    if (gl > 1e-8) {
+        return -sum / gl;
+    }
+    return fallback;
+}
 
 // ── Attenuation ────────────────────────────────────────────────────
 fn attenuation(distance: f32, light_range: f32) -> f32 {
@@ -173,7 +276,7 @@ fn sample_single_cascade(idx: u32, offset_pos: vec3<f32>) -> f32 {
 }
 
 fn sample_shadow_csm(world_pos: vec3<f32>, normal: vec3<f32>, light_dir: vec3<f32>,
-                     camera_depth: f32) -> f32 {
+                     camera_depth: f32, bias_scale: f32, bias_floor: f32) -> f32 {
     // Select cascade based on 3D world-space distance from camera.
     let dist = length(world_pos - camera.camera_position);
 
@@ -184,7 +287,7 @@ fn sample_shadow_csm(world_pos: vec3<f32>, normal: vec3<f32>, light_dir: vec3<f3
 
     let c          = csm_data.cascades[cascade_idx];
     let n_dot_l    = dot(normal, -light_dir);
-    let offset_pos = world_pos + normal * (c.normal_bias * (1.0 - n_dot_l));
+    let offset_pos = world_pos + normal * (c.normal_bias * bias_scale * max(1.0 - n_dot_l, bias_floor));
 
     var shadow = sample_single_cascade(cascade_idx, offset_pos);
 
@@ -195,7 +298,7 @@ fn sample_shadow_csm(world_pos: vec3<f32>, normal: vec3<f32>, light_dir: vec3<f3
         if dist > blend_start {
             let blend_factor = saturate((dist - blend_start) / (csm_data.inner_radius - blend_start));
             let next_c      = csm_data.cascades[1u];
-            let next_offset = world_pos + normal * (next_c.normal_bias * (1.0 - n_dot_l));
+            let next_offset = world_pos + normal * (next_c.normal_bias * bias_scale * max(1.0 - n_dot_l, bias_floor));
             let shadow_next = sample_single_cascade(1u, next_offset);
             shadow = mix(shadow, shadow_next, blend_factor);
         }
@@ -374,11 +477,11 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     let mapped_normal_dy = dpdy(mapped_normal);
     let normal_variance = max(dot(mapped_normal_dx, mapped_normal_dx), dot(mapped_normal_dy, mapped_normal_dy));
 
-    if (tex_color.a < material_params.alpha_cutoff) {
+    if (tex_color.a * material_params.base_color.a < material_params.alpha_cutoff) {
         discard;
     }
 
-    let albedo = tex_color.rgb * in.color.rgb;
+    let albedo = tex_color.rgb * in.color.rgb * material_params.base_color.rgb;
 
     var N = normalize(in.world_normal);
     if !in.front_facing {
@@ -389,10 +492,30 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     let TBN = mat3x3<f32>(T, B, N);
     var normal = normalize(TBN * mapped_normal);
 
+    // Fluid material opts into per-pixel smooth normals via the FluidSurface
+    // flag. Local PBF fluid (0.5 <= fluid_surface < 2.5) samples the surface
+    // gradient field for a smooth per-pixel normal; far-field water (>= 2.5)
+    // keeps the interpolated vertex normal and only applies front-face handling.
+    var fluid_normal_variance: f32 = 0.0;
+    if (material_params.fluid_surface >= 0.5 && material_params.fluid_surface < 2.5) {
+        normal = fluid_smooth_normal(in.world_position, normal);
+        if !in.front_facing {
+            normal = -normal;
+        }
+        N = normal;
+        let fluid_normal_dx = dpdx(normal);
+        let fluid_normal_dy = dpdy(normal);
+        fluid_normal_variance = max(dot(fluid_normal_dx, fluid_normal_dx),
+                                    dot(fluid_normal_dy, fluid_normal_dy));
+    }
+
     let mr_sample = textureSample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
-    let base_roughness = mr_sample.g;
-    let roughness = saturate(sqrt(base_roughness * base_roughness + normal_variance * SPECULAR_AA_STRENGTH));
-    let metallic = mr_sample.b;
+    let base_roughness = select(material_params.roughness,
+        mr_sample.g * material_params.roughness, material_params.use_mr_texture >= 0.5);
+    let roughness = saturate(sqrt(base_roughness * base_roughness
+        + (normal_variance + fluid_normal_variance) * SPECULAR_AA_STRENGTH));
+    let metallic = saturate(select(material_params.metallic,
+        mr_sample.b * material_params.metallic, material_params.use_mr_texture >= 0.5));
 
     let view_dir = normalize(camera.camera_position - in.world_position);
 
@@ -412,6 +535,11 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     let screen_uv = in.position.xy / vec2<f32>(f32(tile_uniforms.screen_width), f32(tile_uniforms.screen_height));
     let contact_shadow = textureSample(contact_shadow_texture, contact_shadow_sampler, screen_uv).r;
     let ao = textureSample(ssao_texture, ssao_sampler, screen_uv).r;
+    let shadow_bias_scale = select(1.0, material_params.shadow_normal_bias_scale,
+                                   material_params.shadow_normal_bias_scale > 0.0);
+    let shadow_bias_floor = max(material_params.shadow_normal_bias_floor, 0.0);
+    let contact_shadow_factor = select(1.0, contact_shadow,
+                                       material_params.contact_shadow_excluded < 0.5);
 
     var total_light = albedo * (light_header.ambient_color * ao);
     for (var i = 0u; i < num_tile_lights; i++) {
@@ -422,8 +550,8 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
         if (all(contribution < vec3<f32>(0.001))) { continue; }
 
         if light.light_type == LIGHT_TYPE_DIRECTIONAL && light.casts_shadows == 1u {
-            contribution *= sample_shadow_csm(in.world_position, N, light.direction, cam_depth);
-            contribution *= contact_shadow;
+            contribution *= sample_shadow_csm(in.world_position, N, light.direction, cam_depth, shadow_bias_scale, shadow_bias_floor);
+            contribution *= contact_shadow_factor;
         }
 
         if light.light_type == LIGHT_TYPE_SPOT && light.shadow_index != 0xFFFFFFFFu {
@@ -439,5 +567,137 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
         total_light += contribution;
     }
 
+    if (material_params.fluid_surface >= 0.5) {
+        // Local clip bounds apply only to local PBF fluid; far-field water is
+        // never globally clipped by local wave-level splits.
+        let is_local_fluid = material_params.fluid_surface < 2.5;
+        if (is_local_fluid && (in.world_position.y < material_params.fluid_clip_min ||
+            in.world_position.y >= material_params.fluid_clip_max)) {
+            discard;
+        }
+        let n_dot_v = saturate(dot(normal, view_dir));
+        let fresnel = FLUID_F0 + (1.0 - FLUID_F0) * pow(1.0 - n_dot_v, 5.0);
+        var surface_tint: vec3<f32>;
+        var base_opacity: f32;
+        if (is_local_fluid) {
+            surface_tint = fluid_surface_params.color.rgb;
+            base_opacity = clamp(fluid_surface_params.color.a, 0.0, 1.0);
+        } else {
+            surface_tint = in.color.rgb;
+            base_opacity = clamp(in.color.a, 0.0, 1.0);
+            if (base_opacity <= 0.001) {
+                discard;
+            }
+        }
+
+        // Far water fades toward the opaque scene near the shoreline. Where the
+        // background geometry is close to the surface in world space, the water
+        // column is thin, so base_opacity rolls off smoothly over a short
+        // distance and the distant water melds into the beach without a hard
+        // alpha edge. Local PBF fluid handles its own shoreline and is skipped.
+        if (!is_local_fluid && fluid_refraction_params.enabled >= 0.5) {
+            let px = clamp(vec2<i32>(in.position.xy), vec2<i32>(0),
+                           vec2<i32>(textureDimensions(fluid_scene_depth)) - vec2<i32>(1));
+            let base_uv = (vec2<f32>(px) + vec2<f32>(0.5)) / fluid_refraction_params.screen_size;
+            let bg_depth = textureLoad(fluid_scene_depth, px, 0);
+            if (bg_depth < 0.99999) {
+                let ndc = vec4<f32>(base_uv.x * 2.0 - 1.0, 1.0 - base_uv.y * 2.0, bg_depth, 1.0);
+                let bg_clip = fluid_refraction_params.inv_view_proj * ndc;
+                let bg_world = bg_clip.xyz / bg_clip.w;
+                let shore_dist = length(bg_world - in.world_position);
+                base_opacity *= smoothstep(0.0, FAR_SHORE_FADE_DISTANCE, shore_dist);
+                if (base_opacity <= 0.001) {
+                    discard;
+                }
+            }
+        }
+        let path_scale = 1.0 + (1.0 - n_dot_v) * 2.0;
+        let transmittance = exp(-FLUID_ABSORPTION * path_scale);
+        let fluid_color = total_light * transmittance;
+        let fresnel_weight = saturate(fresnel * 1.6);
+        var fluid_alpha: f32;
+        if (is_local_fluid) {
+            fluid_alpha = clamp(mix(base_opacity, 1.0, fresnel_weight), 0.0, 1.0);
+        } else {
+            fluid_alpha = clamp(base_opacity * (1.0 + fresnel_weight * 1.25), 0.0, 1.0);
+        }
+
+        // Pool-layer and airborne fragments composite against the opaque HDR
+        // snapshot using screen-space refraction and depth-based absorption.
+        if (fluid_refraction_params.enabled >= 0.5) {
+            let px = clamp(vec2<i32>(in.position.xy), vec2<i32>(0),
+                           vec2<i32>(textureDimensions(fluid_scene_color)) - vec2<i32>(1));
+            let base_uv = (vec2<f32>(px) + vec2<f32>(0.5)) / fluid_refraction_params.screen_size;
+
+            let bg_depth = textureLoad(fluid_scene_depth, px, 0);
+
+            var thickness = fluid_refraction_params.max_thickness;
+            var intersection = 1.0;
+            if (bg_depth < 0.99999) {
+                let ndc = vec4<f32>(base_uv.x * 2.0 - 1.0, 1.0 - base_uv.y * 2.0, bg_depth, 1.0);
+                let bg_clip = fluid_refraction_params.inv_view_proj * ndc;
+                let bg_world = bg_clip.xyz / bg_clip.w;
+                let dist = length(bg_world - in.world_position);
+                thickness = clamp(dist, max(fluid_refraction_params.min_thickness, 0.0), fluid_refraction_params.max_thickness);
+                intersection = smoothstep(0.0, max(fluid_refraction_params.soft_distance, 1e-4), dist);
+            }
+
+            let incident = normalize(in.world_position - camera.camera_position);
+            var refr_dir = refract(incident, normal, 1.0 / FLUID_IOR);
+            if (dot(refr_dir, refr_dir) < 1e-6) {
+                refr_dir = incident;
+            }
+
+            let probe_world = in.world_position + refr_dir *
+                clamp(thickness * 0.5, 0.1, 1.5) * mix(0.25, 1.0, intersection);
+            let clip = camera.view_proj * vec4<f32>(probe_world, 1.0);
+            var probe_uv = base_uv;
+            if (clip.w > 1e-5) {
+                probe_uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            }
+
+            var offset = (probe_uv - base_uv) * fluid_refraction_params.refraction_strength * intersection;
+            let offset_len = length(offset);
+            if (offset_len > 0.03) {
+                offset = offset / offset_len * 0.03;
+            }
+            let refr_uv = clamp(base_uv + offset, vec2<f32>(0.001), vec2<f32>(0.999));
+
+            let bg_color = textureSampleLevel(fluid_scene_color, ssao_sampler, refr_uv, 0.0).rgb;
+            let dst_color = textureSampleLevel(fluid_scene_color, ssao_sampler, base_uv, 0.0).rgb;
+
+            let depth_transmittance = exp(-FLUID_REFRACTION_ABSORPTION *
+                fluid_refraction_params.absorption_strength * thickness);
+
+            // Flatten the refracted background's brightness into a consistent
+            // water-tinted color so bright walls/floor behind shallow or sloped
+            // fluid cannot wash the surface lighter.
+            let bg_luma = clamp(dot(bg_color, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+            let refracted_tint = surface_tint * (0.50 + 0.20 * bg_luma);
+            let refracted_bg = refracted_tint * depth_transmittance;
+
+            let soft_alpha = fluid_alpha;
+            let background_weight = (1.0 - soft_alpha) * 0.6;
+
+            // The pool blends SrcAlpha/OneMinusSrcAlpha over the opaque snapshot
+            // (dst_color at base_uv), so solve for the source color to produce
+            // the desired composite P = src * out_alpha + dst * (1 - out_alpha).
+            let refracted_P = fluid_color * (1.0 - background_weight) + refracted_bg * background_weight;
+            // In the far-water shoreline fade, low opacity cannot reproduce a
+            // fully tinted inverse-alpha color without negative source values.
+            // Blend to a direct alpha composite there; open water retains the
+            // refraction composite, and local fluid always uses it.
+            let direct_P = mix(dst_color, fluid_color, soft_alpha);
+            let refraction_weight = select(smoothstep(0.55, 0.80, soft_alpha), 1.0, is_local_fluid);
+            let P = mix(direct_P, refracted_P, refraction_weight);
+            // Local fluid keeps a higher minimum alpha for its opaque scene
+            // composite; far water uses a lower floor so the shoreline fade
+            // stays smooth instead of snapping to the refraction minimum.
+            let out_alpha = select(max(soft_alpha, 0.01), max(soft_alpha, 0.08), is_local_fluid);
+            let src = max((P - dst_color * (1.0 - out_alpha)) / out_alpha, vec3<f32>(0.0));
+            return vec4<f32>(src, out_alpha);
+        }
+        return vec4<f32>(fluid_color, fluid_alpha);
+    }
     return vec4<f32>(total_light, tex_color.a);
 }

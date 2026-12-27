@@ -23,8 +23,36 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
     return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
 }
 
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = pow(c, vec3<f32>(1.0 / 2.4)) * 1.055 - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+fn hash_u32(x: u32) -> u32 {
+    var v = x;
+    v = v ^ (v >> 16u);
+    v = v * 0x7feb352du;
+    v = v ^ (v >> 15u);
+    v = v * 0x846ca68bu;
+    v = v ^ (v >> 16u);
+    return v;
+}
+
+fn dither_noise(p: vec2<u32>) -> f32 {
+    let n1 = f32(hash_u32(p.x * 1973u + p.y * 9277u + 0x9e3779b9u) >> 8u) / 16777216.0;
+    let n2 = f32(hash_u32(p.x * 1973u + p.y * 9277u + 0x85ebca6bu) >> 8u) / 16777216.0;
+    return (n1 + n2 - 1.0) / 255.0;
+}
+
 @fragment
-fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+fn fs_main(@location(0) uv: vec2<f32>, @builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let hdr = textureSample(hdr_texture, hdr_sampler, uv).rgb;
     let ssr = textureSample(ssr_texture, ssr_sampler, uv);
 
@@ -51,7 +79,12 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         color = aces_tonemap(color);
     }
 
-    // NOTE: No manual gamma / sRGB conversion here. The swapchain format is
-    // *Srgb, so the GPU hardware converts linear→sRGB automatically on write.
-    return vec4<f32>(color, 1.0);
+    // Dither in sRGB space before the 8-bit sRGB swapchain quantizes the
+    // result; triangular +/-1 LSB noise breaks up contour banding on smooth
+    // gradients. Native swapchains are sRGB, so convert back to linear and
+    // let the hardware sRGB encode perform the final conversion.
+    let srgb = linear_to_srgb(saturate(color));
+    let px = vec2<u32>(u32(pos.x), u32(pos.y));
+    let encoded = saturate(srgb + vec3<f32>(dither_noise(px)));
+    return vec4<f32>(srgb_to_linear(encoded), 1.0);
 }

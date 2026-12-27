@@ -801,9 +801,590 @@ func (suite *wgpuRendererBackendTest) TestMergeBindGroupLayouts() {
 	})
 }
 
+func (suite *wgpuRendererBackendTest) TestNativeJSPresentHooks() {
+	suite.Run("js present configure is a no-op", func() {
+		backend := newTestWGPURendererBackend()
+
+		suite.NotPanics(func() {
+			backend.jsPresentConfigure(800, 600)
+		})
+	})
+
+	suite.Run("js present targets returns the swapchain view and a nil canvas view", func() {
+		backend := newTestWGPURendererBackend()
+		swapchainView := new(wgpu.TextureView)
+
+		gotView, gotCanvas := backend.jsPresentTargets(swapchainView)
+
+		suite.Same(swapchainView, gotView)
+		suite.Nil(gotCanvas)
+	})
+
+	suite.Run("js present pass is a no-op", func() {
+		backend := newTestWGPURendererBackend()
+
+		suite.NotPanics(func() {
+			backend.jsPresentPass(new(wgpu.CommandEncoder), new(wgpu.TextureView))
+		})
+	})
+
+	suite.Run("js present cleanup sets present state to nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.presentState = &presentState{}
+
+		backend.jsPresentCleanup()
+
+		suite.Nil(backend.presentState)
+	})
+}
+
+func (suite *wgpuRendererBackendTest) TestSnapshotGBufferDepth() {
+	suite.Run("returns early when the gbuffer pass is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.gbufferFrameEncoder = new(wgpu.CommandEncoder)
+		backend.gbufferNormView = new(wgpu.TextureView)
+		backend.gbufferAlbedoView = new(wgpu.TextureView)
+		backend.gbufferDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotGBufferDepth(new(wgpu.Texture), new(wgpu.Texture), 4, 4)
+		})
+		suite.Nil(backend.gbufferPass)
+	})
+
+	suite.Run("returns early when the gbuffer frame encoder is nil", func() {
+		backend := newTestWGPURendererBackend()
+		pass := new(wgpu.RenderPassEncoder)
+		backend.gbufferPass = pass
+		backend.gbufferNormView = new(wgpu.TextureView)
+		backend.gbufferAlbedoView = new(wgpu.TextureView)
+		backend.gbufferDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotGBufferDepth(new(wgpu.Texture), new(wgpu.Texture), 4, 4)
+		})
+		suite.Same(pass, backend.gbufferPass)
+	})
+
+	suite.Run("returns early when the gbuffer depth view is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.gbufferPass = new(wgpu.RenderPassEncoder)
+		backend.gbufferFrameEncoder = new(wgpu.CommandEncoder)
+		backend.gbufferNormView = new(wgpu.TextureView)
+		backend.gbufferAlbedoView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotGBufferDepth(new(wgpu.Texture), new(wgpu.Texture), 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the source depth texture is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.gbufferPass = new(wgpu.RenderPassEncoder)
+		backend.gbufferFrameEncoder = new(wgpu.CommandEncoder)
+		backend.gbufferNormView = new(wgpu.TextureView)
+		backend.gbufferAlbedoView = new(wgpu.TextureView)
+		backend.gbufferDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotGBufferDepth(nil, new(wgpu.Texture), 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the destination depth texture is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.gbufferPass = new(wgpu.RenderPassEncoder)
+		backend.gbufferFrameEncoder = new(wgpu.CommandEncoder)
+		backend.gbufferNormView = new(wgpu.TextureView)
+		backend.gbufferAlbedoView = new(wgpu.TextureView)
+		backend.gbufferDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotGBufferDepth(new(wgpu.Texture), nil, 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the width is zero", func() {
+		backend := newTestWGPURendererBackend()
+		backend.gbufferPass = new(wgpu.RenderPassEncoder)
+		backend.gbufferFrameEncoder = new(wgpu.CommandEncoder)
+		backend.gbufferNormView = new(wgpu.TextureView)
+		backend.gbufferAlbedoView = new(wgpu.TextureView)
+		backend.gbufferDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotGBufferDepth(new(wgpu.Texture), new(wgpu.Texture), 0, 4)
+		})
+	})
+
+	suite.Run("returns early when the height is zero", func() {
+		backend := newTestWGPURendererBackend()
+		backend.gbufferPass = new(wgpu.RenderPassEncoder)
+		backend.gbufferFrameEncoder = new(wgpu.CommandEncoder)
+		backend.gbufferNormView = new(wgpu.TextureView)
+		backend.gbufferAlbedoView = new(wgpu.TextureView)
+		backend.gbufferDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotGBufferDepth(new(wgpu.Texture), new(wgpu.Texture), 4, 0)
+		})
+	})
+
+	suite.Run("copies depth and resumes the gbuffer pass with load op load", func() {
+		device, queue, cleanup := newTestHeadlessDevice(suite.T())
+		defer cleanup()
+		if device == nil {
+			suite.T().Skipf("no software wgpu adapter available")
+		}
+
+		backend := newTestWGPURendererBackend()
+		backend.device = device
+		backend.queue = queue
+
+		normView, normTex, albedoView, albedoTex, depthView, depthTex := backend.CreateGBufferTextures(4, 4)
+		defer normTex.Release()
+		defer albedoTex.Release()
+		defer depthTex.Release()
+		defer normView.Release()
+		defer albedoView.Release()
+		defer depthView.Release()
+
+		dstDepthTex := device.CreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageCopyDst | wgpu.TextureUsageTextureBinding,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatDepth24Plus,
+			SampleCount: 1,
+		})
+		defer dstDepthTex.Release()
+
+		backend.BeginGBufferFrame()
+		backend.BeginGBufferPass(normView, albedoView, depthView)
+		oldPass := backend.gbufferPass
+
+		backend.SnapshotGBufferDepth(depthTex, dstDepthTex, 4, 4)
+
+		suite.NotNil(backend.gbufferPass)
+		suite.NotEqual(oldPass, backend.gbufferPass)
+
+		backend.gbufferPass.End()
+		commandBuffer := backend.gbufferFrameEncoder.Finish(nil)
+		queue.Submit(commandBuffer)
+		device.Poll(true, nil)
+	})
+}
+
+func (suite *wgpuRendererBackendTest) TestSnapshotHDRTextures() {
+	suite.Run("returns early when not an hdr frame", func() {
+		backend := newTestWGPURendererBackend()
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(new(wgpu.Texture), new(wgpu.Texture), 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the frame pass is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.isHDRFrame = true
+		backend.frameEncoder = new(wgpu.CommandEncoder)
+		backend.hdrColorView = new(wgpu.TextureView)
+		backend.hdrDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(new(wgpu.Texture), new(wgpu.Texture), 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the frame encoder is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.isHDRFrame = true
+		backend.framePass = new(wgpu.RenderPassEncoder)
+		backend.hdrColorView = new(wgpu.TextureView)
+		backend.hdrDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(new(wgpu.Texture), new(wgpu.Texture), 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the hdr color view is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.isHDRFrame = true
+		backend.framePass = new(wgpu.RenderPassEncoder)
+		backend.frameEncoder = new(wgpu.CommandEncoder)
+		backend.hdrDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(new(wgpu.Texture), new(wgpu.Texture), 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the hdr depth view is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.isHDRFrame = true
+		backend.framePass = new(wgpu.RenderPassEncoder)
+		backend.frameEncoder = new(wgpu.CommandEncoder)
+		backend.hdrColorView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(new(wgpu.Texture), new(wgpu.Texture), 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the source color texture is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.isHDRFrame = true
+		backend.framePass = new(wgpu.RenderPassEncoder)
+		backend.frameEncoder = new(wgpu.CommandEncoder)
+		backend.hdrColorView = new(wgpu.TextureView)
+		backend.hdrDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(nil, new(wgpu.Texture), 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the destination color texture is nil", func() {
+		backend := newTestWGPURendererBackend()
+		backend.isHDRFrame = true
+		backend.framePass = new(wgpu.RenderPassEncoder)
+		backend.frameEncoder = new(wgpu.CommandEncoder)
+		backend.hdrColorView = new(wgpu.TextureView)
+		backend.hdrDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(new(wgpu.Texture), nil, 4, 4)
+		})
+	})
+
+	suite.Run("returns early when the width is zero", func() {
+		backend := newTestWGPURendererBackend()
+		backend.isHDRFrame = true
+		backend.framePass = new(wgpu.RenderPassEncoder)
+		backend.frameEncoder = new(wgpu.CommandEncoder)
+		backend.hdrColorView = new(wgpu.TextureView)
+		backend.hdrDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(new(wgpu.Texture), new(wgpu.Texture), 0, 4)
+		})
+	})
+
+	suite.Run("returns early when the height is zero", func() {
+		backend := newTestWGPURendererBackend()
+		backend.isHDRFrame = true
+		backend.framePass = new(wgpu.RenderPassEncoder)
+		backend.frameEncoder = new(wgpu.CommandEncoder)
+		backend.hdrColorView = new(wgpu.TextureView)
+		backend.hdrDepthView = new(wgpu.TextureView)
+
+		suite.NotPanics(func() {
+			backend.SnapshotHDRTextures(new(wgpu.Texture), new(wgpu.Texture), 4, 0)
+		})
+	})
+
+	suite.Run("copies color and resumes a single sampled hdr pass with load op load", func() {
+		device, queue, cleanup := newTestHeadlessDevice(suite.T())
+		defer cleanup()
+		if device == nil {
+			suite.T().Skipf("no software wgpu adapter available")
+		}
+
+		backend := newTestWGPURendererBackend()
+		backend.device = device
+		backend.queue = queue
+		backend.renderPassDescriptor = &wgpu.RenderPassDescriptor{
+			ColorAttachments: []wgpu.RenderPassColorAttachment{
+				{ClearValue: wgpu.Color{R: 0.1, G: 0.1, B: 0.1, A: 1.0}},
+			},
+		}
+
+		hdrColorTex := device.CreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageCopySrc,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatRGBA16Float,
+			SampleCount: 1,
+		})
+		defer hdrColorTex.Release()
+		hdrColorView := hdrColorTex.CreateView(nil)
+		defer hdrColorView.Release()
+
+		hdrDepthTex := device.CreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageRenderAttachment,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatDepth32Float,
+			SampleCount: 1,
+		})
+		defer hdrDepthTex.Release()
+		hdrDepthView := hdrDepthTex.CreateView(nil)
+		defer hdrDepthView.Release()
+
+		dstColorTex := device.CreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageCopyDst,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatRGBA16Float,
+			SampleCount: 1,
+		})
+		defer dstColorTex.Release()
+
+		backend.BeginHDRFrame(hdrColorView, nil, hdrDepthView, 1)
+		oldPass := backend.framePass
+
+		backend.SnapshotHDRTextures(hdrColorTex, dstColorTex, 4, 4)
+
+		suite.NotNil(backend.framePass)
+		suite.NotEqual(oldPass, backend.framePass)
+		suite.Equal(uint32(1), backend.hdrSampleCount)
+		suite.Nil(backend.hdrResolveView)
+
+		backend.framePass.End()
+		commandBuffer := backend.frameEncoder.Finish(nil)
+		queue.Submit(commandBuffer)
+		device.Poll(true, nil)
+	})
+
+	suite.Run("resumes a multisampled hdr pass with a resolve target", func() {
+		device, queue, cleanup := newTestHeadlessDevice(suite.T())
+		defer cleanup()
+		if device == nil {
+			suite.T().Skipf("no software wgpu adapter available")
+		}
+
+		msaaColorTex, err := device.TryCreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageRenderAttachment,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatRGBA16Float,
+			SampleCount: 4,
+		})
+		if err != nil {
+			suite.T().Skipf("fallback adapter does not support multisampled textures: %v", err)
+		}
+		defer msaaColorTex.Release()
+		msaaColorView := msaaColorTex.CreateView(nil)
+		defer msaaColorView.Release()
+
+		resolveTex, err := device.TryCreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageRenderAttachment,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatRGBA16Float,
+			SampleCount: 1,
+		})
+		if err != nil {
+			suite.T().Skipf("fallback adapter does not support multisampled resolve: %v", err)
+		}
+		defer resolveTex.Release()
+		resolveView := resolveTex.CreateView(nil)
+		defer resolveView.Release()
+
+		msaaDepthTex, err := device.TryCreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageRenderAttachment,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatDepth32Float,
+			SampleCount: 4,
+		})
+		if err != nil {
+			suite.T().Skipf("fallback adapter does not support multisampled depth: %v", err)
+		}
+		defer msaaDepthTex.Release()
+		msaaDepthView := msaaDepthTex.CreateView(nil)
+		defer msaaDepthView.Release()
+
+		srcColorTex := device.CreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageCopySrc,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatRGBA16Float,
+			SampleCount: 1,
+		})
+		defer srcColorTex.Release()
+
+		dstColorTex := device.CreateTexture(&wgpu.TextureDescriptor{
+			Usage:       wgpu.TextureUsageCopyDst,
+			Dimension:   wgpu.TextureDimension2D,
+			Size:        wgpu.Extent3D{Width: 4, Height: 4, DepthOrArrayLayers: 1},
+			Format:      wgpu.TextureFormatRGBA16Float,
+			SampleCount: 1,
+		})
+		defer dstColorTex.Release()
+
+		backend := newTestWGPURendererBackend()
+		backend.device = device
+		backend.queue = queue
+		backend.renderPassDescriptor = &wgpu.RenderPassDescriptor{
+			ColorAttachments: []wgpu.RenderPassColorAttachment{
+				{ClearValue: wgpu.Color{R: 0.1, G: 0.1, B: 0.1, A: 1.0}},
+			},
+		}
+
+		backend.BeginHDRFrame(msaaColorView, resolveView, msaaDepthView, 4)
+		oldPass := backend.framePass
+
+		backend.SnapshotHDRTextures(srcColorTex, dstColorTex, 4, 4)
+
+		suite.NotNil(backend.framePass)
+		suite.NotEqual(oldPass, backend.framePass)
+		suite.Equal(uint32(4), backend.hdrSampleCount)
+		suite.NotNil(backend.hdrResolveView)
+
+		backend.framePass.End()
+		commandBuffer := backend.frameEncoder.Finish(nil)
+		queue.Submit(commandBuffer)
+		device.Poll(true, nil)
+	})
+}
+
+func (suite *wgpuRendererBackendTest) TestFluidFallbackViews() {
+	suite.Run("color view creates and caches a one by one white texture on first call", func() {
+		device, queue, cleanup := newTestHeadlessDevice(suite.T())
+		defer cleanup()
+		if device == nil {
+			suite.T().Skipf("no software wgpu adapter available")
+		}
+
+		backend := newTestWGPURendererBackend()
+		backend.device = device
+		backend.queue = queue
+
+		view := backend.FluidFallbackColorView()
+
+		suite.NotNil(view)
+		suite.NotNil(backend.fluidFallbackColorTex)
+		suite.Same(backend.fluidFallbackColorView, view)
+
+		tex := backend.fluidFallbackColorTex
+		suite.Equal(uint32(1), tex.GetWidth())
+		suite.Equal(uint32(1), tex.GetHeight())
+		suite.Equal(uint32(1), tex.GetSampleCount())
+		suite.Equal(wgpu.TextureFormatRGBA8Unorm, tex.GetFormat())
+		suite.Equal(wgpu.TextureUsageTextureBinding|wgpu.TextureUsageCopyDst, tex.GetUsage())
+	})
+
+	suite.Run("color view returns the cached view on the second call", func() {
+		device, queue, cleanup := newTestHeadlessDevice(suite.T())
+		defer cleanup()
+		if device == nil {
+			suite.T().Skipf("no software wgpu adapter available")
+		}
+
+		backend := newTestWGPURendererBackend()
+		backend.device = device
+		backend.queue = queue
+
+		first := backend.FluidFallbackColorView()
+		firstTex := backend.fluidFallbackColorTex
+
+		second := backend.FluidFallbackColorView()
+
+		suite.NotNil(second)
+		suite.Same(first, second)
+		suite.Same(firstTex, backend.fluidFallbackColorTex)
+	})
+
+	suite.Run("depth view creates and caches a one by one texture on first call", func() {
+		device, queue, cleanup := newTestHeadlessDevice(suite.T())
+		defer cleanup()
+		if device == nil {
+			suite.T().Skipf("no software wgpu adapter available")
+		}
+
+		backend := newTestWGPURendererBackend()
+		backend.device = device
+		backend.queue = queue
+
+		view := backend.FluidFallbackDepthView()
+
+		suite.NotNil(view)
+		suite.NotNil(backend.fluidFallbackDepthTex)
+		suite.Same(backend.fluidFallbackDepthView, view)
+
+		tex := backend.fluidFallbackDepthTex
+		suite.Equal(uint32(1), tex.GetWidth())
+		suite.Equal(uint32(1), tex.GetHeight())
+		suite.Equal(uint32(1), tex.GetSampleCount())
+		suite.Equal(wgpu.TextureFormatDepth32Float, tex.GetFormat())
+		suite.Equal(wgpu.TextureUsageTextureBinding|wgpu.TextureUsageCopyDst, tex.GetUsage())
+	})
+
+	suite.Run("depth view returns the cached view on the second call", func() {
+		device, queue, cleanup := newTestHeadlessDevice(suite.T())
+		defer cleanup()
+		if device == nil {
+			suite.T().Skipf("no software wgpu adapter available")
+		}
+
+		backend := newTestWGPURendererBackend()
+		backend.device = device
+		backend.queue = queue
+
+		first := backend.FluidFallbackDepthView()
+		firstTex := backend.fluidFallbackDepthTex
+
+		second := backend.FluidFallbackDepthView()
+
+		suite.NotNil(second)
+		suite.Same(first, second)
+		suite.Same(firstTex, backend.fluidFallbackDepthTex)
+	})
+}
+
 func newTestWGPURendererBackend() *wgpuRendererBackendImpl {
 	return &wgpuRendererBackendImpl{
 		mu:                 &sync.Mutex{},
 		frameInFlightCount: 2,
 	}
+}
+
+// newTestHeadlessDevice creates a wgpu instance, fallback adapter, device, and
+// queue for tests that exercise real texture and encoder paths. It returns a
+// nil device and queue when no software adapter is available, so callers can
+// skip gracefully. The returned cleanup releases the queue, device, adapter,
+// and instance in child-before-parent order.
+func newTestHeadlessDevice(t testing.TB) (device *wgpu.Device, queue *wgpu.Queue, cleanup func()) {
+	t.Helper()
+
+	cleanup = func() {}
+
+	// CreateInstance panics rather than returning an error when the native
+	// instance cannot be acquired (for example on a machine with no GPU stack
+	// at all). Convert that into an unavailable-device result so tests can skip.
+	instance := func() (inst *wgpu.Instance) {
+		defer func() {
+			if recover() != nil {
+				inst = nil
+			}
+		}()
+		return wgpu.CreateInstance(nil)
+	}()
+	if instance == nil {
+		return nil, nil, cleanup
+	}
+
+	adapter, err := instance.RequestAdapter(&wgpu.RequestAdapterOptions{ForceFallbackAdapter: true})
+	if err != nil {
+		instance.Release()
+		return nil, nil, cleanup
+	}
+
+	device, err = adapter.RequestDevice(nil)
+	if err != nil {
+		adapter.Release()
+		instance.Release()
+		return nil, nil, cleanup
+	}
+
+	queue = device.GetQueue()
+	cleanup = func() {
+		queue.Release()
+		device.Release()
+		adapter.Release()
+		instance.Release()
+	}
+
+	return device, queue, cleanup
 }

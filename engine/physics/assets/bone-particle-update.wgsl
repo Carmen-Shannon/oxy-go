@@ -28,6 +28,10 @@ struct BoneUpdateParams {
     particle_count:  u32,
     bone_count:      u32,
     instance_index:  u32,
+    delta_time:      f32,
+    _pad0:           u32,
+    _pad1:           u32,
+    _pad2:           u32,
 };
 
 //@oxy:group 0 0 storage_read_write particles array<physics_particle>
@@ -66,18 +70,47 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     // Read the instance's model matrix (object-to-world transform, includes scale).
     let model_matrix = model_instances[params.instance_index].model;
 
+    // Transform the bone-local surface normal to world space. Normals use the
+    // w=0 trick to ignore translation; a zero-length normal (interior voxel or
+    // unskinned particle) leaves the world normal at zero so the collision branch
+    // falls back to the center-to-center contact normal.
+    let local_normal = particles[global_idx].surface_normal.xyz;
+    var world_normal = vec3<f32>(0.0);
+    if (length(local_normal) > 1e-5) {
+        let model_normal = (bone_matrix * vec4<f32>(local_normal, 0.0)).xyz;
+        let world_normal_raw = (model_matrix * vec4<f32>(model_normal, 0.0)).xyz;
+        if (length(world_normal_raw) > 1e-8) {
+            world_normal = normalize(world_normal_raw);
+        }
+    }
+
     // Transform bone-local position to world space:
     //   bone_local → model space (via bone_matrix) → world space (via model_matrix)
     let bone_local_pos = particles[global_idx].local_position.xyz;
     let world_pos = (model_matrix * bone_matrix * vec4<f32>(bone_local_pos, 1.0)).xyz;
+    let old_world = particles[global_idx].world_position;
 
     // Compute relative position from body center (used by compute_momenta for torque)
     let body_pos = bodies[body_idx].position.xyz;
     let rel_pos = world_pos - body_pos;
 
-    // Write outputs — world_position.w = 1.0 marks this as a wall/static particle
-    // for collision_reaction's force averaging logic.
+    // Kinematic particle velocity from frame-to-frame world position delta.
+    // The first frame has w=0 (uninitialized), so skip the delta until a
+    // previous bone-updated position exists.
+    var kin_velocity = vec3<f32>(0.0);
+    if (old_world.w > 0.5 && params.delta_time > 1e-6) {
+        kin_velocity = (world_pos - old_world.xyz) / params.delta_time;
+    }
+
+    // Write outputs — world_position.w = 1.0 marks this as a wall/kinematic
+    // particle for collision_reaction; body flags distinguish kinematic contacts.
     particles[global_idx].world_position = vec4<f32>(world_pos, 1.0);
-    particles[global_idx].velocity       = vec4<f32>(0.0);
+    particles[global_idx].velocity       = vec4<f32>(kin_velocity, 0.0);
     particles[global_idx].rel_position   = vec4<f32>(rel_pos, 0.0);
+
+    // Write the world-space kinematic normal without overwriting surface_normal,
+    // which must remain the bone-local source normal for the next frame.
+    particles[global_idx].normal_x = world_normal.x;
+    particles[global_idx].normal_y = world_normal.y;
+    particles[global_idx].normal_z = world_normal.z;
 }

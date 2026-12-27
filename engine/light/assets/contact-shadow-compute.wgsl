@@ -96,8 +96,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let normal_dot = dot(receiver_normal, sample_normal);
             let normal_weight = clamp((0.9 - normal_dot) / 0.9, 0.0, 1.0);
             let hit_weight = clamp(depth_weight * normal_weight, 0.0, 1.0);
-            let occlusion_gain = hit_weight * 0.4;
-            occlusion = occlusion + (1.0 - occlusion) * occlusion_gain;
+            // Take the maximum hit weight so a ray crossing multiple steps
+            // inside a caster volume does not stack darker per-step bands.
+            occlusion = max(occlusion, hit_weight * 0.4);
         }
     }
 

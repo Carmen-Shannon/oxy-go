@@ -323,7 +323,7 @@ func (suite *commonTest) TestTypes() {
 			Path: "nonexistent.png",
 		}
 		_, _, _, err := tex.Decode()
-		suite.ErrorContains(err, "failed to open texture file")
+		suite.ErrorContains(err, "failed to read texture file")
 	})
 
 	suite.Run("should return an error when the ImportedTexture path is an invalid image", func() {

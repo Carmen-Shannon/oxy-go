@@ -9,18 +9,45 @@ import (
 
 // GPUMaterialParams holds per-material scalar parameters for the GPU uniform buffer.
 type GPUMaterialParams struct {
-	AlphaCutoff float32
+	AlphaCutoff           float32    // offset  0: alpha discard threshold
+	ShadowNormalBiasScale float32    // offset  4: CSM normal bias multiplier (<= 0 means shader default 1.0)
+	ContactShadowExcluded float32    // offset  8: >= 0.5 disables screen-space contact shadow darkening
+	ShadowNormalBiasFloor float32    // offset 12: minimum CSM normal bias factor used in max(1 - NdotL, floor)
+	SSRExcluded           float32    // offset 16: >= 0.5 excludes the surface from SSR (written as negative roughness)
+	FluidSurface          float32    // offset 20: >= 0.5 marks a fluid surface; 1.0 = pool layer (eligible for refraction composite); >= 1.5 = airborne layer (drawn over pool)
+	FluidClipMin          float32    // offset 24: translucency clip lower bound (active when FluidSurface >= 0.5)
+	FluidClipMax          float32    // offset 28: translucency clip upper bound (active when FluidSurface >= 0.5)
+	BaseColor             [4]float32 // offset 32: albedo/diffuse RGBA color
+	Metallic              float32    // offset 48: metallic factor
+	Roughness             float32    // offset 52: roughness factor
+	UseMRTexture          float32    // offset 56: >= 0.5 means multiply sampled MR texture by factors; < 0.5 means use Metallic/Roughness directly
+	_pad                  float32    // offset 60: reserved (zero)
 }
 
-// Size returns the byte size of GPUMaterialParams as a GPU uniform buffer (16 bytes, std140 padded).
+// Size returns the byte size of GPUMaterialParams as a GPU uniform buffer (64 bytes, std140 padded).
 func (g *GPUMaterialParams) Size() int {
 	return int(unsafe.Sizeof(*g))
 }
 
-// Marshal serializes GPUMaterialParams to a 16-byte little-endian buffer.
+// Marshal serializes GPUMaterialParams to a 64-byte little-endian buffer.
 func (g *GPUMaterialParams) Marshal() []byte {
 	buf := make([]byte, g.Size())
 	binary.LittleEndian.PutUint32(buf[0:4], math.Float32bits(g.AlphaCutoff))
+	binary.LittleEndian.PutUint32(buf[4:8], math.Float32bits(g.ShadowNormalBiasScale))
+	binary.LittleEndian.PutUint32(buf[8:12], math.Float32bits(g.ContactShadowExcluded))
+	binary.LittleEndian.PutUint32(buf[12:16], math.Float32bits(g.ShadowNormalBiasFloor))
+	binary.LittleEndian.PutUint32(buf[16:20], math.Float32bits(g.SSRExcluded))
+	binary.LittleEndian.PutUint32(buf[20:24], math.Float32bits(g.FluidSurface))
+	binary.LittleEndian.PutUint32(buf[24:28], math.Float32bits(g.FluidClipMin))
+	binary.LittleEndian.PutUint32(buf[28:32], math.Float32bits(g.FluidClipMax))
+	binary.LittleEndian.PutUint32(buf[32:36], math.Float32bits(g.BaseColor[0]))
+	binary.LittleEndian.PutUint32(buf[36:40], math.Float32bits(g.BaseColor[1]))
+	binary.LittleEndian.PutUint32(buf[40:44], math.Float32bits(g.BaseColor[2]))
+	binary.LittleEndian.PutUint32(buf[44:48], math.Float32bits(g.BaseColor[3]))
+	binary.LittleEndian.PutUint32(buf[48:52], math.Float32bits(g.Metallic))
+	binary.LittleEndian.PutUint32(buf[52:56], math.Float32bits(g.Roughness))
+	binary.LittleEndian.PutUint32(buf[56:60], math.Float32bits(g.UseMRTexture))
+	binary.LittleEndian.PutUint32(buf[60:64], math.Float32bits(g._pad))
 	return buf
 }
 

@@ -1,4 +1,4 @@
-// Package profiler contains a WIP implementation of a performance anaylsis system for tracking frame timings, memory usage, GC activity, and custom metrics.
+// Package profiler contains a WIP implementation of a performance analysis system for tracking frame timings, memory usage, GC activity, and custom metrics.
 // The Profiler interface provides methods for recording timing sections and scalar metrics, which are logged at a configurable interval (e.g. every 5 seconds) when Tick() is called each frame.
 //
 // The profiler tracks:

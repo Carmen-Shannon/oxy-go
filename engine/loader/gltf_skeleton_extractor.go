@@ -321,18 +321,14 @@ func gltfTopologicalSortBones(bones []model.Bone, rootIndices []int32, nameToInd
 	// BFS from roots to get topological order
 	sorted := make([]int32, 0, len(bones))
 	queue := make([]int32, 0, len(rootIndices))
-	for _, r := range rootIndices {
-		queue = append(queue, r)
-	}
+	queue = append(queue, rootIndices...)
 
 	for len(queue) > 0 {
 		oldIdx := queue[0]
 		queue = queue[1:]
 		sorted = append(sorted, oldIdx)
 
-		for _, childIdx := range children[oldIdx] {
-			queue = append(queue, childIdx)
-		}
+		queue = append(queue, children[oldIdx]...)
 	}
 
 	// If we didn't get all bones (disconnected), append remaining

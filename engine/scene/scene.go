@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/Carmen-Shannon/automation/tools/worker"
+	"github.com/Carmen-Shannon/webgpu/wgpu"
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/camera"
@@ -23,9 +23,11 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
+	"github.com/Carmen-Shannon/oxy-go/engine/physics/fluid"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/animator"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/composition"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssao"
@@ -103,7 +105,8 @@ type Scene interface {
 	// Compute, vertex, and fragment shaders are resolved automatically from the
 	// engine's standard shader assets based on whether the model is skinned.
 	//
-	// Panics if the scene has no Renderer or the object has no Model.
+	// Panics if the scene has no Renderer, the object has no Model, or the object
+	// carries an explicit ID that is already in use.
 	//
 	// Parameters:
 	//   - obj: the GameObject to add
@@ -129,6 +132,33 @@ type Scene interface {
 	// Parameters:
 	//   - id: the object's unique ID
 	RemoveGameObject(id uint64)
+
+	// UpdateMaterial uploads a material's current scalar surface properties
+	// (base color, metallic, roughness, alpha cutoff) to its GPUMaterialParams
+	// uniform buffer. The material must have been initialized on a scene first.
+	// Panics are avoided; an error is returned when the material is nil, the scene
+	// has no renderer, or the material does not expose an initialized params target.
+	//
+	// Parameters:
+	//   - mat: the material whose scalar surface properties to upload
+	//
+	// Returns:
+	//   - error: an error if the material cannot be updated
+	UpdateMaterial(mat material.Material) error
+
+	// UpdateMaterialTextures re-uploads the material's diffuse, normal, and
+	// metallic-roughness texture bindings (or their fallback textures when a
+	// texture is nil), rebuilds the affected material bind groups in place, and
+	// uploads the material's scalar params including UseMRTexture. The material
+	// must have been initialized on this scene. Texture replacement is intended to
+	// be called at a frame boundary, not from inside a JS callback.
+	//
+	// Parameters:
+	//   - mat: the material whose textures to replace
+	//
+	// Returns:
+	//   - error: an error if the material cannot be updated
+	UpdateMaterialTextures(mat material.Material) error
 
 	// SyncFrameSlot switches all dual-slot GPU resources (BGPs and post-processing textures)
 	// to the given frame slot. Must be called once per frame after SyncGPUTimestamps and
@@ -319,6 +349,21 @@ type Scene interface {
 	// Returns:
 	//   - physics.Physics: the scene's physics handler
 	PhysicsHandler() physics.Physics
+
+	// SetFluidHandler attaches the fluid handler that drives the GPU-side
+	// position-based fluid (PBF) solver. GPU resources are initialized lazily on
+	// the first PrepareCompute after the handler is attached.
+	//
+	// Parameters:
+	//   - fl: the fluid handler to attach
+	SetFluidHandler(fl fluid.Fluid)
+
+	// FluidHandler returns the scene's fluid handler, which manages GPU-side
+	// position-based fluid simulation state.
+	//
+	// Returns:
+	//   - fluid.Fluid: the scene's fluid handler
+	FluidHandler() fluid.Fluid
 }
 
 var _ Scene = &scene{}
@@ -331,6 +376,7 @@ func (s *scene) SetCamera(cam camera.Camera)          { s.cam = cam }
 func (s *scene) Renderer() renderer.Renderer          { return s.r }
 func (s *scene) SetRenderer(r renderer.Renderer)      { s.r = r }
 func (s *scene) PhysicsHandler() physics.Physics      { return s.physicsHandler }
+func (s *scene) FluidHandler() fluid.Fluid            { return s.fluidHandler }
 func (s *scene) CullingDisabled() bool                { return s.cullingDisabled }
 func (s *scene) SetCullingDisabled(disabled bool)     { s.cullingDisabled = disabled }
 func (s *scene) AmbientColor() [3]float32             { return s.lightHandler.AmbientColor() }
@@ -343,6 +389,10 @@ func (s *scene) SetPhysicsHandler(ph physics.Physics) {
 		return nil
 	}))
 	s.physicsHandler = ph
+}
+
+func (s *scene) SetFluidHandler(fl fluid.Fluid) {
+	s.fluidHandler = fl
 }
 
 func (s *scene) AddLight(l light.Light) {
@@ -390,7 +440,7 @@ func (s *scene) Resize(width, height int) {
 	s.mu.Unlock()
 
 	// Recreate resolution-dependent GPU resources (textures + bind groups).
-	s.resizePostProcessing(width, height)
+	s.resizePostProcessing()
 
 	// If the new tile count exceeds the allocated tile buffer capacity,
 	// re-init the Forward+ cull resources with larger buffers.
@@ -509,10 +559,23 @@ func (s *scene) PrepareGBuffer() {
 					}
 				}
 
-				_ = s.r.GBufferDrawCall(pipeKey, meshProvider, uint32(a.InstanceCount()), gbufferBindGroups)
+				_ = s.r.GBufferDrawCall(pipeKey, meshProvider, a.InstanceCount(), gbufferBindGroups)
 			}
 		}
 	}
+
+	if s.fluidInitialized && s.fluidRefractionDepthTex != nil && s.gBufferHandler != nil {
+		if snap, ok := s.r.(interface {
+			SnapshotGBufferDepth(*wgpu.Texture, *wgpu.Texture, uint32, uint32)
+		}); ok {
+			srcDepth := s.gBufferHandler.DepthTexture()
+			if srcDepth != nil {
+				snap.SnapshotGBufferDepth(srcDepth, s.fluidRefractionDepthTex, uint32(s.screenWidth), uint32(s.screenHeight))
+			}
+		}
+	}
+
+	s.drawFluidGBuffer()
 
 	s.r.EndGBufferPass()
 	s.r.EndGBufferFrame()
@@ -971,7 +1034,7 @@ func (s *scene) PrepareLights() {
 	lightsBGP := s.lightHandler.Bgp("lights")
 	rawLights := s.lightHandler.Lights()
 	lightsToMarshal := rawLights
-	if len(rawLights) > int(s.lightHandler.MaxGPULights()) {
+	if len(rawLights) > s.lightHandler.MaxGPULights() {
 		const lightSortEpsilon = float32(1e-4)
 		var eyeX, eyeY, eyeZ float32
 		if ctrl := s.cam.Controller(); ctrl != nil {
@@ -1287,6 +1350,11 @@ func (s *scene) PrepareShadows() {
 			if mdl == nil || !mdl.CastsShadows() {
 				continue
 			}
+			// Physics-driven instances update transforms on the GPU only; CPU
+			// instance transforms are stale and must not drive shadow culling.
+			if _, isPhysics := s.physicsSyncAnimMap[a]; isPhysics {
+				continue
+			}
 			entries := make([]shadowTransformEntry, count)
 			for idx := uint32(0); idx < count; idx++ {
 				p, sc := a.InstanceTransform(idx)
@@ -1449,12 +1517,15 @@ func (s *scene) PrepareShadows() {
 					}
 
 					mdlMin, mdlMax := mdl.BoundingMin(), mdl.BoundingMax()
-					visible := false
-					for _, entry := range shadowTransforms[a] {
-						wMin, wMax := worldAABB(mdlMin, mdlMax, entry.pos, entry.scale)
-						if cascadeFrustum.IntersectAABB(wMin, wMax) {
-							visible = true
-							break
+					_, isPhysics := s.physicsSyncAnimMap[a]
+					visible := isPhysics
+					if !visible {
+						for _, entry := range shadowTransforms[a] {
+							wMin, wMax := worldAABB(mdlMin, mdlMax, entry.pos, entry.scale)
+							if cascadeFrustum.IntersectAABB(wMin, wMax) {
+								visible = true
+								break
+							}
 						}
 					}
 					if !visible {
@@ -1476,6 +1547,8 @@ func (s *scene) PrepareShadows() {
 					}
 				}
 			}
+
+			s.drawFluidShadow(cascadeBGP)
 		}
 		s.r.EndShadowAtlasPass()
 	}
@@ -1532,28 +1605,31 @@ func (s *scene) PrepareShadows() {
 
 					mdlMin, mdlMax := mdl.BoundingMin(), mdl.BoundingMax()
 					boundR := mdl.BoundingRadius()
-					visible := false
-					for _, entry := range shadowTransforms[a] {
-						iPos := entry.pos
-						iScale := entry.scale
-						dx := iPos[0] - lPos[0]
-						dy := iPos[1] - lPos[1]
-						dz := iPos[2] - lPos[2]
-						dist := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
-						maxS := iScale[0]
-						if iScale[1] > maxS {
-							maxS = iScale[1]
-						}
-						if iScale[2] > maxS {
-							maxS = iScale[2]
-						}
-						if dist > lRange+boundR*maxS {
-							continue
-						}
-						wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
-						if spotFrustum.IntersectAABB(wMin, wMax) {
-							visible = true
-							break
+					_, isPhysics := s.physicsSyncAnimMap[a]
+					visible := isPhysics
+					if !visible {
+						for _, entry := range shadowTransforms[a] {
+							iPos := entry.pos
+							iScale := entry.scale
+							dx := iPos[0] - lPos[0]
+							dy := iPos[1] - lPos[1]
+							dz := iPos[2] - lPos[2]
+							dist := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
+							maxS := iScale[0]
+							if iScale[1] > maxS {
+								maxS = iScale[1]
+							}
+							if iScale[2] > maxS {
+								maxS = iScale[2]
+							}
+							if dist > lRange+boundR*maxS {
+								continue
+							}
+							wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
+							if spotFrustum.IntersectAABB(wMin, wMax) {
+								visible = true
+								break
+							}
 						}
 					}
 					if !visible {
@@ -1575,6 +1651,8 @@ func (s *scene) PrepareShadows() {
 					}
 				}
 			}
+
+			s.drawFluidShadow(spotBGP)
 		}
 
 		// Point lights.
@@ -1609,6 +1687,10 @@ func (s *scene) PrepareShadows() {
 						mdl := a.Model()
 						if mdl == nil || !mdl.CastsShadows() {
 							continue
+						}
+						if _, isPhysics := s.physicsSyncAnimMap[a]; isPhysics {
+							faceHasGeometry = true
+							break outerScan
 						}
 						mdlMin, mdlMax := mdl.BoundingMin(), mdl.BoundingMax()
 						boundR := mdl.BoundingRadius()
@@ -1675,28 +1757,31 @@ func (s *scene) PrepareShadows() {
 
 						mdlMin, mdlMax := mdl.BoundingMin(), mdl.BoundingMax()
 						boundR := mdl.BoundingRadius()
-						visible := false
-						for _, entry := range shadowTransforms[a] {
-							iPos := entry.pos
-							iScale := entry.scale
-							dx := iPos[0] - pos[0]
-							dy := iPos[1] - pos[1]
-							dz := iPos[2] - pos[2]
-							dist := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
-							maxS := iScale[0]
-							if iScale[1] > maxS {
-								maxS = iScale[1]
-							}
-							if iScale[2] > maxS {
-								maxS = iScale[2]
-							}
-							if dist > rng+boundR*maxS {
-								continue
-							}
-							wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
-							if faceFrustum.IntersectAABB(wMin, wMax) {
-								visible = true
-								break
+						_, isPhysics := s.physicsSyncAnimMap[a]
+						visible := isPhysics
+						if !visible {
+							for _, entry := range shadowTransforms[a] {
+								iPos := entry.pos
+								iScale := entry.scale
+								dx := iPos[0] - pos[0]
+								dy := iPos[1] - pos[1]
+								dz := iPos[2] - pos[2]
+								dist := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
+								maxS := iScale[0]
+								if iScale[1] > maxS {
+									maxS = iScale[1]
+								}
+								if iScale[2] > maxS {
+									maxS = iScale[2]
+								}
+								if dist > rng+boundR*maxS {
+									continue
+								}
+								wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
+								if faceFrustum.IntersectAABB(wMin, wMax) {
+									visible = true
+									break
+								}
 							}
 						}
 						if !visible {
@@ -1718,6 +1803,8 @@ func (s *scene) PrepareShadows() {
 						}
 					}
 				}
+
+				s.drawFluidShadow(spotBGP)
 			}
 		}
 
@@ -1821,6 +1908,12 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 		panic("scene: cannot Add a GameObject without a Model")
 	}
 
+	if id := obj.ID(); id == 0 {
+		obj.SetID(s.allocateID())
+	} else {
+		s.reserveID(id)
+	}
+
 	// Auto-resolve standard shaders based on skinning and whether lighting is active.
 	var computeShader, vertexShader, fragmentShader shader.Shader
 	if mdl.Skinned() {
@@ -1842,10 +1935,6 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 		fragmentShader = shader.NewShader(mdl.Name()+"_fragment", shader.ShaderTypeFragment, "engine/light/assets/lit-frag-csm.wgsl", shader.WithInjections(s.injections))
 	} else {
 		fragmentShader = shader.NewShader(mdl.Name()+"_fragment", shader.ShaderTypeFragment, "engine/model/assets/textured-frag.wgsl", shader.WithInjections(s.injections))
-	}
-
-	if obj.ID() == 0 {
-		obj.SetID(atomic.AddUint64(&s.nextID, 1) - 1)
 	}
 
 	// Lookup or create an Animator for this Model
@@ -1873,10 +1962,10 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 	}
 
 	if anim.Lifecycle().State() == lifecycle.LifecycleStateRegistered {
-		anim.Lifecycle().SetState(lifecycle.LifecycleStateStarting)
+		_ = anim.Lifecycle().SetState(lifecycle.LifecycleStateStarting)
 	}
 	if anim.Lifecycle().State() == lifecycle.LifecycleStateStarting {
-		anim.Lifecycle().SetState(lifecycle.LifecycleStateRunning)
+		_ = anim.Lifecycle().SetState(lifecycle.LifecycleStateRunning)
 	}
 
 	// Capture initial transform from the GameObject BEFORE wiring the animator.
@@ -1922,10 +2011,10 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 		bodyIndex := ph.RegisterBody(obj.ID(), [3]float32{pos[0], pos[1], pos[2]}, [3]float32{rot[0], rot[1], rot[2]}, obj.RigidBody(), uint32(obj.AnimatorInstanceID()))
 
 		if ph.Lifecycle().State() == lifecycle.LifecycleStateRegistered {
-			ph.Lifecycle().SetState(lifecycle.LifecycleStateStarting)
+			_ = ph.Lifecycle().SetState(lifecycle.LifecycleStateStarting)
 		}
 		if ph.Lifecycle().State() == lifecycle.LifecycleStateStarting {
-			ph.Lifecycle().SetState(lifecycle.LifecycleStateRunning)
+			_ = ph.Lifecycle().SetState(lifecycle.LifecycleStateRunning)
 		}
 
 		// Ensure this animator has a sync group. Each unique Animator that
@@ -1961,6 +2050,34 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 		mdl := obj.Model()
 		if rb.Kinematic() && mdl != nil && mdl.Skinned() && mdl.Skeleton() != nil {
 			s.createBoneParticleUpdateGroup(anim, bodyIndex, mdl, uint32(obj.AnimatorInstanceID()))
+		}
+
+		// Bodies with the mesh-collider opt-in register an exact BVH triangle
+		// collider from the object's model instead of voxelized particles.
+		type meshColliderProvider interface{ MeshCollider() bool }
+		if mc, ok := obj.RigidBody().(meshColliderProvider); ok && mc.MeshCollider() && mdl != nil {
+			modelMatrix := [16]float32{}
+			common.BuildModelMatrix(modelMatrix[:], pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], scale[0], scale[1], scale[2])
+			colliderID, err := ph.RegisterMeshCollider(mdl, modelMatrix)
+			if err != nil {
+				panic(fmt.Sprintf("scene: failed to register mesh collider for model %q: %v", mdl.Name(), err))
+			}
+			if mdl.Skinned() && mdl.Skeleton() != nil {
+				s.createMeshColliderUpdateGroup(anim, colliderID, mdl, uint32(obj.AnimatorInstanceID()))
+			}
+			if fl := s.fluidHandler; fl != nil {
+				if rb.Static() {
+					if err := fl.AddStaticCollider(mdl, modelMatrix); err != nil {
+						panic(fmt.Sprintf("scene: failed to register static fluid collider for model %q: %v", mdl.Name(), err))
+					}
+				} else {
+					localMatrix := [16]float32{}
+					common.BuildModelMatrix(localMatrix[:], 0, 0, 0, 0, 0, 0, scale[0], scale[1], scale[2])
+					if err := fl.AddDynamicBody(mdl, localMatrix, bodyIndex); err != nil {
+						panic(fmt.Sprintf("scene: failed to register dynamic fluid body for model %q: %v", mdl.Name(), err))
+					}
+				}
+			}
 		}
 	}
 
@@ -2059,6 +2176,65 @@ func (s *scene) RemoveGameObject(id uint64) {
 	}
 }
 
+// UpdateMaterial uploads a material's current scalar surface properties to its
+// GPUMaterialParams uniform buffer. The material must have been initialized on
+// this scene first (via AddGameObject or initMaterialGPU) so it exposes a params
+// target. Scalar uniform updates do not change providers or pipelines, so the
+// draw cache is left untouched.
+//
+// Parameters:
+//   - mat: the material whose scalar surface properties to upload
+//
+// Returns:
+//   - error: an error if the material is nil, the scene has no renderer, or the
+//     material does not expose an initialized params target
+func (s *scene) UpdateMaterial(mat material.Material) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if mat == nil {
+		return fmt.Errorf("scene: cannot update a nil material")
+	}
+	if s.r == nil {
+		return fmt.Errorf("scene: cannot update material without a renderer")
+	}
+
+	writes := mat.ParamsWrites()
+	if len(writes) == 0 {
+		return fmt.Errorf("scene: material params target is not initialized")
+	}
+
+	s.r.WriteBuffers(writes)
+	return nil
+}
+
+// UpdateMaterialTextures re-uploads the material's diffuse, normal, and
+// metallic-roughness texture bindings (or their fallback textures when a
+// texture is nil), rebuilds the affected material bind groups in place, and
+// uploads the material's scalar params including UseMRTexture. The material
+// must have been initialized on this scene. Texture replacement is intended to
+// be called at a frame boundary, not from inside a JS callback.
+//
+// Parameters:
+//   - mat: the material whose textures to replace
+//
+// Returns:
+//   - error: an error if the material is nil, the scene has no renderer, or the
+//     material is not initialized on this scene
+func (s *scene) UpdateMaterialTextures(mat material.Material) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if mat == nil {
+		return fmt.Errorf("scene: cannot update textures on a nil material")
+	}
+	if s.r == nil {
+		return fmt.Errorf("scene: cannot update material textures without a renderer")
+	}
+
+	return s.refreshMaterialTextures(mat)
+}
+
 func (s *scene) SyncFrameSlot(slot int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -2147,6 +2323,18 @@ func (s *scene) SyncFrameSlot(slot int) {
 	for _, bgp := range s.physicsSyncGroup {
 		if bgp != nil {
 			bgp.SetSlot(slot)
+		}
+	}
+
+	for _, group := range s.meshColliderUpdateGroups {
+		if group == nil {
+			continue
+		}
+		if group.skinBGP != nil {
+			group.skinBGP.SetSlot(slot)
+		}
+		if group.refitBGP != nil {
+			group.refitBGP.SetSlot(slot)
 		}
 	}
 }
@@ -2388,16 +2576,485 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 		s.r.WriteBuffers(allWrites)
 	}
 
+	// dispatchAnimatorsByBackend dispatches the compute shader for every animator
+	// matching the given predicate. It is factored out so the skeletal pass can run
+	// before physics (populating scratch_matrices) while the simple pass runs after
+	// physics (consuming the physics→animator sync writes).
+	dispatchAnimators := func(predicate func(animator.Animator) bool) {
+		var animDispatches []renderer.ComputeDispatch
+		for _, anim := range s.animatorPool {
+			for _, a := range anim {
+				state := a.Lifecycle().State()
+				if state != lifecycle.LifecycleStateRunning && state != lifecycle.LifecycleStatePaused {
+					continue
+				}
+				if a.InstanceCount() == 0 {
+					continue
+				}
+				if !predicate(a) {
+					continue
+				}
+				mdl := a.Model()
+				if mdl == nil {
+					continue
+				}
+				key := mdl.ComputePipelineKey()
+				if key == "" {
+					continue
+				}
+				pipe := s.r.Pipeline(key)
+				if pipe == nil {
+					continue
+				}
+				shdr := pipe.Shader(shader.ShaderTypeCompute)
+				if shdr == nil {
+					continue
+				}
+				// Dispatch the correct number of workgroups to cover all instances.
+				// shdr.WorkgroupSize() returns the per-workgroup thread count (e.g. 256),
+				// NOT the number of groups. We need ceil(instanceCount / workgroupSize).
+				wgSize := shdr.WorkgroupSize()
+				xSize := wgSize[0]
+				if xSize == 0 {
+					xSize = 1
+				}
+				instCount := a.InstanceCount()
+				groups := (instCount + xSize - 1) / xSize
+				animDispatches = append(animDispatches, renderer.ComputeDispatch{
+					PipelineKey: key,
+					Providers: []renderer.ComputeGroupProvider{
+						{Group: 0, Provider: a.ComputeBindGroupProvider()},
+						{Group: 1, Provider: a.HiZBindGroupProvider()},
+					},
+					WorkGroupCount: [3]uint32{groups, 1, 1},
+				})
+			}
+		}
+		if len(animDispatches) > 0 {
+			s.r.DispatchComputeBatch(animDispatches)
+		}
+	}
+
+	// Skeletal animators run before physics so scratch_matrices holds the current
+	// animation pose for the bone update and mesh collider passes below.
+	dispatchAnimators(func(a animator.Animator) bool {
+		return a.BackendType() == animator.BackendTypeSkeletal
+	})
+
+	// Dispatch bone particle update for kinematic bodies before physics.
+	// The skeletal animator has populated scratch_matrices with the current bone
+	// world matrices; this shader transforms each kinematic particle through its
+	// bone matrix so this frame's physics collision pipeline sees the animated pose.
+	if ph := s.physicsHandler; ph != nil && len(s.boneParticleUpdateGroups) > 0 {
+		boneUpdateKey := ph.PipelineKey("bone_update")
+		boneUpdatePipe := s.r.Pipeline(boneUpdateKey)
+		if boneUpdatePipe != nil {
+			boneUpdateShader := boneUpdatePipe.Shader(shader.ShaderTypeCompute)
+			if boneUpdateShader != nil {
+				wgSize := boneUpdateShader.WorkgroupSize()
+				xSize := wgSize[0]
+				if xSize == 0 {
+					xSize = 1
+				}
+				boneParamWrites := make([]bind_group_provider.BufferWrite, 0, len(s.boneParticleUpdateGroups))
+				for _, bg := range s.boneParticleUpdateGroups {
+					paramsData := make([]byte, 32)
+					binary.LittleEndian.PutUint32(paramsData[0:4], bg.particleStart)
+					binary.LittleEndian.PutUint32(paramsData[4:8], bg.particleCount)
+					binary.LittleEndian.PutUint32(paramsData[8:12], bg.boneCount)
+					binary.LittleEndian.PutUint32(paramsData[12:16], bg.instanceIndex)
+					binary.LittleEndian.PutUint32(paramsData[16:20], math.Float32bits(deltaTime))
+					boneParamWrites = append(boneParamWrites, bind_group_provider.BufferWrite{
+						Provider: bg.bgp,
+						Binding:  3,
+						Offset:   0,
+						Data:     paramsData,
+					})
+				}
+				if len(boneParamWrites) > 0 {
+					s.r.WriteBuffers(boneParamWrites)
+				}
+				boneDispatches := make([]renderer.ComputeDispatch, 0, len(s.boneParticleUpdateGroups))
+				for _, bg := range s.boneParticleUpdateGroups {
+					groups := (bg.particleCount + xSize - 1) / xSize
+					if groups == 0 {
+						groups = 1
+					}
+					boneDispatches = append(boneDispatches, renderer.ComputeDispatch{
+						PipelineKey:    boneUpdateKey,
+						Providers:      []renderer.ComputeGroupProvider{{Group: 0, Provider: bg.bgp}},
+						WorkGroupCount: [3]uint32{groups, 1, 1},
+					})
+				}
+				if len(boneDispatches) > 0 {
+					s.r.DispatchComputeBatch(boneDispatches)
+				}
+			}
+		}
+	}
+
+	// Dispatch mesh collider skinning and BVH refit before physics so
+	// scratch_matrices holds the current bone world matrices. Two separate
+	// compute batches provide a GPU barrier between the skin writes and the
+	// refit reads. The refit bounds cover the interpolated triangle range so the
+	// collision pass sees a conservatively swept AABB for this frame's pose.
+	if ph := s.physicsHandler; ph != nil && len(s.meshColliderUpdateGroups) > 0 {
+		skinKey := ph.PipelineKey("collider_skin")
+		refitKey := ph.PipelineKey("collider_refit")
+		skinPipe := s.r.Pipeline(skinKey)
+		refitPipe := s.r.Pipeline(refitKey)
+		if skinPipe != nil && refitPipe != nil {
+			skinShader := skinPipe.Shader(shader.ShaderTypeCompute)
+			refitShader := refitPipe.Shader(shader.ShaderTypeCompute)
+			if skinShader != nil && refitShader != nil {
+				skinWG := skinShader.WorkgroupSize()
+				skinX := skinWG[0]
+				if skinX == 0 {
+					skinX = 1
+				}
+				skinDispatches := make([]renderer.ComputeDispatch, 0, len(s.meshColliderUpdateGroups))
+				for _, g := range s.meshColliderUpdateGroups {
+					if g == nil || g.skinBGP == nil || g.triCount == 0 {
+						continue
+					}
+					groups := (g.triCount + skinX - 1) / skinX
+					if groups == 0 {
+						groups = 1
+					}
+					skinDispatches = append(skinDispatches, renderer.ComputeDispatch{
+						PipelineKey:    skinKey,
+						Providers:      []renderer.ComputeGroupProvider{{Group: 0, Provider: g.skinBGP}},
+						WorkGroupCount: [3]uint32{groups, 1, 1},
+					})
+				}
+				if len(skinDispatches) > 0 {
+					s.r.DispatchComputeBatch(skinDispatches)
+				}
+
+				refitDispatches := make([]renderer.ComputeDispatch, 0, len(s.meshColliderUpdateGroups))
+				for _, g := range s.meshColliderUpdateGroups {
+					if g == nil || g.refitBGP == nil || g.nodeCount == 0 {
+						continue
+					}
+					// One workgroup per collider: the refit shader's single
+					// invocation walks all nodes in reverse index order.
+					refitDispatches = append(refitDispatches, renderer.ComputeDispatch{
+						PipelineKey:    refitKey,
+						Providers:      []renderer.ComputeGroupProvider{{Group: 0, Provider: g.refitBGP}},
+						WorkGroupCount: [3]uint32{1, 1, 1},
+					})
+				}
+				if len(refitDispatches) > 0 {
+					s.r.DispatchComputeBatch(refitDispatches)
+				}
+			}
+		}
+	}
+
 	// ── Physics compute dispatch ───────────────────────────────────────
-	// Runs BEFORE the animator compute dispatches so the sync shader's writes to
-	// AnimationData are visible when the animator reads it for model-matrix
-	// generation and frustum culling. The 8-stage GPU rigid body pipeline uses a
+	// Runs BEFORE the simple animator compute dispatch so the sync shader's writes to
+	// AnimationData are visible when the simple animator reads it for model-matrix
+	// generation and frustum culling. Skeletal animators ran before this block so
+	// scratch_matrices holds the current pose for the bone and collider passes. The
+	// 8-stage GPU rigid body pipeline uses a
 	// fixed-timestep accumulator. PrepareStep returns the number of substeps for
 	// this frame and the marshaled globals uniform. Each substep dispatches the full
 	// pipeline: particle values → AABB reduce → grid build params → grid clear →
 	// grid insert → collision → compute momenta → integrate. Between substeps,
 	// only the AABB atomics buffer is reset; body and particle data persist in the
 	// storage buffers across stages.
+	fl := s.fluidHandler
+	if fl != nil && !s.fluidInitialized {
+		s.initFluid()
+	}
+	if fl != nil && s.fluidInitialized {
+		s.updateFluidRefractionParams(vpMat)
+	}
+
+	// The far-field fluid field initializes after the local fluid surface
+	// render pipeline exists (it reuses the fluid lit and depth-prepass
+	// pipelines), then advances its own shallow-water and mesh-update compute
+	// stages each frame independent of the local PBF fluid.
+	if s.fluidFieldHandler != nil && !s.fluidFieldInitialized {
+		s.initFluidField()
+	}
+	if s.fluidFieldHandler != nil && s.fluidFieldInitialized {
+		s.dispatchFluidField(deltaTime)
+	}
+
+	// Resolve the fluid handler once and build the shared fluid dispatch
+	// helpers. Both the coupled physics path and the fluid-only path below use
+	// these closures so the PBF dispatch sequence is defined in exactly one
+	// place.
+	var (
+		fluidDispatchGroups   func(pipeKey string, itemCount uint32) [3]uint32
+		fluidParticleDispatch func(pipeKey, bgpName string, itemCount uint32) renderer.ComputeDispatch
+		dispatchFluidSubstep  func()
+		dispatchFluidCoupling func(rigidParticleCount uint32)
+		dispatchFluidSurface  func()
+	)
+	if fl != nil {
+		// fluidDispatchGroups computes the number of work groups needed to cover
+		// itemCount invocations for the shader behind the given pipeline key.
+		// The workgroup size is read from the parsed WGSL source, not hardcoded.
+		fluidDispatchGroups = func(pipeKey string, itemCount uint32) [3]uint32 {
+			pipe := s.r.Pipeline(pipeKey)
+			if pipe == nil {
+				return [3]uint32{1, 1, 1}
+			}
+			shdr := pipe.Shader(shader.ShaderTypeCompute)
+			if shdr == nil {
+				return [3]uint32{1, 1, 1}
+			}
+			wgSize := shdr.WorkgroupSize()
+			xSize := wgSize[0]
+			if xSize == 0 {
+				xSize = 1
+			}
+			groups := (itemCount + xSize - 1) / xSize
+			if groups == 0 {
+				groups = 1
+			}
+			return [3]uint32{groups, 1, 1}
+		}
+
+		// fluidParticleDispatch builds a particle-range compute dispatch that
+		// reads its workgroup count from the dispatch args buffer. WorkGroupCount
+		// is retained as the direct-dispatch count used when no indirect buffer
+		// is bound.
+		fluidParticleDispatch = func(pipeKey, bgpName string, itemCount uint32) renderer.ComputeDispatch {
+			return renderer.ComputeDispatch{
+				PipelineKey:    pipeKey,
+				Providers:      []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp(bgpName)}},
+				WorkGroupCount: fluidDispatchGroups(pipeKey, itemCount),
+				IndirectBuffer: fl.Buffers().Buffer(fluid.BindingDispatchArgs),
+			}
+		}
+
+		spawnKey := fl.PipelineKey("spawn")
+		predictKey := fl.PipelineKey("predict")
+		boundaryKey := fl.PipelineKey("boundary")
+		gridClearKey := fl.PipelineKey("grid_clear")
+		gridCountKey := fl.PipelineKey("grid_count")
+		gridScanKey := fl.PipelineKey("grid_scan")
+		gridBlockOffsetsKey := fl.PipelineKey("grid_block_offsets")
+		gridFinalizeKey := fl.PipelineKey("grid_finalize")
+		gridScatterKey := fl.PipelineKey("grid_scatter")
+		densityKey := fl.PipelineKey("density")
+		correctKey := fl.PipelineKey("correct")
+		applyCorrectKey := fl.PipelineKey("apply_correct")
+		velocityKey := fl.PipelineKey("velocity")
+		despawnKey := fl.PipelineKey("despawn")
+		waveInjectKey := fl.PipelineKey("wave_inject")
+		couplingKey := fl.PipelineKey("coupling")
+		dispatchArgsKey := fl.PipelineKey("dispatch_args")
+		neighborBuildKey := fl.PipelineKey("neighbor_build")
+
+		// dispatchFluidSubstep dispatches one full PBF substep: spawn →
+		// dispatch_args → predict → boundary → grid build (clear/count/scan/block
+		// offsets/finalize/scatter) → neighbor_build → density constraint
+		// iterations (density/correct/apply-correct, boundary after the final
+		// iteration) → velocity → despawn. Separate compute passes provide
+		// automatic GPU barriers between dependent stages.
+		dispatchFluidSubstep = func() {
+			particleCount := fl.SimulationParticleCount()
+			cellCount := fl.GridCellCount()
+			if particleCount == 0 || cellCount == 0 {
+				return
+			}
+
+			iterations := fl.SolverIterations()
+			if cur, ok := fl.(interface{ CurrentSolverIterations() int }); ok {
+				if n := cur.CurrentSolverIterations(); n > 0 {
+					iterations = n
+				}
+			}
+			if iterations < 1 {
+				iterations = 1
+			}
+
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: spawnKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("spawn")}}, WorkGroupCount: fluidDispatchGroups(spawnKey, uint32(fl.MaxSources()))},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: dispatchArgsKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("dispatch_args")}}, WorkGroupCount: [3]uint32{1, 1, 1}},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(predictKey, "predict", particleCount),
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(boundaryKey, "boundary", particleCount),
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: gridClearKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("grid_clear")}}, WorkGroupCount: fluidDispatchGroups(gridClearKey, cellCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(gridCountKey, "grid_count", particleCount),
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: gridScanKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("grid_scan")}}, WorkGroupCount: fluidDispatchGroups(gridScanKey, cellCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: gridBlockOffsetsKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("grid_block_offsets")}}, WorkGroupCount: fluidDispatchGroups(gridBlockOffsetsKey, 1)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: gridFinalizeKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("grid_finalize")}}, WorkGroupCount: fluidDispatchGroups(gridFinalizeKey, cellCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(gridScatterKey, "grid_scatter", particleCount),
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(neighborBuildKey, "neighbor_build", particleCount),
+			})
+			for iter := 0; iter < iterations; iter++ {
+				s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+					fluidParticleDispatch(densityKey, "density", particleCount),
+				})
+				s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+					fluidParticleDispatch(correctKey, "correct", particleCount),
+				})
+				s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+					fluidParticleDispatch(applyCorrectKey, "apply_correct", particleCount),
+				})
+				if iter == iterations-1 {
+					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+						fluidParticleDispatch(boundaryKey, "boundary", particleCount),
+					})
+				}
+			}
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(velocityKey, "velocity", particleCount),
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(waveInjectKey, "wave_inject", particleCount),
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(despawnKey, "despawn", particleCount),
+			})
+		}
+
+		// dispatchFluidCoupling dispatches the fluid→rigid coupling stage over
+		// the rigid particle slots. Only invoked from the coupled physics path.
+		dispatchFluidCoupling = func(rigidParticleCount uint32) {
+			if rigidParticleCount == 0 {
+				return
+			}
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: couplingKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("coupling")}}, WorkGroupCount: fluidDispatchGroups(couplingKey, rigidParticleCount)},
+			})
+		}
+
+		// dispatchFluidSurface regenerates the extracted fluid surface mesh. The
+		// surface_density stage scatters particle density onto the surface grid
+		// nodes and surface_mesh marches the field into the surface vertex buffer
+		// and indirect draw args. The indirect args are reset to an empty draw
+		// first, and a missing pipeline key or empty grid leaves the surface zeroed.
+		dispatchFluidSurface = func() {
+			if toggle, ok := fl.(interface{ SurfaceExtractionEnabled() bool }); ok && !toggle.SurfaceExtractionEnabled() {
+				return
+			}
+			surfaceDensityKey := fl.PipelineKey("surface_density")
+			surfaceSmoothXKey := fl.PipelineKey("surface_smooth_x")
+			surfaceSmoothKey := fl.PipelineKey("surface_smooth")
+			surfaceGradientKey := fl.PipelineKey("surface_gradient")
+			surfaceMeshKey := fl.PipelineKey("surface_mesh")
+			surfaceMeshFinalizeKey := fl.PipelineKey("surface_mesh_finalize")
+			waveStepKey := fl.PipelineKey("wave_step")
+			surfaceBoundsResetKey := fl.PipelineKey("surface_bounds_reset")
+			surfaceBoundsReduceKey := fl.PipelineKey("surface_bounds_reduce")
+
+			// Reset the mesh-stage atomic counters. surface_indirect is counter
+			// storage during the mesh stage: [0] pool count, [1] air count,
+			// [2] total reserved, [3] maxVertices. Zero the air indirect args too
+			// so both draws stay empty until the mesh/finalize dispatch fills them.
+			surfaceReset := make([]byte, 20)
+			binary.LittleEndian.PutUint32(surfaceReset[12:16], uint32(fl.MaxSurfaceVertices()))
+			s.r.WriteBuffers([]bind_group_provider.BufferWrite{
+				{Provider: fl.Buffers(), Binding: fluid.BindingSurfaceIndirect, Offset: 0, Data: surfaceReset},
+				{Provider: fl.Buffers(), Binding: fluid.BindingSurfaceIndirectAir, Offset: 0, Data: make([]byte, 20)},
+			})
+
+			if surfaceBoundsResetKey == "" || surfaceBoundsReduceKey == "" || surfaceDensityKey == "" || surfaceSmoothXKey == "" || surfaceSmoothKey == "" || surfaceGradientKey == "" || surfaceMeshKey == "" || surfaceMeshFinalizeKey == "" {
+				return
+			}
+
+			nodeCount := uint32(fl.SurfaceNodeCount())
+			cellCount := uint32(fl.SurfaceCellCount())
+			if nodeCount == 0 || cellCount == 0 {
+				return
+			}
+
+			// Rebuild the spatial grid from final particle positions after PBF
+			// corrections so surface_density samples current final positions
+			// rather than the pre-solve predicted grid.
+			particleCount := fl.SimulationParticleCount()
+			gridCellCount := fl.GridCellCount()
+			if particleCount == 0 || gridCellCount == 0 {
+				return
+			}
+			// Refresh the indirect dispatch args from the current front before the
+			// grid rebuild so surface extraction is correct even on frames that
+			// ran no fluid substep.
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: dispatchArgsKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("dispatch_args")}}, WorkGroupCount: [3]uint32{1, 1, 1}},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: gridClearKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("grid_clear")}}, WorkGroupCount: fluidDispatchGroups(gridClearKey, gridCellCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(gridCountKey, "grid_count", particleCount),
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: gridScanKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("grid_scan")}}, WorkGroupCount: fluidDispatchGroups(gridScanKey, gridCellCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: gridBlockOffsetsKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("grid_block_offsets")}}, WorkGroupCount: fluidDispatchGroups(gridBlockOffsetsKey, 1)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: gridFinalizeKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("grid_finalize")}}, WorkGroupCount: fluidDispatchGroups(gridFinalizeKey, gridCellCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(gridScatterKey, "grid_scatter", particleCount),
+			})
+
+			// Reduce live particle positions into the active surface AABB so the
+			// surface extraction stages can early-out away from the live fluid.
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: surfaceBoundsResetKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("surface_bounds_reset")}}, WorkGroupCount: [3]uint32{1, 1, 1}},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				fluidParticleDispatch(surfaceBoundsReduceKey, "surface_bounds_reduce", particleCount),
+			})
+
+			// Advance the surface wave heightfield before surface_density so the
+			// gradient and mesh stages sample the updated wave slice.
+			if waveStepKey != "" {
+				s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+					{PipelineKey: waveStepKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("wave_step")}}, WorkGroupCount: fluidDispatchGroups(waveStepKey, uint32(fluid.MaxSurfaceWaveCells))},
+				})
+			}
+
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: surfaceDensityKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("surface_density")}}, WorkGroupCount: fluidDispatchGroups(surfaceDensityKey, nodeCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: surfaceSmoothXKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("surface_smooth_x")}}, WorkGroupCount: fluidDispatchGroups(surfaceSmoothXKey, nodeCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: surfaceSmoothKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("surface_smooth")}}, WorkGroupCount: fluidDispatchGroups(surfaceSmoothKey, nodeCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: surfaceGradientKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("surface_gradient")}}, WorkGroupCount: fluidDispatchGroups(surfaceGradientKey, nodeCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: surfaceMeshKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("surface_mesh")}}, WorkGroupCount: fluidDispatchGroups(surfaceMeshKey, cellCount)},
+			})
+			s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
+				{PipelineKey: surfaceMeshFinalizeKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: fl.Bgp("surface_mesh_finalize")}}, WorkGroupCount: [3]uint32{1, 1, 1}},
+			})
+		}
+	}
+
 	ph := s.Delegate.PhysicsHandler()
 	if ph != nil {
 		// physDispatchGroups computes the number of work groups needed to cover
@@ -2479,6 +3136,20 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 				s.physicsSyncWrites = s.physicsSyncWrites[:0]
 			}
 
+			// When a fluid handler is present, drive the fluid solver with the
+			// same fixed timestep and substep cadence as rigid bodies. Fluid
+			// staged writes are uploaded with the physics write batch so
+			// particle/source/SDF/globals data is resident before any dispatch.
+			fluidCoupled := fl != nil
+			if fluidCoupled {
+				flFixedDt := ph.FixedDt()
+				if flFixedDt <= 0 {
+					flFixedDt = 1.0 / 60.0
+				}
+				fl.Step(flFixedDt, substeps)
+				physWrites = append(physWrites, fl.StagedWriteData()...)
+			}
+
 			bodyCount := uint32(ph.BodiesCount())
 
 			if substeps > 0 {
@@ -2518,8 +3189,18 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 				for sub := 0; sub < substeps; sub++ {
 					// WriteBuffers must precede the dispatch batch (Queue.writeBuffer takes effect
 					// before the next GPU submit, providing the AABB reset before any dispatch runs).
+					// The per-substep mesh-collider pose interpolation globals are written in the
+					// same batch so the collision shader blends between the previous and current
+					// skinned triangle positions for this substep.
+					alpha := float32(sub+1) / float32(substeps)
+					alphaData := make([]byte, 4)
+					binary.LittleEndian.PutUint32(alphaData, math.Float32bits(alpha))
+					frameDtData := make([]byte, 4)
+					binary.LittleEndian.PutUint32(frameDtData, math.Float32bits(deltaTime))
 					s.r.WriteBuffers([]bind_group_provider.BufferWrite{
 						{Provider: ph.Buffers(), Binding: 5, Offset: 0, Data: aabbReset},
+						{Provider: ph.Buffers(), Binding: 3, Offset: 244, Data: alphaData},
+						{Provider: ph.Buffers(), Binding: 3, Offset: 248, Data: frameDtData},
 					})
 					// Each physics pipeline stage depends on the previous stage's output.
 					// Separate compute passes provide automatic GPU barriers (READ-AFTER-WRITE).
@@ -2541,12 +3222,23 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
 						{PipelineKey: crKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("collision")}}, WorkGroupCount: physDispatchGroups(crKey, particleCount)},
 					})
+					// Coupled order: rigid particle-values/aabb/grid/collision →
+					// fluid solve → fluid-coupling → rigid compute-momenta → integrate.
+					if fluidCoupled {
+						dispatchFluidSubstep()
+						dispatchFluidCoupling(uint32(ph.ParticleCount()))
+					}
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
 						{PipelineKey: cmKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("momenta")}}, WorkGroupCount: physDispatchGroups(cmKey, bodyCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
 						{PipelineKey: iKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("integrate")}}, WorkGroupCount: physDispatchGroups(iKey, bodyCount)},
 					})
+				}
+
+				// Regenerate the fluid surface after the coupled substeps complete.
+				if fluidCoupled {
+					dispatchFluidSurface()
 				}
 
 				// If game logic requested a readback, encode a GPU→GPU copy of the bodies
@@ -2586,6 +3278,17 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 				Data:     bodyCountData,
 			})
 
+			// While paused, stage fluid globals/grid params so the bind group
+			// stays coherent, but do not step or dispatch the fluid solver.
+			if fl != nil {
+				flFixedDt := ph.FixedDt()
+				if flFixedDt <= 0 {
+					flFixedDt = 1.0 / 60.0
+				}
+				fl.Step(flFixedDt, 0)
+				physWrites = append(physWrites, fl.StagedWriteData()...)
+			}
+
 			if len(physWrites) > 0 {
 				s.r.WriteBuffers(physWrites)
 			}
@@ -2596,94 +3299,65 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 		}
 	}
 
-	// Dispatch compute shaders for each registered animator with instances.
-	// This runs AFTER the physics block so the sync shader's writes to
-	// AnimationData (positions/rotations of physics-controlled bodies) are
-	// visible when the animator's compute shader builds model matrices and
-	// performs frustum culling.
-	var animDispatches []renderer.ComputeDispatch
-	for _, anim := range s.animatorPool {
-		for _, a := range anim {
-			state := a.Lifecycle().State()
-			if state != lifecycle.LifecycleStateRunning && state != lifecycle.LifecycleStatePaused {
-				continue
+	// Fluid PBF dispatch runs after the rigid-body physics block and before the
+	// simple animator compute dispatch. When physics is running or paused the
+	// fluid solver is stepped and dispatched by the coupled physics path above;
+	// this block only drives fluid in fluid-only mode (no physics handler, or
+	// physics in an idle/stopped state). The scene owns substep cadence via a
+	// fixed-timestep accumulator (defaulting to 1/60, or the physics handler's
+	// FixedDt when set). Coupling is never dispatched in fluid-only mode.
+	if fl != nil {
+		fluidOnly := true
+		if ph != nil {
+			switch ph.Lifecycle().State() {
+			case lifecycle.LifecycleStateRunning, lifecycle.LifecycleStatePaused:
+				fluidOnly = false
 			}
-			if a.InstanceCount() == 0 {
-				continue
-			}
-			mdl := a.Model()
-			if mdl == nil {
-				continue
-			}
-			key := mdl.ComputePipelineKey()
-			if key == "" {
-				continue
-			}
-			pipe := s.r.Pipeline(key)
-			if pipe == nil {
-				continue
-			}
-			shdr := pipe.Shader(shader.ShaderTypeCompute)
-			if shdr == nil {
-				continue
-			}
-			// Dispatch the correct number of workgroups to cover all instances.
-			// shdr.WorkgroupSize() returns the per-workgroup thread count (e.g. 256),
-			// NOT the number of groups. We need ceil(instanceCount / workgroupSize).
-			wgSize := shdr.WorkgroupSize()
-			xSize := wgSize[0]
-			if xSize == 0 {
-				xSize = 1
-			}
-			instCount := a.InstanceCount()
-			groups := (instCount + xSize - 1) / xSize
-			animDispatches = append(animDispatches, renderer.ComputeDispatch{
-				PipelineKey: key,
-				Providers: []renderer.ComputeGroupProvider{
-					{Group: 0, Provider: a.ComputeBindGroupProvider()},
-					{Group: 1, Provider: a.HiZBindGroupProvider()},
-				},
-				WorkGroupCount: [3]uint32{groups, 1, 1},
-			})
 		}
-	}
-	if len(animDispatches) > 0 {
-		s.r.DispatchComputeBatch(animDispatches)
+
+		if fluidOnly {
+			fixedDt := float32(1.0 / 60.0)
+			if ph != nil {
+				if dt := ph.FixedDt(); dt > 0 {
+					fixedDt = dt
+				}
+			}
+
+			s.fluidAccumulator += deltaTime
+			const maxSubsteps = 4
+			substeps := 0
+			for s.fluidAccumulator >= fixedDt && substeps < maxSubsteps {
+				s.fluidAccumulator -= fixedDt
+				substeps++
+			}
+			if s.fluidAccumulator > fixedDt {
+				s.fluidAccumulator = fixedDt
+			}
+
+			fl.Step(fixedDt, substeps)
+			if writes := fl.StagedWriteData(); len(writes) > 0 {
+				s.r.WriteBuffers(writes)
+			}
+
+			if substeps > 0 && fl.SimulationParticleCount() > 0 && fl.GridCellCount() > 0 {
+				for sub := 0; sub < substeps; sub++ {
+					dispatchFluidSubstep()
+				}
+			}
+
+			if substeps > 0 {
+				dispatchFluidSurface()
+			}
+		}
 	}
 
-	// Dispatch bone particle update for kinematic bodies after animator compute.
-	// The animator has populated scratch_matrices with current bone world matrices;
-	// this shader transforms each kinematic particle through its bone matrix so the
-	// next frame's physics collision pipeline sees the animated pose.
-	if ph := s.physicsHandler; ph != nil && len(s.boneParticleUpdateGroups) > 0 {
-		boneUpdateKey := ph.PipelineKey("bone_update")
-		boneUpdatePipe := s.r.Pipeline(boneUpdateKey)
-		if boneUpdatePipe != nil {
-			boneUpdateShader := boneUpdatePipe.Shader(shader.ShaderTypeCompute)
-			if boneUpdateShader != nil {
-				wgSize := boneUpdateShader.WorkgroupSize()
-				xSize := wgSize[0]
-				if xSize == 0 {
-					xSize = 1
-				}
-				boneDispatches := make([]renderer.ComputeDispatch, 0, len(s.boneParticleUpdateGroups))
-				for _, bg := range s.boneParticleUpdateGroups {
-					groups := (bg.particleCount + xSize - 1) / xSize
-					if groups == 0 {
-						groups = 1
-					}
-					boneDispatches = append(boneDispatches, renderer.ComputeDispatch{
-						PipelineKey:    boneUpdateKey,
-						Providers:      []renderer.ComputeGroupProvider{{Group: 0, Provider: bg.bgp}},
-						WorkGroupCount: [3]uint32{groups, 1, 1},
-					})
-				}
-				if len(boneDispatches) > 0 {
-					s.r.DispatchComputeBatch(boneDispatches)
-				}
-			}
-		}
-	}
+	// Simple animators run after physics so the physics→animator sync shader's
+	// AnimationData writes (positions/rotations of physics-controlled bodies) are
+	// visible when their compute shader builds model matrices and performs
+	// frustum culling.
+	dispatchAnimators(func(a animator.Animator) bool {
+		return a.BackendType() == animator.BackendTypeSimple
+	})
 }
 
 func (s *scene) DrawCalls() error {
@@ -3055,11 +3729,15 @@ func (s *scene) DrawCalls() error {
 					}
 				}
 
-				if err := s.r.DrawCall(pipelineKey, meshProvider, uint32(a.InstanceCount()), bindGroups); err != nil {
+				if err := s.r.DrawCall(pipelineKey, meshProvider, a.InstanceCount(), bindGroups); err != nil {
 					return fmt.Errorf("draw call failed for animator in scene %q: %w", s.name, err)
 				}
 			}
 		}
+	}
+
+	if err := s.drawFluidForward(); err != nil {
+		return err
 	}
 
 	// Merge any inline-built entries into the persistent cache so future frames are fast.

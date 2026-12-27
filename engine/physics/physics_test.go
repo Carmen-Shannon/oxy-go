@@ -3,12 +3,16 @@ package physics_test
 import (
 	"encoding/binary"
 	"math"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
 
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/shader"
 )
 
 type physicsTest struct {
@@ -73,6 +77,17 @@ func (suite *physicsTest) TestNewPhysics() {
 
 	suite.Run("Buffers is non-nil", func() {
 		suite.NotNil(suite.p.Buffers())
+	})
+}
+
+func (suite *physicsTest) TestFixedDt() {
+	suite.Run("defaults to 1/60", func() {
+		suite.InDelta(float64(1.0/60.0), float64(suite.p.FixedDt()), 1e-6)
+	})
+
+	suite.Run("WithFixedDt overrides default", func() {
+		p := physics.NewPhysics(physics.WithFixedDt(0.01))
+		suite.InDelta(float64(0.01), float64(p.FixedDt()), 1e-6)
 	})
 }
 
@@ -323,9 +338,9 @@ func (suite *physicsTest) TestRegisterBody() {
 		)
 		suite.p.RegisterBody(1, [3]float32{}, [3]float32{}, rb, 0)
 		writes := suite.p.StagedWriteData()
-		// writes[1] is the particle batch write; each particle is 96 bytes
+		// writes[2] is the particle batch write; each particle is 112 bytes
 		// SurfaceNormal starts at offset 80; its w component (snW) is at 80+12=92
-		particleData := writes[1].Data
+		particleData := writes[2].Data
 		snW := math.Float32frombits(binary.LittleEndian.Uint32(particleData[92:96]))
 		suite.InDelta(float64(1.0), float64(snW), 1e-6)
 	})
@@ -338,7 +353,7 @@ func (suite *physicsTest) TestRegisterBody() {
 		)
 		suite.p.RegisterBody(1, [3]float32{}, [3]float32{}, rb, 0)
 		writes := suite.p.StagedWriteData()
-		particleData := writes[1].Data
+		particleData := writes[2].Data
 		snW := math.Float32frombits(binary.LittleEndian.Uint32(particleData[92:96]))
 		suite.InDelta(float64(0.0), float64(snW), 1e-6)
 	})
@@ -371,6 +386,61 @@ func (suite *physicsTest) TestRegisterBody() {
 		// AngularMomentum at offset 48: inertia tensor is zero (no particles) → ok=false → L stays zero
 		lx := math.Float32frombits(binary.LittleEndian.Uint32(writes[0].Data[48:52]))
 		suite.Equal(float32(0), lx)
+	})
+}
+
+func (suite *physicsTest) TestRegisterBodyProps() {
+	suite.Run("stages a binding 6 write with friction bounce rolling resistance and zero pad", func() {
+		rb := physics.NewRigidBody(
+			physics.WithFriction(0.8),
+			physics.WithBounce(0.6),
+			physics.WithRollingResistance(0.08),
+		)
+		suite.p.RegisterBody(1, [3]float32{}, [3]float32{}, rb, 0)
+		writes := suite.p.StagedWriteData()
+		propsWrites := bindingWrites(writes, 6)
+		suite.Len(propsWrites, 1)
+		suite.Equal(uint64(0), propsWrites[0].Offset)
+		suite.Equal(16, len(propsWrites[0].Data))
+		suite.Equal(math.Float32bits(rb.Friction()), binary.LittleEndian.Uint32(propsWrites[0].Data[0:4]))
+		suite.Equal(math.Float32bits(rb.Bounce()), binary.LittleEndian.Uint32(propsWrites[0].Data[4:8]))
+		suite.Equal(math.Float32bits(rb.RollingResistance()), binary.LittleEndian.Uint32(propsWrites[0].Data[8:12]))
+		suite.Equal(uint32(0), binary.LittleEndian.Uint32(propsWrites[0].Data[12:16]))
+	})
+
+	suite.Run("second body stages a binding 6 write at offset 16", func() {
+		rb1 := physics.NewRigidBody(physics.WithFriction(0.5), physics.WithBounce(0.5), physics.WithRollingResistance(0.05))
+		rb2 := physics.NewRigidBody(physics.WithFriction(0.2), physics.WithBounce(0.9), physics.WithRollingResistance(0.02))
+		suite.p.RegisterBody(1, [3]float32{}, [3]float32{}, rb1, 0)
+		suite.p.RegisterBody(2, [3]float32{}, [3]float32{}, rb2, 0)
+		writes := suite.p.StagedWriteData()
+		propsWrites := bindingWrites(writes, 6)
+		suite.Len(propsWrites, 2)
+		suite.Equal(uint64(0), propsWrites[0].Offset)
+		suite.Equal(uint64(16), propsWrites[1].Offset)
+		suite.Equal(math.Float32bits(rb2.Friction()), binary.LittleEndian.Uint32(propsWrites[1].Data[0:4]))
+		suite.Equal(math.Float32bits(rb2.Bounce()), binary.LittleEndian.Uint32(propsWrites[1].Data[4:8]))
+		suite.Equal(math.Float32bits(rb2.RollingResistance()), binary.LittleEndian.Uint32(propsWrites[1].Data[8:12]))
+		suite.Equal(uint32(0), binary.LittleEndian.Uint32(propsWrites[1].Data[12:16]))
+	})
+
+	suite.Run("slot reuse restages a binding 6 write at the reclaimed offset", func() {
+		rb1 := physics.NewRigidBody(physics.WithFriction(0.5))
+		rb2 := physics.NewRigidBody(physics.WithFriction(0.4))
+		suite.p.RegisterBody(1, [3]float32{}, [3]float32{}, rb1, 0)
+		suite.p.RegisterBody(2, [3]float32{}, [3]float32{}, rb2, 0)
+		suite.p.RemoveBody(1) // frees slot 0
+		suite.p.StagedWriteData()
+		rb3 := physics.NewRigidBody(physics.WithFriction(0.3), physics.WithBounce(0.7), physics.WithRollingResistance(0.03))
+		idx := suite.p.RegisterBody(3, [3]float32{}, [3]float32{}, rb3, 0)
+		suite.Equal(0, idx)
+		writes := suite.p.StagedWriteData()
+		propsWrites := bindingWrites(writes, 6)
+		suite.Len(propsWrites, 1)
+		suite.Equal(uint64(0), propsWrites[0].Offset)
+		suite.Equal(math.Float32bits(rb3.Friction()), binary.LittleEndian.Uint32(propsWrites[0].Data[0:4]))
+		suite.Equal(math.Float32bits(rb3.Bounce()), binary.LittleEndian.Uint32(propsWrites[0].Data[4:8]))
+		suite.Equal(math.Float32bits(rb3.RollingResistance()), binary.LittleEndian.Uint32(propsWrites[0].Data[8:12]))
 	})
 }
 
@@ -452,7 +522,7 @@ func (suite *physicsTest) TestStagedWriteData() {
 		rb := physics.NewRigidBody()
 		suite.p.RegisterBody(1, [3]float32{}, [3]float32{}, rb, 0)
 		first := suite.p.StagedWriteData()
-		suite.Len(first, 3)
+		suite.Len(first, 4)
 	})
 
 	suite.Run("empty on second call after drain", func() {
@@ -566,6 +636,33 @@ func (suite *physicsTest) TestBuilderOptions() {
 	})
 }
 
+func (suite *physicsTest) TestWithMaxMeshColliderWords() {
+	suite.Run("zero is ignored and the default is preserved", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(0))
+		suite.Equal(1<<20, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("negative is ignored and the default is preserved", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(-5))
+		suite.Equal(1<<20, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("positive value below the header minimum is clamped up", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(64))
+		suite.Equal(128, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("boundary value at the header minimum is stored exactly", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(128))
+		suite.Equal(128, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("value above the header minimum is stored exactly", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(1024))
+		suite.Equal(1024, p.MaxMeshColliderWords())
+	})
+}
+
 func (suite *physicsTest) TestPrepareStep() {
 	suite.Run("with no bodies registered substeps are still computed", func() {
 		suite.p = physics.NewPhysics(physics.WithFixedDt(0.01), physics.WithMaxSubsteps(4))
@@ -649,4 +746,83 @@ func (suite *physicsTest) TestPrepareStep() {
 		substeps, _ := suite.p.PrepareStep(0.05)
 		suite.Equal(4, substeps)
 	})
+}
+
+// TestCollisionReactionShader loads and preprocesses the real collision-reaction.wgsl
+// physics asset through shader.NewShader with the injection map the scene uses,
+// verifying the Phase 0 contact model's per-body props buffer (binding 5)
+// preprocesses correctly.
+func (suite *physicsTest) TestCollisionReactionShader() {
+	path := filepath.Join("assets", "collision-reaction.wgsl")
+
+	var s shader.Shader
+	suite.Require().NotPanics(func() {
+		s = shader.NewShader("collision-reaction", shader.ShaderTypeCompute, path,
+			shader.WithInjections(map[string]string{
+				"empty_sentinel": "0xFFFFFFFFu",
+				"flag_kinematic": "4u",
+				"slots_per_cell": "16u",
+			}),
+		)
+	})
+
+	suite.Run("compute shader type and source are populated", func() {
+		suite.Equal(shader.ShaderTypeCompute, s.ShaderType())
+		suite.NotEmpty(s.Source())
+	})
+
+	suite.Run("declarations include physics_body on binding 4 as the bodies array", func() {
+		d := bindingGroupDecl(s.Declarations(), 4)
+		suite.NotNil(d)
+		if d != nil {
+			suite.Equal(shader.AnnotationArg("bodies"), d.Args[1])
+			suite.Equal(shader.AnnotationArgPhysicsBody, declTypeArg(d))
+		}
+	})
+
+	suite.Run("declarations include physics_body_props on binding 5 as the body_props array", func() {
+		d := bindingGroupDecl(s.Declarations(), 5)
+		suite.NotNil(d)
+		if d != nil {
+			suite.Equal(shader.AnnotationArg("body_props"), d.Args[1])
+			suite.Equal(shader.AnnotationArgPhysicsBodyProps, declTypeArg(d))
+		}
+	})
+
+	suite.Run("preprocessed source contains Body and BodyProps storage buffers", func() {
+		suite.Contains(s.Source(), "var<storage, read> bodies: array<Body>;")
+		suite.Contains(s.Source(), "var<storage, read> body_props: array<BodyProps>;")
+		suite.Contains(s.Source(), "struct BodyProps")
+	})
+}
+
+// bindingWrites filters staged buffer writes to those targeting the given binding,
+// preserving their original staging order.
+func bindingWrites(writes []bind_group_provider.BufferWrite, binding int) []bind_group_provider.BufferWrite {
+	var out []bind_group_provider.BufferWrite
+	for _, w := range writes {
+		if w.Binding == binding {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// bindingGroupDecl returns the first group declaration targeting the given binding, or nil.
+func bindingGroupDecl(decls []shader.Annotation, binding int) *shader.Annotation {
+	for i := range decls {
+		if decls[i].Type == shader.AnnotationTypeBindingGroup && decls[i].Binding != nil && *decls[i].Binding == binding {
+			return &decls[i]
+		}
+	}
+	return nil
+}
+
+// declTypeArg returns the WGSL type key of a group declaration with any array<...> wrapper stripped.
+func declTypeArg(decl *shader.Annotation) shader.AnnotationArg {
+	typeArg := string(decl.Args[2])
+	if stripped, ok := strings.CutPrefix(typeArg, "array<"); ok {
+		return shader.AnnotationArg(strings.TrimSuffix(stripped, ">"))
+	}
+	return shader.AnnotationArg(typeArg)
 }

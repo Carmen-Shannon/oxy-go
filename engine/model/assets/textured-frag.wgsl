@@ -15,6 +15,17 @@ struct FragmentInput {
 
 struct MaterialParams {
     alpha_cutoff: f32,
+    shadow_normal_bias_scale: f32,
+    contact_shadow_excluded: f32,
+    shadow_normal_bias_floor: f32,
+    ssr_excluded: f32,
+    fluid_surface: f32,
+    fluid_clip_min: f32,
+    fluid_clip_max: f32,
+    base_color: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    use_mr_texture: f32,
 }
 
 //@oxy:provider 2 0 material diffuse_texture
@@ -29,13 +40,14 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     let tex_color = textureSample(diffuse_texture, diffuse_sampler, in.uv);
 
     // Discard fully transparent fragments
-    if (tex_color.a < material_params.alpha_cutoff) {
+    if (tex_color.a * material_params.base_color.a < material_params.alpha_cutoff) {
         discard;
     }
 
-    // Combine texture color with per-vertex color. For textured models the
-    // vertex color is typically (1,1,1,1) so this is a no-op multiply. For
-    // hand-built models with per-vertex colors and no texture, the fallback
-    // 1×1 white texture makes the multiply pass the vertex color through.
-    return tex_color * in.color;
+    // Combine texture color with per-vertex color and the material's base color.
+    // For textured models the vertex color is typically (1,1,1,1) so this is a
+    // no-op multiply. For hand-built models with per-vertex colors and no
+    // texture, the fallback 1×1 white texture makes the multiply pass the vertex
+    // color through.
+    return tex_color * in.color * material_params.base_color;
 }

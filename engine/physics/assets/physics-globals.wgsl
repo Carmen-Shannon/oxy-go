@@ -13,4 +13,8 @@ struct PhysicsGlobals {
     gravity_z:         f32,
     boundary_planes:   array<vec4<f32>, 6>,
     boundary_y_ranges: array<vec4<f32>, 6>,
+    mesh_collider_count: u32,
+    mesh_collider_alpha: f32,
+    mesh_collider_frame_dt: f32,
+    _pad2: u32,
 };

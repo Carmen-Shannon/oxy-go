@@ -81,6 +81,19 @@ func WithFriction(friction float32) RigidBodyOption {
 	}
 }
 
+// WithRollingResistance sets the rolling-resistance coefficient of the rigid body.
+//
+// Parameters:
+//   - rollingResistance: The rolling-resistance coefficient of the rigid body.
+//
+// Returns:
+//   - RigidBodyOption: A function that can be used to set the rolling-resistance coefficient of a rigid body.
+func WithRollingResistance(rollingResistance float32) RigidBodyOption {
+	return func(r *rigidBody) {
+		r.rollingResistance = rollingResistance
+	}
+}
+
 // WithActive sets whether the rigid body is active in the simulation.
 //
 // Parameters:
@@ -147,10 +160,25 @@ func WithParticleRadius(radius float32) RigidBodyOption {
 	}
 }
 
+// WithMeshCollider opts the rigid body into GPU mesh collider collision using the
+// model's exact BVH triangle mesh instead of voxelized particles. The scene
+// registers the collider from the object's model when this flag is enabled.
+//
+// Parameters:
+//   - enabled: true to register a mesh collider for this body, false otherwise.
+//
+// Returns:
+//   - RigidBodyOption: A function that applies the mesh collider option to a rigidBody.
+func WithMeshCollider(enabled bool) RigidBodyOption {
+	return func(r *rigidBody) {
+		r.meshCollider = enabled
+	}
+}
+
 // NewRigidBody creates a new RigidBody with default physical properties. Defaults are:
-// mass=1, bounce=0.5, friction=0.5, surfaceOnly=true. If mass is zero and the body
-// is not kinematic it is automatically marked static. The inverse inertia tensor is
-// computed from the particle layout when particles are provided.
+// mass=1, bounce=0.5, friction=0.5, rollingResistance=0.05, surfaceOnly=true. If mass
+// is zero and the body is not kinematic it is automatically marked static. The inverse
+// inertia tensor is computed from the particle layout when particles are provided.
 //
 // Parameters:
 //   - options: variadic list of RigidBodyOption functions to configure the rigid body
@@ -159,10 +187,11 @@ func WithParticleRadius(radius float32) RigidBodyOption {
 //   - RigidBody: a new RigidBody instance
 func NewRigidBody(options ...RigidBodyOption) RigidBody {
 	r := &rigidBody{
-		surfaceOnly: true,
-		mass:        1.0,
-		bounce:      0.5,
-		friction:    0.5,
+		surfaceOnly:       true,
+		mass:              1.0,
+		bounce:            0.5,
+		friction:          0.5,
+		rollingResistance: 0.05,
 	}
 	for _, option := range options {
 		option(r)

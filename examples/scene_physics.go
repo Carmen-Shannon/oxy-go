@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"sync"
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine"
@@ -139,10 +140,8 @@ func main() {
 	)
 
 	// ── Physics ─────────────────────────────────────────────────────────
-	// No analytical boundary planes — the container is a single voxelized
-	// static mesh whose surface particles provide DEM collision on all faces.
-	// The thicker walls (3 particle layers) and dynamic V_MAX clamping in
-	// integrate.wgsl prevent tunneling under heavy stacking loads.
+	// Scene collision is object-based: the container is a static mesh
+	// collider and no predefined boundary planes are configured.
 	ph := physics.NewPhysics(
 		physics.WithFixedDt(1.0/120.0),
 		physics.WithMaxSubsteps(8),
@@ -159,6 +158,11 @@ func main() {
 		light.WithShadowHandler(light.NewShadowHandler(
 			light.WithShadowNearFar(0.1, 1000),
 			light.WithShadowMapResolution(4096),
+			// Tighten the high-fidelity inner cascade for this ~40 m camera radius scene
+			// (0.3 m droplets) and lower the normal bias so small spheres self-/cast-shadow
+			// accurately: texel = 2*70/4096 ≈ 3.4 cm and max normal bias ≈ 3.4 cm.
+			light.WithShadowInnerRadius(70),
+			light.WithShadowNormalBiasScale(1.0),
 		)),
 	)
 
@@ -166,6 +170,9 @@ func main() {
 		scene.WithScreenSize(eng.Window().Width(), eng.Window().Height()),
 		scene.WithLighting(lightingHandler),
 		scene.WithTAAHandler(taa.NewHandler(
+			// Archived physics-demo fix (2026-04-25): tighter history rectification
+			// collapses the YCoCg clamp toward the local mean to strip moving-shadow
+			// ghosting on static surfaces. Keep this until the flicker root cause is proven.
 			taa.WithTAAHistoryRectificationScale(0.1),
 			taa.WithTAAJitterScale(0.6),
 		)),
@@ -194,12 +201,11 @@ func main() {
 	// Loader for loading fox model
 	ldr := loader.NewLoader(loader.BackendTypeGLTF)
 
-	// ── Container (voxelized static box) ────────────────────────────────
-	// A single open-top box mesh forms the containment pool. VoxelizeMesh
-	// with surfaceOnly=true generates DEM collision particles on every
-	// surface face. The box is registered as a static RigidBody (mass=0)
-	// so its particles participate in the spatial grid and produce contact
-	// forces against droplets, but the box itself never moves.
+	// ── Container (open-top static box) ──────────────────────────────────
+	// The box is an ordinary static object with an exact static triangle/BVH
+	// collider built from the open-top mesh. Collision comes from flat wall
+	// and floor triangles only — no voxel spheres and no manual boundary
+	// planes are configured.
 	wallColor := [4]float32{0.3, 0.35, 0.4, 1.0}
 	boxModel := buildOpenBoxModel("container",
 		float32(boxW)/2, float32(boxH)/2, float32(boxD)/2,
@@ -207,15 +213,13 @@ func main() {
 	)
 	boxModel.SetCastsShadows(true)
 
-	boxParticles := physics.VoxelizeMesh(boxModel, particleRadius, true)
-	fmt.Printf("[Physics] Container voxelized: %d surface particles\n", len(boxParticles))
-
+	// Static container body: no DEM particles, exact triangle/BVH mesh collider.
 	boxBody := physics.NewRigidBody(
 		physics.WithMass(0),
 		physics.WithStatic(true),
 		physics.WithActive(true),
-		physics.WithParticles(boxParticles),
 		physics.WithParticleRadius(particleRadius),
+		physics.WithMeshCollider(true),
 	)
 
 	// Position at origin — model geometry is built with the inner floor
@@ -241,27 +245,14 @@ func main() {
 
 	foxScale := float32(0.04) // ~4 m tall inside the 6 m box
 
-	// Voxelize the fox mesh into DEM collision particles. Voxelization works
-	// in model space, so we use particleRadius/foxScale as the model-space
-	// radius. Positions are kept in model space (NOT scaled) because the
-	// bone_particle_update shader transforms them through bone world matrices
-	// that already include the fox's world transform (with scale).
-	modelSpaceRadius := particleRadius / foxScale
-	foxParticles := physics.VoxelizeMesh(foxModel, modelSpaceRadius, true)
-
-	// Assign each voxel particle to its nearest bone and transform the
-	// particle's model-space position into bone-local space via the bone's
-	// inverse bind matrix. The GPU bone_particle_update shader transforms
-	// these back to world space each frame using the current bone matrices.
-	physics.AssignBoneIndices(foxParticles, foxModel)
-	fmt.Printf("[Physics] Fox voxelized: %d surface particles (bone-assigned)\n", len(foxParticles))
-
+	// The fox uses an exact BVH triangle mesh collider (skinned each frame from
+	// the animator's bone matrices) instead of voxelized collision particles.
 	foxBody := physics.NewRigidBody(
 		physics.WithMass(0),
 		physics.WithKinematic(true),
 		physics.WithActive(true),
-		physics.WithParticles(foxParticles),
 		physics.WithParticleRadius(particleRadius),
+		physics.WithMeshCollider(true),
 	)
 
 	fox := game_object.NewGameObject(
@@ -702,12 +693,19 @@ func setupFluidInput(
 
 	keyState := make(map[uint32]bool)
 	spawning := true
+	var inputMu sync.Mutex
 
 	eng.Window().SetKeyDownCallback(func(keyCode uint32) {
+		inputMu.Lock()
 		keyState[keyCode] = true
 		if keyCode == common.KeySpace {
 			spawning = !spawning
-			if spawning {
+		}
+		spawningNow := spawning
+		inputMu.Unlock()
+
+		if keyCode == common.KeySpace {
+			if spawningNow {
 				fmt.Println("[Spawn] ON")
 			} else {
 				fmt.Println("[Spawn] OFF")
@@ -734,7 +732,9 @@ func setupFluidInput(
 	})
 
 	eng.Window().SetKeyUpCallback(func(keyCode uint32) {
+		inputMu.Lock()
 		keyState[keyCode] = false
+		inputMu.Unlock()
 	})
 
 	var dragging bool
@@ -778,7 +778,17 @@ func setupFluidInput(
 	eng.SetTickCallback(func(_ float32) {
 		running := sceneRunning()
 
-		if running && spawning && tickCounter%spawnInterval == 0 {
+		inputMu.Lock()
+		spawningNow := spawning
+		moveW := keyState[common.KeyW]
+		moveS := keyState[common.KeyS]
+		moveA := keyState[common.KeyA]
+		moveD := keyState[common.KeyD]
+		moveQ := keyState[common.KeyQ]
+		moveE := keyState[common.KeyE]
+		inputMu.Unlock()
+
+		if running && spawningNow && tickCounter%spawnInterval == 0 {
 			// Remove oldest droplets if we're at capacity
 			removeCount := len(liveDroplets) + spawnPerTick - maxDroplets
 			if removeCount > 0 {
@@ -865,22 +875,22 @@ func setupFluidInput(
 
 		// Camera controls
 		if running {
-			if keyState[common.KeyW] {
+			if moveW {
 				cam.Controller().PanForward(1)
 			}
-			if keyState[common.KeyS] {
+			if moveS {
 				cam.Controller().PanForward(-1)
 			}
-			if keyState[common.KeyA] {
+			if moveA {
 				cam.Controller().PanRight(-1)
 			}
-			if keyState[common.KeyD] {
+			if moveD {
 				cam.Controller().PanRight(1)
 			}
-			if keyState[common.KeyQ] {
+			if moveQ {
 				cam.Controller().PanUp(1)
 			}
-			if keyState[common.KeyE] {
+			if moveE {
 				cam.Controller().PanUp(-1)
 			}
 		}

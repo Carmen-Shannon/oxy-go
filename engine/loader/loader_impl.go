@@ -44,8 +44,7 @@ func (l *loader) resolveBackend(path string) (loaderBackend, error) {
 //
 // Returns:
 //   - model.Model: the CPU-ready Model
-//   - error: error if conversion fails
-func (l *loader) importedToModel(imported *model.ImportedModel) (model.Model, error) {
+func (l *loader) importedToModel(imported *model.ImportedModel) model.Model {
 	skinned := imported.Skeleton != nil && len(imported.Skeleton.Bones) > 0
 
 	// Combine all meshes into one vertex + index buffer
@@ -179,7 +178,7 @@ func (l *loader) importedToModel(imported *model.ImportedModel) (model.Model, er
 	}
 	mdl.SetRenderMaterials(renderMats)
 
-	return mdl, nil
+	return mdl
 }
 
 func (l *loader) LoadAll(path string) ([]model.Model, error) {
