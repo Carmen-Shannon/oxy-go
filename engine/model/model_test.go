@@ -1,6 +1,8 @@
 package model_test
 
 import (
+	"encoding/binary"
+	"math"
 	"testing"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
@@ -554,4 +556,355 @@ func (suite *modelTest) TestWithLODMeshProviders() {
 		m := model.NewModel(model.WithLODMeshProviders(p1, p2))
 		suite.Equal(3, m.LODCount())
 	})
+}
+
+func (suite *modelTest) TestSourceLoadMode() {
+	suite.Run("defaults to single load mode", func() {
+		suite.Equal(model.SourceLoadModeSingle, suite.model.SourceLoadMode())
+	})
+
+	suite.Run("returns the configured load mode", func() {
+		m := model.NewModel(model.WithSourceLoadMode(model.SourceLoadModeGrouped))
+		suite.Equal(model.SourceLoadModeGrouped, m.SourceLoadMode())
+	})
+}
+
+func (suite *modelTest) TestSetSourceLoadMode() {
+	suite.Run("updates the source load mode", func() {
+		suite.model.SetSourceLoadMode(model.SourceLoadModeGrouped)
+		suite.Equal(model.SourceLoadModeGrouped, suite.model.SourceLoadMode())
+	})
+}
+
+func (suite *modelTest) TestSourcePath() {
+	suite.Run("defaults to empty string", func() {
+		suite.Equal("", suite.model.SourcePath())
+	})
+}
+
+func (suite *modelTest) TestSetSourcePath() {
+	suite.Run("updates the source path", func() {
+		suite.model.SetSourcePath("hero.gltf")
+		suite.Equal("hero.gltf", suite.model.SourcePath())
+	})
+}
+
+func (suite *modelTest) TestIsProcedural() {
+	suite.Run("true when no source path is set", func() {
+		suite.True(suite.model.IsProcedural())
+	})
+
+	suite.Run("false when a source path is set", func() {
+		m := model.NewModel(model.WithSourcePath("hero.gltf"))
+		suite.False(m.IsProcedural())
+	})
+}
+
+func (suite *modelTest) TestSourceGroup() {
+	suite.Run("defaults to zero", func() {
+		suite.Equal(0, suite.model.SourceGroup())
+	})
+}
+
+func (suite *modelTest) TestSetSourceGroup() {
+	suite.Run("updates the source group", func() {
+		suite.model.SetSourceGroup(2)
+		suite.Equal(2, suite.model.SourceGroup())
+	})
+}
+
+func (suite *modelTest) TestWithSourcePath() {
+	suite.Run("sets and returns the source path", func() {
+		m := model.NewModel(model.WithSourcePath("hero.gltf"))
+		suite.Equal("hero.gltf", m.SourcePath())
+	})
+}
+
+func (suite *modelTest) TestWithSourceLoadMode() {
+	suite.Run("sets and returns the source load mode", func() {
+		m := model.NewModel(model.WithSourceLoadMode(model.SourceLoadModeGrouped))
+		suite.Equal(model.SourceLoadModeGrouped, m.SourceLoadMode())
+	})
+}
+
+func (suite *modelTest) TestWithSourceGroup() {
+	suite.Run("sets and returns the source group", func() {
+		m := model.NewModel(model.WithSourceGroup(4))
+		suite.Equal(4, m.SourceGroup())
+	})
+}
+
+func (suite *modelTest) TestSnapshot() {
+	suite.Run("procedural model includes geometry and default provenance", func() {
+		snap := suite.model.Snapshot()
+		suite.Equal("", snap["name"])
+		suite.Equal("", snap["sourcePath"])
+		suite.Equal(false, snap["skinned"])
+		suite.Equal(true, snap["procedural"])
+		suite.Equal("load", snap["sourceLoadMode"])
+		suite.Equal(0, snap["sourceGroup"])
+		suite.Equal(true, snap["castsShadows"])
+		suite.Equal(1, snap["lodCount"])
+		suite.Equal(0, snap["indexCount"])
+		geometry, ok := snap["geometry"].(map[string]any)
+		suite.True(ok)
+		suite.Equal(0, geometry["vertexCount"])
+		suite.Equal(0, geometry["indexCount"])
+	})
+
+	suite.Run("source-loaded model omits geometry and records load metadata", func() {
+		m := model.NewModel(
+			model.WithSourcePath("hero.gltf"),
+			model.WithSourceLoadMode(model.SourceLoadModeGrouped),
+			model.WithSourceGroup(3),
+		)
+		snap := m.Snapshot()
+		suite.Equal("hero.gltf", snap["sourcePath"])
+		suite.Equal(false, snap["procedural"])
+		suite.Equal("load_all", snap["sourceLoadMode"])
+		suite.Equal(3, snap["sourceGroup"])
+		suite.NotContains(snap, "geometry")
+	})
+
+	suite.Run("includes animation and imported material metadata", func() {
+		m := model.NewModel(
+			model.WithAnimations([]*model.AnimationClip{{Name: "walk"}, {Name: "run"}}),
+			model.WithImportedMaterials([]common.ImportedMaterial{
+				{Name: "mat0"},
+				{
+					Name:           "mat1",
+					DiffuseTexture: &common.ImportedTexture{Name: "d", Data: []byte{1}, SamplerData: &common.SamplerStagingData{}},
+				},
+			}),
+		)
+		snap := m.Snapshot()
+		suite.Equal(2, snap["animationCount"])
+		suite.Equal([]string{"walk", "run"}, snap["animationNames"])
+		imported := snap["importedMaterials"].([]map[string]any)
+		suite.Len(imported, 2)
+		suite.Equal("mat0", imported[0]["name"])
+		suite.Nil(imported[0]["diffuseTexture"])
+		suite.Equal("mat1", imported[1]["name"])
+		diffuse, ok := imported[1]["diffuseTexture"].(map[string]any)
+		suite.True(ok)
+		suite.Equal(true, diffuse["hasData"])
+		suite.Equal(true, diffuse["hasSamplerData"])
+	})
+
+	suite.Run("procedural model decodes vertex and index geometry with lods", func() {
+		p1 := bind_group_provider.NewBindGroupProvider("lod1")
+		m := model.NewModel(
+			model.WithVertexData(make([]byte, 64)),
+			model.WithIndexData(make([]byte, 4)),
+			model.WithIndexCount(1),
+			model.WithLODMeshProviders(p1),
+			model.WithLODVertexData(make([]byte, 64)),
+			model.WithLODIndexData(make([]byte, 4)),
+		)
+		snap := m.Snapshot()
+		suite.Equal(2, snap["lodCount"])
+		suite.Equal(1, snap["indexCount"])
+		geometry, ok := snap["geometry"].(map[string]any)
+		suite.True(ok)
+		suite.Equal(1, geometry["vertexCount"])
+		suite.Equal(1, geometry["indexCount"])
+		suite.Contains(geometry, "lods")
+	})
+
+	suite.Run("includes render material snapshots and skips nil materials", func() {
+		mat := material.NewMaterial()
+		m := model.NewModel(model.WithRenderMaterials(nil, mat))
+		snap := m.Snapshot()
+		materials := snap["materials"].([]map[string]any)
+		suite.Len(materials, 1)
+	})
+}
+
+func (suite *modelTest) TestDecodeVertices() {
+	suite.Run("empty data decodes to an empty non-nil slice", func() {
+		m := model.NewModel(model.WithVertexData(nil))
+		geometry := geometryOf(m)
+		suite.NotNil(geometry["vertices"])
+		suite.Empty(geometry["vertices"])
+	})
+
+	suite.Run("static vertex decodes position normal texCoord color and tangent", func() {
+		m := model.NewModel(model.WithVertexData(staticVertexBytes()))
+		vertices := verticesOf(m)
+		suite.Len(vertices, 1)
+		v := vertices[0]
+		suite.Equal([3]float32{1, 2, 3}, v["position"])
+		suite.Equal([3]float32{0, 1, 0}, v["normal"])
+		suite.Equal([2]float32{0.5, 0.25}, v["texCoord"])
+		suite.Equal([4]float32{1, 1, 1, 1}, v["color"])
+		suite.Equal([4]float32{0, 0, 1, 1}, v["tangent"])
+		suite.NotContains(v, "boneIndices")
+		suite.NotContains(v, "boneWeights")
+	})
+
+	suite.Run("skinned vertex decodes bone indices and weights", func() {
+		m := model.NewModel(model.WithSkinned(true), model.WithVertexData(skinnedVertexBytes()))
+		vertices := verticesOf(m)
+		suite.Len(vertices, 1)
+		v := vertices[0]
+		suite.Equal([4]uint32{1, 2, 3, 4}, v["boneIndices"])
+		suite.Equal([4]float32{0.25, 0.25, 0.25, 0.25}, v["boneWeights"])
+	})
+
+	suite.Run("trailing bytes shorter than a stride are ignored", func() {
+		data := concatBytes(staticVertexBytes(), leFloat32(9), leFloat32(9), leFloat32(9))
+		m := model.NewModel(model.WithVertexData(data))
+		suite.Len(verticesOf(m), 1)
+	})
+
+	suite.Run("data shorter than a stride decodes to empty", func() {
+		m := model.NewModel(model.WithVertexData(leFloat32(1)))
+		suite.Empty(verticesOf(m))
+	})
+}
+
+func (suite *modelTest) TestDecodeIndices() {
+	suite.Run("empty data decodes to an empty non-nil slice", func() {
+		m := model.NewModel(model.WithIndexData(nil))
+		suite.NotNil(indicesOf(m))
+		suite.Empty(indicesOf(m))
+	})
+
+	suite.Run("little-endian uint32 indices decode in order", func() {
+		m := model.NewModel(model.WithIndexData(concatBytes(leUint32(7), leUint32(42))))
+		suite.Equal([]uint32{7, 42}, indicesOf(m))
+	})
+
+	suite.Run("trailing bytes fewer than four are ignored", func() {
+		m := model.NewModel(model.WithIndexData(concatBytes(leUint32(7), []byte{0xAA, 0xBB})))
+		suite.Equal([]uint32{7}, indicesOf(m))
+	})
+}
+
+func (suite *modelTest) TestSnapshotLODGeometry() {
+	suite.Run("level count derives from the longest LOD slice", func() {
+		m := model.NewModel(
+			model.WithLODMeshProviders(bind_group_provider.NewBindGroupProvider("lod1")),
+			model.WithLODVertexData(staticVertexBytes(), staticVertexBytes()),
+			model.WithLODIndexData(concatBytes(leUint32(0))),
+		)
+		lods := lodsOf(m)
+		suite.Len(lods, 2)
+		suite.Equal(1, lods[0]["level"])
+		suite.Equal(1, lods[0]["vertexCount"])
+		suite.Equal(1, lods[0]["indexCount"])
+		suite.Equal(2, lods[1]["level"])
+		suite.Equal(1, lods[1]["vertexCount"])
+		suite.Equal(0, lods[1]["indexCount"])
+	})
+
+	suite.Run("no LOD data omits the lods key", func() {
+		m := model.NewModel(model.WithLODMeshProviders(bind_group_provider.NewBindGroupProvider("lod1")))
+		suite.NotContains(geometryOf(m), "lods")
+	})
+
+	suite.Run("more index levels than vertex levels leave vertices empty", func() {
+		m := model.NewModel(
+			model.WithLODMeshProviders(bind_group_provider.NewBindGroupProvider("lod1")),
+			model.WithLODVertexData(staticVertexBytes()),
+			model.WithLODIndexData(concatBytes(leUint32(0)), concatBytes(leUint32(1))),
+		)
+		lods := lodsOf(m)
+		suite.Len(lods, 2)
+		suite.Equal(1, lods[0]["vertexCount"])
+		suite.Equal(1, lods[0]["indexCount"])
+		suite.Equal(2, lods[1]["level"])
+		suite.Equal(0, lods[1]["vertexCount"])
+		suite.Equal(1, lods[1]["indexCount"])
+	})
+}
+
+func (suite *modelTest) TestSnapshotGeometry() {
+	suite.Run("procedural geometry without LOD omits the lods key", func() {
+		m := model.NewModel(
+			model.WithVertexData(staticVertexBytes()),
+			model.WithIndexData(concatBytes(leUint32(0))),
+		)
+		geometry := geometryOf(m)
+		suite.Equal(false, geometry["skinned"])
+		suite.Equal(1, geometry["vertexCount"])
+		suite.Equal(1, geometry["indexCount"])
+		suite.NotContains(geometry, "lods")
+	})
+
+	suite.Run("procedural geometry with LOD providers includes lods", func() {
+		m := model.NewModel(
+			model.WithVertexData(staticVertexBytes()),
+			model.WithIndexData(concatBytes(leUint32(0))),
+			model.WithLODMeshProviders(bind_group_provider.NewBindGroupProvider("lod1")),
+			model.WithLODVertexData(staticVertexBytes()),
+			model.WithLODIndexData(concatBytes(leUint32(0))),
+		)
+		suite.Contains(geometryOf(m), "lods")
+	})
+}
+
+// staticVertexBytes builds a 64-byte packed static vertex with the supplied
+// position, normal, texCoord, color, and tangent values.
+func staticVertexBytes() []byte {
+	return concatBytes(
+		leFloat32(1), leFloat32(2), leFloat32(3),
+		leFloat32(0), leFloat32(1), leFloat32(0),
+		leFloat32(0.5), leFloat32(0.25),
+		leFloat32(1), leFloat32(1), leFloat32(1), leFloat32(1),
+		leFloat32(0), leFloat32(0), leFloat32(1), leFloat32(1),
+	)
+}
+
+// skinnedVertexBytes builds a 96-byte packed skinned vertex by appending bone
+// indices and weights to the static layout.
+func skinnedVertexBytes() []byte {
+	return concatBytes(
+		staticVertexBytes(),
+		leUint32(1), leUint32(2), leUint32(3), leUint32(4),
+		leFloat32(0.25), leFloat32(0.25), leFloat32(0.25), leFloat32(0.25),
+	)
+}
+
+// leFloat32 encodes a float32 as 4 little-endian bytes.
+func leFloat32(v float32) []byte {
+	b := make([]byte, 4)
+	binary.LittleEndian.PutUint32(b, math.Float32bits(v))
+	return b
+}
+
+// leUint32 encodes a uint32 as 4 little-endian bytes.
+func leUint32(v uint32) []byte {
+	b := make([]byte, 4)
+	binary.LittleEndian.PutUint32(b, v)
+	return b
+}
+
+// concatBytes concatenates byte slices in order.
+func concatBytes(parts ...[]byte) []byte {
+	var out []byte
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+// geometryOf returns the decoded procedural geometry map from a model snapshot.
+func geometryOf(m model.Model) map[string]any {
+	return m.Snapshot()["geometry"].(map[string]any)
+}
+
+// verticesOf returns the decoded vertex maps from a model snapshot.
+func verticesOf(m model.Model) []map[string]any {
+	return geometryOf(m)["vertices"].([]map[string]any)
+}
+
+// indicesOf returns the decoded indices from a model snapshot.
+func indicesOf(m model.Model) []uint32 {
+	return geometryOf(m)["indices"].([]uint32)
+}
+
+// lodsOf returns the decoded LOD geometry maps from a model snapshot.
+func lodsOf(m model.Model) []map[string]any {
+	return geometryOf(m)["lods"].([]map[string]any)
 }

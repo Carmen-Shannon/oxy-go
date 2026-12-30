@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
@@ -613,14 +614,14 @@ func (suite *fluidImplTest) TestBakeStaticSDFErrorFallbacks() {
 	})
 
 	suite.Run("non-positive max samples falls back to the default", func() {
-		c := staticCollider{mdl: newFluidTriangleModel(), modelMatrix: fluidIdentityMatrix()}
+		c := staticCollider{mdl: newFluidTriangleModel(), modelMatrix: common.Identity4()}
 		samples, _, _, _, err := bakeStaticSDF([]staticCollider{c}, 0.5, 0)
 		suite.NoError(err)
 		suite.NotEmpty(samples)
 	})
 
 	suite.Run("infinite cell size clamps the grid to a single sample", func() {
-		c := staticCollider{mdl: newFluidTriangleModel(), modelMatrix: fluidIdentityMatrix()}
+		c := staticCollider{mdl: newFluidTriangleModel(), modelMatrix: common.Identity4()}
 		samples, params, _, _, err := bakeStaticSDF([]staticCollider{c}, float32(math.Inf(1)), 1<<20)
 		suite.NoError(err)
 		suite.Len(samples, 1)
@@ -730,6 +731,146 @@ func (suite *fluidImplTest) TestComputeGridParamsGuaranteedFitFallback() {
 		suite.True(f.gridParams.GridDims[0] > 0)
 		suite.True(f.gridParams.GridDims[1] > 0)
 		suite.True(f.gridParams.GridDims[2] > 0)
+	})
+}
+
+func (suite *fluidImplTest) TestSnapshot() {
+	suite.Run("exposes scalar config sources heightmap and surface wave", func() {
+		f := NewFluid(
+			WithMaxParticles(1000),
+			WithKernelRadius(0.5),
+			WithRestDensity(900),
+			WithSolverIterations(5),
+			WithGravity([3]float32{0, -5, 0}),
+			WithViscosity(0.1),
+			WithSurfaceTension(0.2),
+			WithSCorrK(0.0005),
+			WithRelaxationEpsilon(0.00001),
+			WithBoundaryRestitution(0.8),
+			WithDomain([3]float32{-5, -5, -5}, [3]float32{5, 5, 5}),
+			WithMaxGridCells(4096),
+			WithMaxSources(4),
+			WithDespawnDepth(8),
+			WithSource(Source{
+				Origin:       [3]float32{0, 2, 0},
+				Radius:       1,
+				Rate:         10,
+				Velocity:     3,
+				Jitter:       0.5,
+				DespawnDepth: 5,
+				Kind:         SourceKindBurst,
+			}),
+			WithHeightmap(Heightmap{
+				OriginX:  1,
+				OriginZ:  2,
+				CellSize: 0.5,
+				Width:    2,
+				Height:   2,
+				Heights:  []float32{0, 1, 2, 3},
+			}),
+			WithStaticSDFCellSize(0.3),
+			WithMaxStaticSDFSamples(1000),
+			WithMaxFluidBodies(16),
+			WithSurfaceCellSize(0.25),
+			WithSurfaceThreshold(0.4),
+			WithSurfaceColor([4]float32{0.1, 0.2, 0.3, 0.4}),
+			WithMaxSurfaceVertices(5000),
+			WithSurfaceWave(SurfaceWaveConfig{
+				Min:            [2]float32{0, 0},
+				Max:            [2]float32{10, 10},
+				Level:          1,
+				Speed:          2,
+				Damping:        0.5,
+				CellSize:       0.5,
+				Injection:      0.3,
+				MinImpactSpeed: 1.5,
+			}),
+		).(*fluidImpl)
+
+		snap := f.Snapshot()
+		suite.Equal(1000, snap["maxParticles"])
+		suite.Equal(4096, snap["maxGridCells"])
+		suite.InDelta(float32(0.5), snap["kernelRadius"].(float32), 1e-6)
+		suite.InDelta(float32(900), snap["restDensity"].(float32), 1e-6)
+		suite.Equal(5, snap["solverIterations"])
+		suite.Equal(true, snap["adaptiveSolver"])
+		suite.Equal([3]float32{0, -5, 0}, snap["gravity"])
+		suite.InDelta(float32(0.1), snap["viscosity"].(float32), 1e-6)
+		suite.InDelta(float32(0.2), snap["surfaceTension"].(float32), 1e-6)
+		suite.InDelta(float32(0.0005), snap["sCorrK"].(float32), 1e-6)
+		suite.InDelta(float32(0.00001), snap["relaxationEpsilon"].(float32), 1e-6)
+		suite.InDelta(float32(0.8), snap["boundaryRestitution"].(float32), 1e-6)
+		suite.Equal([3]float32{-5, -5, -5}, snap["domainMin"])
+		suite.Equal([3]float32{5, 5, 5}, snap["domainMax"])
+		suite.Equal(true, snap["domainExplicit"])
+		suite.Equal(4, snap["maxSources"])
+		suite.InDelta(float32(8), snap["despawnDepth"].(float32), 1e-6)
+		suite.InDelta(float32(0.3), snap["sdfCellSize"].(float32), 1e-6)
+		suite.Equal(1000, snap["maxStaticSDFSamples"])
+		suite.Equal(16, snap["maxFluidBodies"])
+		suite.InDelta(float32(0.25), snap["surfaceCellSize"].(float32), 1e-6)
+		suite.InDelta(float32(0.4), snap["surfaceThreshold"].(float32), 1e-6)
+		suite.Equal([4]float32{0.1, 0.2, 0.3, 0.4}, snap["surfaceColor"])
+		suite.Equal(5000, snap["maxSurfaceVertices"])
+		suite.Equal(true, snap["surfaceExtractionEnabled"])
+		suite.Equal(true, snap["surfaceDrawEnabled"])
+		suite.Equal(true, snap["waveEnabled"])
+
+		sources := snap["sources"].([]map[string]any)
+		suite.Len(sources, 1)
+		suite.Equal([3]float32{0, 2, 0}, sources[0]["origin"])
+		suite.InDelta(float32(1), sources[0]["radius"].(float32), 1e-6)
+		suite.InDelta(float32(10), sources[0]["rate"].(float32), 1e-6)
+		suite.InDelta(float32(3), sources[0]["velocity"].(float32), 1e-6)
+		suite.InDelta(float32(0.5), sources[0]["jitter"].(float32), 1e-6)
+		suite.InDelta(float32(5), sources[0]["despawnDepth"].(float32), 1e-6)
+		suite.Equal(uint32(SourceKindBurst), sources[0]["kind"])
+
+		heightmap := snap["heightmap"].(map[string]any)
+		suite.InDelta(float32(1), heightmap["originX"].(float32), 1e-6)
+		suite.InDelta(float32(2), heightmap["originZ"].(float32), 1e-6)
+		suite.InDelta(float32(0.5), heightmap["cellSize"].(float32), 1e-6)
+		suite.Equal(2, heightmap["width"])
+		suite.Equal(2, heightmap["height"])
+		suite.Equal([]float32{0, 1, 2, 3}, heightmap["heights"])
+
+		wave := snap["surfaceWave"].(map[string]any)
+		suite.Equal([2]float32{0, 0}, wave["min"])
+		suite.Equal([2]float32{10, 10}, wave["max"])
+		suite.InDelta(float32(1), wave["level"].(float32), 1e-6)
+		suite.InDelta(float32(2), wave["speed"].(float32), 1e-6)
+		suite.InDelta(float32(0.5), wave["damping"].(float32), 1e-6)
+		suite.InDelta(float32(0.5), wave["cellSize"].(float32), 1e-6)
+		suite.InDelta(float32(0.3), wave["injection"].(float32), 1e-6)
+		suite.InDelta(float32(1.5), wave["minImpactSpeed"].(float32), 1e-6)
+	})
+
+	suite.Run("default config has empty sources and colliders", func() {
+		f := NewFluid().(*fluidImpl)
+		snap := f.Snapshot()
+		suite.Empty(snap["sources"])
+		suite.Empty(snap["staticColliders"])
+	})
+
+	suite.Run("static collider with a model exposes its provenance", func() {
+		f := NewFluid().(*fluidImpl)
+		f.staticColliders = []staticCollider{{
+			mdl:         model.NewModel(model.WithName("col"), model.WithSourcePath("col.gltf")),
+			modelMatrix: common.Identity4(),
+		}}
+		colliders := f.Snapshot()["staticColliders"].([]map[string]any)
+		suite.Len(colliders, 1)
+		suite.Equal("col", colliders[0]["modelName"])
+		suite.Equal("col.gltf", colliders[0]["modelSourcePath"])
+	})
+
+	suite.Run("static collider with nil model exposes empty provenance", func() {
+		f := NewFluid().(*fluidImpl)
+		f.staticColliders = []staticCollider{{modelMatrix: common.Identity4()}}
+		colliders := f.Snapshot()["staticColliders"].([]map[string]any)
+		suite.Len(colliders, 1)
+		suite.Equal("", colliders[0]["modelName"])
+		suite.Equal("", colliders[0]["modelSourcePath"])
 	})
 }
 

@@ -3,6 +3,7 @@ package material
 import (
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipelineconfig"
 )
 
 // MaterialBuilderOption is a function that configures a material instance during construction.
@@ -138,20 +139,19 @@ func WithBindGroupProvider(provider bind_group_provider.BindGroupProvider) Mater
 	}
 }
 
-// WithPipelineOptions is an option builder that sets the pipeline builder options for the material.
+// WithPipelineOptions is an option builder that sets the typed pipeline configuration for the material.
 // These options are applied by the scene when registering the material's render pipeline at Add time,
 // and may include render state overrides (blend, cull mode, depth), custom vertex or fragment shaders,
-// and any other [pipeline.PipelineBuilderOption] values. Each option is stored as any to avoid
-// import cycles between the material and pipeline packages.
+// and any other [pipelineconfig.Option] values.
 //
 // Parameters:
-//   - opts: variadic pipeline builder options to associate with the material
+//   - opts: variadic pipeline config options to associate with the material
 //
 // Returns:
-//   - MaterialBuilderOption: a function that applies the pipeline options to a material
-func WithPipelineOptions(opts ...any) MaterialBuilderOption {
+//   - MaterialBuilderOption: a function that applies the pipeline config to a material
+func WithPipelineOptions(opts ...pipelineconfig.Option) MaterialBuilderOption {
 	return func(m *material) {
-		m.pipelineOpts = opts
+		m.pipelineConfig = pipelineconfig.NewPipelineConfig(opts...)
 	}
 }
 

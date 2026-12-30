@@ -3,6 +3,8 @@ package camera
 import (
 	"math"
 	"sync"
+
+	"github.com/Carmen-Shannon/oxy-go/common"
 )
 
 // cameraControllerImpl is the single implementation of CameraController.
@@ -59,7 +61,7 @@ func (cc *cameraControllerImpl) localAxes() (rx, rz, ux, uy, uz, fx, fy, fz floa
 	bx := cc.position[0] - cc.target[0]
 	by := cc.position[1] - cc.target[1]
 	bz := cc.position[2] - cc.target[2]
-	bLen := float32(math.Sqrt(float64(bx*bx + by*by + bz*bz)))
+	bLen := common.Length3([3]float32{bx, by, bz})
 	if bLen < 1e-8 {
 		return
 	}
@@ -69,7 +71,7 @@ func (cc *cameraControllerImpl) localAxes() (rx, rz, ux, uy, uz, fx, fy, fz floa
 
 	rx = bz
 	rz = -bx
-	rLen := float32(math.Sqrt(float64(rx*rx + rz*rz)))
+	rLen := common.Length3([3]float32{rx, rz})
 	if rLen < 1e-8 {
 		return
 	}

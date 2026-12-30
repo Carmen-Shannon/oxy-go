@@ -24,6 +24,9 @@ type GPUVertex struct {
 	Tangent  [4]float32 // offset 48: tangent vector (xyz) + handedness (w) for normal mapping (16 bytes)
 }
 
+// StaticVertexStride is the byte stride of [GPUVertex] in vertex buffers and model vertex data.
+const StaticVertexStride = 64
+
 // Size returns the size of the GPUVertex struct in bytes.
 //
 // Returns:
@@ -72,6 +75,9 @@ type GPUSkinnedVertex struct {
 	BoneIndices [4]uint32  // offset 64: indices of up to 4 influencing bones (16 bytes)
 	BoneWeights [4]float32 // offset 80: blend weights for each bone (must sum to 1.0) (16 bytes)
 }
+
+// SkinnedVertexStride is the byte stride of [GPUSkinnedVertex] in vertex buffers and model vertex data.
+const SkinnedVertexStride = 96
 
 // Size returns the size of the GPUSkinnedVertex struct in bytes.
 //

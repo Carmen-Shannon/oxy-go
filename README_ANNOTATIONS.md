@@ -173,7 +173,7 @@ Replaces the annotation line with a WGSL `const` declaration whose value is supp
 
 **Behavior:** The annotation line is replaced with `const <const_name>: <wgsl_type> = <value>;`. No `Annotation` declaration entry is produced — `@oxy:inject` is purely a source substitution.
 
-**Valid injection keys:** `max_bones`, `max_ssao_samples`, `tile_size`, `max_lights_per_tile`, `num_threads`, `slots_per_cell`, `flag_active`, `flag_static`, `flag_kinematic`, `empty_sentinel`, `body_idx_mask`, `pcf_samples`, `pcf_samples_spot`, `light_type_directional`, `light_type_point`, `light_type_spot`, `luminance_workgroup_size`
+**Valid injection keys:** `max_bones`, `max_ssao_samples`, `tile_size`, `max_lights_per_tile`, `num_threads`, `slots_per_cell`, `flag_active`, `flag_static`, `flag_kinematic`, `empty_sentinel`, `body_idx_mask`, `mesh_collider_desc_words`, `bvh_node_words`, `mesh_triangle_words`, `mesh_vertex_skin_words`, `flag_mesh_collider_static`, `flag_mesh_collider_skinned`, `pcf_samples`, `pcf_samples_spot`, `light_type_directional`, `light_type_point`, `light_type_spot`, `luminance_workgroup_size`
 
 **Example:**
 
@@ -218,13 +218,24 @@ These are the valid `struct_type` values for `@oxy:include` and `@oxy:group` ann
 | `physics_grid`            | `GridCell`              | `physics.GPUGridCell`               | `engine/physics/assets/grid-cell.wgsl`                         |
 | `physics_globals`         | `PhysicsGlobals`        | `physics.GPUPhysicsGlobals`         | `engine/physics/assets/physics-globals.wgsl`                   |
 | `physics_grid_params`     | `GridParams`            | `physics.GPUGridParams`             | `engine/physics/assets/grid-params.wgsl`                       |
-| `gbuffer_output`          | `GBufferOutput`         | `light.GPUGBufferOutput`            | `engine/light/assets/gbuffer-output.wgsl`                      |
-| `ssao_params`\*           | `SSAOParams`            | `light.GPUSSAOParams`               | `engine/light/assets/ssao-params.wgsl`                         |
-| `blur_params`\*           | `BlurParams`            | `light.GPUBlurParams`               | `engine/light/assets/blur-params.wgsl`                         |
-| `composition_params`\*    | `CompositionParams`     | `light.GPUCompositionParams`        | `engine/light/assets/composition-params.wgsl`                  |
-| `ssr_params`\*            | `SSRParams`             | `light.GPUSSRParams`                | `engine/light/assets/ssr-params.wgsl`                          |
-| `luminance_params`\*      | `LuminanceParams`       | `light.GPULuminanceParams`          | `engine/light/assets/luminance-params.wgsl`                    |
-| `bloom_params`\*          | `BloomParams`           | `light.GPUBloomParams`              | `engine/light/assets/bloom-params.wgsl`                        |
+| `physics_body_props`      | `BodyProps`             | `physics.GPUBodyProps`               | `engine/physics/assets/body-props.wgsl`                        |
+| `fluid_particle`          | `FluidParticle`         | `fluid.GPUFluidParticle`             | `engine/physics/fluid/assets/fluid-particle.wgsl`              |
+| `fluid_globals`           | `FluidGlobals`          | `fluid.GPUFluidGlobals`              | `engine/physics/fluid/assets/fluid-globals.wgsl`               |
+| `fluid_grid_params`       | `FluidGridParams`       | `fluid.GPUFluidGridParams`           | `engine/physics/fluid/assets/fluid-grid-params.wgsl`           |
+| `fluid_sdf_params`        | `FluidSDFParams`        | `fluid.GPUFluidSDFParams`            | `engine/physics/fluid/assets/fluid-sdf-params.wgsl`            |
+| `fluid_heightmap_params`  | `FluidHeightmapParams`  | `fluid.GPUFluidHeightmapParams`       | `engine/physics/fluid/assets/fluid-heightmap-params.wgsl`     |
+| `fluid_source`            | `FluidSource`           | `fluid.GPUFluidSource`               | `engine/physics/fluid/assets/fluid-source.wgsl`                |
+| `fluid_body_sdf_header`   | `FluidBodySDFHeader`    | `fluid.GPUFluidBodySDFHeader`        | `engine/physics/fluid/assets/fluid-body-sdf-header.wgsl`       |
+| `fluid_surface_params`    | `FluidSurfaceParams`    | `fluid.GPUFluidSurfaceParams`        | `engine/physics/fluid/assets/fluid-surface-params.wgsl`        |
+| `fluid_tuning_params`     | `FluidTuningParams`     | `fluid.GPUFluidTuningParams`         | `engine/physics/fluid/assets/fluid-tuning-params.wgsl`         |
+| `gbuffer_output`          | `GBufferOutput`         | `gbuffer.GPUGBufferOutput`            | `engine/renderer/gbuffer/assets/gbuffer-output.wgsl`           |
+| `ssao_params`\*           | `SSAOParams`            | `ssao.GPUSSAOParams`                  | `engine/renderer/postprocessing/ssao/assets/ssao-params.wgsl`  |
+| `blur_params`\*           | `BlurParams`            | `ssao.GPUBlurParams`                  | `engine/renderer/postprocessing/ssao/assets/blur-params.wgsl`  |
+| `composition_params`\*    | `CompositionParams`     | `composition.GPUCompositionParams`       | `engine/renderer/postprocessing/composition/assets/composition-params.wgsl` |
+| `ssr_params`\*            | `SSRParams`             | `ssr.GPUSSRParams`                    | `engine/renderer/postprocessing/ssr/assets/ssr-params.wgsl`    |
+| `luminance_params`\*      | `LuminanceParams`       | `composition.GPULuminanceParams`       | `engine/renderer/postprocessing/composition/assets/luminance-params.wgsl` |
+| `bloom_params`\*          | `BloomParams`           | `composition.GPUBloomParams`          | `engine/renderer/postprocessing/composition/assets/bloom-params.wgsl` |
+| `taa_params`\*            | `TAAParams`             | `taa.GPUTAAParams`                   | `engine/renderer/postprocessing/taa/assets/taa-params.wgsl`    |
 
 \* Unexported keys — used internally by the pre-processor but cannot be matched from outside the shader package.
 
@@ -267,6 +278,8 @@ These are the valid `provider_identity` values for `@oxy:provider` annotations. 
 | `hiz_down_max`     | Hi-Z MAX pyramid downsample (mip N-1 → mip N)                | `texture_2d<f32>`, `texture_storage_2d`                  |
 | `animator_hiz`     | Animator Hi-Z min pyramid for SSR ray march visibility       | `texture_2d<f32>`                                        |
 | `animator_max_hiz` | Animator MAX Hi-Z pyramid for per-instance occlusion culling | `texture_2d<f32>`                                        |
+| `taa`             | TAA resolve provider                                          | `texture_2d<f32>`, `texture_storage_2d`, `sampler`             |
+| `taa_sharpen`     | CAS (Contrast Adaptive Sharpening) post-TAA provider          | `texture_2d<f32>`, `texture_storage_2d`                       |
 
 ---
 
@@ -298,6 +311,15 @@ These are the valid `binding_role` values for the optional fourth argument of `@
 | `contact_shadow_texture`     | Contact shadow occlusion `texture_2d<f32>` binding                   |
 | `contact_shadow_sampler`     | Sampler paired with the contact shadow occlusion texture             |
 | `material_params`            | Per-material scalar parameters uniform binding                       |
+| `fluid_surface_gradients`    | Fluid surface gradient storage buffer binding                        |
+| `fluid_surface_params`       | Fluid surface rendering parameters binding                           |
+| `taa_hdr_texture`            | TAA current-frame HDR texture binding                                |
+| `taa_history_texture`        | TAA history accumulation texture binding                             |
+| `taa_depth`                  | TAA G-Buffer depth texture binding (reprojection)                    |
+| `taa_resolved`               | TAA resolved output storage texture binding                          |
+| `taa_sampler`                | TAA linear sampler binding                                           |
+| `taa_sharpen_input`          | CAS input (TAA resolved) texture binding                             |
+| `taa_sharpen_output`         | CAS sharpened storage texture output binding                         |
 
 **Usage:** Binding roles qualify the semantic purpose of an individual binding within any multi-binding `@oxy:provider` group — not just `material` providers. The remaining roles listed above (`ssao_*`, `gbuffer_*`, `hdr_*`, `ssr_*`, `composition_*`, `hiz_*`) are used by the GI subsystem providers (`ssao`, `composition`, `ssr`, `hiz_init`, `hiz_down`). Each binding in the material group should have its own `@oxy:provider` annotation with a role:
 

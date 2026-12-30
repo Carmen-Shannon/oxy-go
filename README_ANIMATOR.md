@@ -16,13 +16,13 @@ Animator (public interface)
  └─ animator (unexported struct)
       ├─ common.DelegateImpl[Animator]
       ├── backendType   — BackendTypeSimple or BackendTypeSkeletal
-      ├── backend       — AnimatorBackend (union interface)
+      ├── backend       — AnimatorBackend (embeds simpleAnimatorBackend)
       │    ├── simpleAnimatorBackendImpl
       │    └── skeletalAnimatorBackendImpl
       └── model         — associated Model (skeleton + animations)
 ```
 
-`AnimatorBackend` is a union interface embedding both `simpleAnimatorBackend` and `skeletalAnimatorBackend`. Each concrete implementation provides the full method set — methods that don't apply to a given backend type are implemented as no-ops.
+`AnimatorBackend` embeds `simpleAnimatorBackend` only; it covers the common per-instance transform, culling, and lifecycle operations. `skeletalAnimatorBackend` is a separate interface, reached via type assertion in the animator delegation layer.
 
 ---
 
@@ -144,15 +144,15 @@ These methods no-op on simple backends:
 
 ## GPU Types
 
-All GPU structs are std430-aligned and have embedded WGSL source files loaded via `//go:embed`. Each type implements `Size() int` and `Marshal() []byte`.
+All GPU structs are std430-aligned. Most have embedded WGSL source files loaded via `//go:embed`; `GPUKeyFrame`, `GPUChannelHeader`, and `GPUClipHeader` are packed data types with no embedded WGSL. Each type implements `Size() int` and `Marshal() []byte`.
 
 | Go Type                    | WGSL Type               | Size  | Backend  | Description                                                                                                   |
 | -------------------------- | ----------------------- | ----- | -------- | ------------------------------------------------------------------------------------------------------------- |
-| `GPUInstanceData`          | `InstanceData`          | 64 B  | Output   | Per-instance 4×4 model matrix (compute output).                                                               |
+| `GPUInstanceData`          | `InstanceData`          | 80 B  | Output   | Per-instance 4×4 model matrix (compute output).                                                               |
 | `GPUAnimationData`         | `AnimationData`         | 64 B  | Simple   | Per-instance rotation, position, scale (compute input).                                                       |
-| `GPUSkeletalAnimationData` | `SkeletalAnimationData` | 48 B  | Skeletal | Per-instance primary clip index, animation time, blend weight, secondary clip index, and secondary clip time. |
-| `GPUAnimationGlobals`      | `AnimationGlobals`      | 128 B | Skeletal | Per-frame uniform: counts, offsets, frustum planes.                                                           |
-| `GPUGlobalData`            | `GlobalData`            | 112 B | Simple   | Per-frame uniform: instance count, delta time, frustum planes.                                                |
+| `GPUSkeletalAnimationData` | `SkeletalAnimationData` | 32 B  | Skeletal | Per-instance primary clip index, animation time, blend weight, secondary clip index, secondary clip time, and renderer-visible per-instance flags. |
+| `GPUAnimationGlobals`      | `AnimationGlobals`      | 240 B | Skeletal | Per-frame uniform: counts, offsets, frustum planes.                                                           |
+| `GPUGlobalData`            | `GlobalData`            | 224 B | Simple   | Per-frame uniform: instance count, delta time, frustum planes.                                                |
 | `GPUFrustumPlane`          | `FrustumPlane`          | 16 B  | Both     | Single frustum plane (normal + distance).                                                                     |
 | `GPUIndirectArgs`          | `IndirectArgs`          | 20 B  | Both     | DrawIndexedIndirect arguments written by compute shader.                                                      |
 | `GPUBoneInfo`              | `BoneInfo`              | 112 B | Skeletal | Inverse bind matrix, local transform, parent index.                                                           |
@@ -208,9 +208,9 @@ Offsets (`channelDataOffset`, `keyframeDataOffset`) are stored in the per-frame 
 | File                           | Purpose                                                                                                                             |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `animator.go`                  | `Animator` interface definition, all delegation method implementations forwarding to `AnimatorBackend`                              |
-| `animator_backend.go`          | `AnimatorBackendType` enum, `AnimatorBackend` union interface                                                                       |
+| `animator_backend.go`          | `AnimatorBackendType` enum, `AnimatorBackend` interface (embeds `simpleAnimatorBackend`)                                                                       |
 | `animator_builder.go`          | `AnimatorBuilderOption` type, `WithMaxInstances` and `WithModel` builder functions, `NewAnimator` constructor                       |
-| `animator_impl.go`             | `animator` unexported struct definition (fields: `backendType AnimatorBackendType`, `backend AnimatorBackend`, `model model.Model`) |
+| `animator_impl.go`             | `animator` unexported struct definition (fields: `backendType AnimatorBackendType`, `backend AnimatorBackend`, `model model.Model`, `lc lifecycle.Lifecycle`) |
 | `gpu_types.go`                 | All GPU-aligned structs with `Size()`, `Marshal()`, and embedded WGSL sources                                                       |
 | `simple_animator_backend.go`   | `simpleAnimatorBackend` interface + `simpleAnimatorBackendImpl` (sparse dirty tracking, transform staging)                          |
 | `skeletal_animator_backend.go` | `skeletalAnimatorBackend` interface + `skeletalAnimatorBackendImpl` (bone data, clip storage, blend transitions, packed buffer)     |

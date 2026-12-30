@@ -22,10 +22,9 @@ Shadow mapping uses a dual-cascade sphere-based CSM approach with a `Depth32Floa
   - [LightingHandler Builder Options](#lightinghandler-builder-options)
   - [LightingHandler Interface](#lightinghandler-interface)
 - [Forward+ Light Culling](#forward-light-culling)
-  - [Constants](#constants)
-  - [TileCounts](#tilecounts)
+  - [Defaults](#defaults)
 - [Shadow Mapping (PCF)](#shadow-mapping-pcf)
-  - [Shadow Constants](#shadow-constants)
+  - [Shadow Defaults](#shadow-defaults)
 - [Sub-Handlers](#sub-handlers)
   - [ShadowHandler](#shadowhandler)
   - [ContactShadowHandler](#contactshadowhandler)
@@ -120,7 +119,7 @@ Defaults applied before options:
 | Enabled      | `true`                |
 | Ephemeral    | `false`               |
 | CastsShadows | `false`               |
-| ShadowBias   | `0.005`               |
+| ShadowBias   | `0.0002`              |
 
 ---
 
@@ -130,6 +129,8 @@ All options follow the `LightBuilderOption` functional option pattern.
 
 | Option             | Parameters                   | Description                                                 |
 | ------------------ | ---------------------------- | ----------------------------------------------------------- |
+| `WithID`           | `id uint64`                  | Sets the light's unique identifier                          |
+| `WithName`         | `name string`                | Sets the light's name                                       |
 | `WithPosition`     | `x, y, z float32`            | World-space position (point/spot)                           |
 | `WithDirection`    | `x, y, z float32`            | Direction vector (normalized internally)                    |
 | `WithColor`        | `r, g, b float32`            | RGB color                                                   |
@@ -149,6 +150,8 @@ All options follow the `LightBuilderOption` functional option pattern.
 
 | Method                   | Description                                                                    |
 | ------------------------ | ------------------------------------------------------------------------------ |
+| `ID() uint64`            | Unique identifier (0 = unassigned)                                             |
+| `Name() string`          | Display/editor name                                                            |
 | `Type() LightType`       | Light type (directional, point, or spot)                                       |
 | `Position() [3]float32`  | World-space position (meaningless for directional)                             |
 | `Direction() [3]float32` | Normalized direction (meaningless for point)                                   |
@@ -161,11 +164,14 @@ All options follow the `LightBuilderOption` functional option pattern.
 | `Ephemeral() bool`       | Whether the light is short-lived (particle-emitted)                            |
 | `CastsShadows() bool`    | Whether the light is eligible for shadow map generation                        |
 | `ShadowBias() float32`   | Per-light depth comparison bias for shadow map generation                      |
+| `Snapshot() map[string]any` | JSON-serializable editor view of the light's editable properties            |
 
 ### Setters
 
 | Method                                    | Description                                          |
 | ----------------------------------------- | ---------------------------------------------------- |
+| `SetID(id uint64)`                        | Sets the unique identifier                           |
+| `SetName(name string)`                    | Sets the display/editor name                         |
 | `SetPosition(x, y, z float32)`            | Sets world-space position                            |
 | `SetDirection(x, y, z float32)`           | Sets direction (normalized internally)               |
 | `SetColor(r, g, b float32)`               | Sets RGB color                                       |
@@ -211,7 +217,7 @@ Defaults applied before options:
 | MaxLightsPerTile | `256`               |
 | MaxGPULights     | `1024`              |
 
-The constructor pre-creates the following named `BindGroupProvider` entries: `"lights"`, `"light_cull"`, `"tile_lit"`, `"ssao_lit"`, `"probe_lit"`, `"composition_lit"`, `"ssr_lit"`. Shadow-related BGPs live on `ShadowHandler`.
+The constructor pre-creates the following named `BindGroupProvider` entries: `"lights"`, `"light_cull"`, `"tile_lit"`, `"ssao_lit"`, `"probe_lit"`, `"composition_lit"`, `"ssr_lit"`, `"taa_lit"`. Shadow-related BGPs live on `ShadowHandler`.
 
 ### LightingHandler Builder Options
 
@@ -278,22 +284,14 @@ All options follow the `LightingHandlerOption` functional option pattern.
 
 The engine uses a Forward+ (tiled forward) rendering pipeline. The screen is divided into a grid of tiles, and a compute shader assigns lights to tiles so the lit fragment shader only loops over lights that actually overlap each tile.
 
-### Constants
+### Defaults
 
-| Constant           | Value | Description                                                               |
-| ------------------ | ----- | ------------------------------------------------------------------------- |
-| `TileSize`         | `16`  | Width and height of each screen-space tile in pixels                      |
-| `MaxLightsPerTile` | `256` | Maximum light indices stored per tile; excess lights are silently dropped |
+| Default            | Value | Description                                                               | Option                   |
+| ------------------ | ----- | ------------------------------------------------------------------------- | ------------------------ |
+| `TileSize`         | `16`  | Width and height of each screen-space tile in pixels                      | `WithTileSize`           |
+| `MaxLightsPerTile` | `256` | Maximum light indices stored per tile; excess lights are silently dropped | `WithMaxLightsPerTile`   |
 
 `MaxGPULights` is configurable per handler via `WithMaxGPULights` (default `1024`) and accessed via `LightingHandler.MaxGPULights()`.
-
-### TileCounts
-
-```go
-func TileCounts(screenWidth, screenHeight int) (tileCountX, tileCountY uint32)
-```
-
-Computes the number of tiles in each dimension for a given screen resolution. Used to size the tile light index buffer and configure the compute dispatch.
 
 ---
 
@@ -307,18 +305,19 @@ Shadow-casting directional lights render a depth-only pass into a `Depth32Float`
 - **Spot lights** — Perspective VP from light position/direction/outer cone, stored as `GPULightShadowEntry`.
 - **Point lights** — 6 consecutive atlas slots (one per cube face), each with a 90° FOV perspective VP.
 
-### Shadow Constants
+### Shadow Defaults
 
-| Constant                       | Source          | Description                                          |
-| ------------------------------ | --------------- | ---------------------------------------------------- |
-| `DefaultShadowNear`            | `ShadowHandler` | Near plane for shadow projection (`0.1`)             |
-| `DefaultShadowFar`             | `ShadowHandler` | Far plane for shadow projection (`200.0`)            |
-| `DefaultShadowNormalBiasScale` | `ShadowHandler` | Normal-offset bias multiplier (`3.0`)                |
-| `DefaultShadowMapResolution`   | `ShadowHandler` | CSM atlas resolution in texels (`2048`)              |
-| `DefaultPCFRadius`             | `ShadowHandler` | Poisson disk radius in texels (`1.0`)                |
-| `DefaultPCFSamples`            | `ShadowHandler` | Poisson disk tap count (`16`)                        |
-| `DefaultShadowInnerRadius`     | `ShadowHandler` | Inner cascade sphere radius in world units (`100.0`) |
-| `DefaultLightShadowTileSize`   | `ShadowHandler` | Spot/point atlas tile size in texels (`1024`)        |
+The following defaults are applied by `NewShadowHandler` and configured via the corresponding `With*` option:
+
+| Option                    | Default        | Description                                          |
+| ------------------------- | -------------- | ---------------------------------------------------- |
+| `WithShadowNearFar`       | `0.1`, `200.0` | Near/far planes for shadow projection                |
+| `WithShadowNormalBiasScale` | `3.0`        | Normal-offset bias multiplier                        |
+| `WithShadowMapResolution` | `2048`         | CSM atlas resolution in texels                       |
+| `WithPCFRadius`           | `1.0`          | Poisson disk radius in texels                        |
+| `WithPCFSamples`          | `16`           | Poisson disk tap count for directional CSM PCF       |
+| `WithShadowInnerRadius`   | `100.0`        | Inner cascade sphere radius in world units           |
+| `WithLightShadowTileSize` | `512`          | Spot/point atlas tile size in texels                 |
 
 ---
 
@@ -326,7 +325,7 @@ Shadow-casting directional lights render a depth-only pass into a `Depth32Float`
 
 The `LightingHandler` delegates shadow and contact-shadow work to dedicated sub-handlers. Default instances are auto-created in the `NewLightingHandler` constructor unless an explicit override is provided via builder options. GPU resources for each sub-handler are initialized lazily by the scene when lighting is first enabled. All sub-handlers share the same thread-safety model — locking is owned by the enclosing scene.
 
-> Post-processing sub-handlers (GBufferHandler, SSAOHandler, SSRHandler, CompositionHandler, TAAHandler) have been extracted to separate packages. See [README_POSTPROCESSOR.md](README_POSTPROCESSOR.md) and [README_RENDERER.md](README_RENDERER.md).
+> Post-processing sub-handlers (`ssao.Handler`, `composition.Handler`, `ssr.Handler`, `taa.Handler`) have been extracted to separate packages under `engine/renderer/postprocessing/`. See [README_POSTPROCESSOR.md](README_POSTPROCESSOR.md) and [README_RENDERER.md](README_RENDERER.md).
 
 ### ShadowHandler
 
@@ -353,7 +352,7 @@ shadow := light.NewShadowHandler(
 | `WithPCFSamples`            | `samples uint32`    | `16`           | Poisson disk tap count for directional CSM PCF  |
 | `WithPCFSamplesSpot`        | `samples uint32`    | `8`            | Poisson disk tap count for spot/point light PCF |
 | `WithShadowInnerRadius`     | `radius float32`    | `100.0`        | Inner cascade sphere radius in world units      |
-| `WithLightShadowTileSize`   | `size int`          | `1024`         | Tile size for the spot/point atlas in texels    |
+| `WithLightShadowTileSize`   | `size int`          | `512`          | Tile size for the spot/point atlas in texels    |
 
 **Key Interface Methods:**
 
@@ -381,6 +380,12 @@ shadow := light.NewShadowHandler(
 | `PipelineKey(name string) string`                                                            | Retrieves a pipeline key             |
 | `PipelineKeys() map[string]string`                                                           | Returns all pipeline keys            |
 | `SetPipelineKey(name, key string)`                                                           | Stores a pipeline key                |
+| `SetBgp(key string, bgp bind_group_provider.BindGroupProvider)`                              | Stores a shadow BGP under the given key |
+| `CheckAndMarkDirty(l Light) bool`                                                            | Marks and reports whether the light needs a depth re-render (snapshot compare) |
+| `MarkAllDirty()`                                                                             | Marks all tracked lights dirty (used when skeletal shadow-casters are active) |
+| `CommitSnapshot(l Light)`                                                                    | Stores the light's current fields as the accepted snapshot and clears the dirty flag |
+| `OnLightRemoved(l Light)`                                                                    | Cleans up snapshot and dirty-flag state for a removed light |
+| `ForceMarkDirty(l Light)`                                                                    | Unconditionally marks the light for a depth re-render this frame |
 
 **ShadowType constants:**
 
@@ -415,19 +420,21 @@ contact := light.NewContactShadowHandler(
 
 **Key Interface Methods:**
 
-| Method                                                                     | Description                        |
-| -------------------------------------------------------------------------- | ---------------------------------- |
-| `Enabled() bool` / `SetEnabled(enabled bool)`                              | Whether contact shadows are active |
-| `StepCount() int`                                                          | Ray march step count               |
-| `MaxDistance() float32`                                                    | Max march distance in world units  |
-| `Thickness() float32`                                                      | Depth thickness tolerance in NDC   |
-| `Texture() *wgpu.Texture` / `SetTexture(t *wgpu.Texture)`                  | Output contact shadow texture      |
-| `TextureView() *wgpu.TextureView` / `SetTextureView(tv *wgpu.TextureView)` | Output texture view                |
-| `LinearSampler() *wgpu.Sampler` / `SetLinearSampler(s *wgpu.Sampler)`      | Linear sampler                     |
-| `Bgp(key string) bind_group_provider.BindGroupProvider`                    | Retrieves a BGP by key             |
-| `Bgps() map[string]bind_group_provider.BindGroupProvider`                  | Returns all BGPs                   |
-| `PipelineKey(name string) string`                                          | Retrieves a pipeline key           |
-| `PipelineKeys() map[string]string`                                         | Returns all pipeline keys          |
+| Method                                                                     | Description                                          |
+| -------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `Enabled() bool` / `SetEnabled(enabled bool)`                              | Whether contact shadows are active                   |
+| `SetSlot(slot int)`                                                        | Selects the active texture slot (0 or 1)             |
+| `StepCount() int`                                                          | Ray march step count                                 |
+| `MaxDistance() float32`                                                    | Max march distance in world units                    |
+| `Thickness() float32`                                                      | Depth thickness tolerance in NDC                     |
+| `Texture() *wgpu.Texture` / `SetTexture(t *wgpu.Texture)`                  | Contact shadow output texture at the active slot     |
+| `TextureView() *wgpu.TextureView` / `SetTextureView(tv *wgpu.TextureView)` | Texture view for the active slot's output texture    |
+| `LinearSampler() *wgpu.Sampler` / `SetLinearSampler(s *wgpu.Sampler)`      | Linear sampler                                       |
+| `Bgp(key string) bind_group_provider.BindGroupProvider`                    | Retrieves a BGP by key                               |
+| `Bgps() map[string]bind_group_provider.BindGroupProvider`                  | Returns all BGPs                                     |
+| `SetBgp(key string, bgp bind_group_provider.BindGroupProvider)`            | Stores a BGP under the given key                     |
+| `PipelineKey(name string) string`                                          | Retrieves a pipeline key                             |
+| `PipelineKeys() map[string]string`                                         | Returns all pipeline keys                            |
 
 **Default BGPs:** `"contact_shadow_compute"`
 
@@ -556,7 +563,7 @@ Uniform data for the contact shadow compute shader.
 | `ScreenWidth`    | `float32`     | 152    | Output texture width in pixels                |
 | `ScreenHeight`   | `float32`     | 156    | Output texture height in pixels               |
 | `CameraPosition` | `[3]float32`  | 160    | World-space camera position                   |
-| `_pad`           | `float32`     | 172    | Padding to 176-byte alignment                 |
+| `Pad`            | `float32`     | 172    | Padding to 176-byte alignment                 |
 
 **Size:** 176 bytes
 
@@ -666,7 +673,8 @@ func main() {
     handler.AddLight(flashlight)
 
     // Query tile layout
-    tileX, tileY := light.TileCounts(1280, 720)
+    handler.Resize(1280, 720)
+    tileX, tileY := handler.TileCountX(), handler.TileCountY()
     _, _ = tileX, tileY
 
     _ = handler
@@ -683,12 +691,12 @@ func main() {
 | `light_impl.go`                     | Unexported `light` struct and method implementations                                                                                                                                                                         |
 | `light_builder.go`                  | `LightBuilderOption` type, `With*` functions, `NewLight` constructor                                                                                                                                                         |
 | `light_handler.go`                  | `LightingHandler` interface                                                                                                                                                                                                  |
-| `light_handler_impl.go`             | Unexported `lightingHandler` struct and method implementations                                                                                                                                                               |
+| `light_handler_impl.go`             | Unexported `lightingHandlerImpl` struct and method implementations                                                                                                                                                               |
 | `light_handler_builder.go`          | `LightingHandlerOption` type, `With*` functions, `NewLightingHandler` constructor                                                                                                                                            |
 | `shadow_handler.go`                 | `ShadowHandler` interface and `ShadowType` constants                                                                                                                                                                         |
-| `shadow_handler_impl.go`            | Unexported `shadowHandler` struct                                                                                                                                                                                            |
-| `shadow_handler_builder.go`         | `ShadowHandlerOption` type and `NewShadowHandler` constructor                                                                                                                                                                |
+| `shadow_handler_impl.go`            | Unexported `shadowHandlerImpl` struct                                                                                                                                                                                            |
+| `shadow_handler_builder.go`         | `ShadowHandlerOption` type, `With*` functions, `NewShadowHandler` constructor                                                                                                                                                                |
 | `contact_shadow_handler.go`         | `ContactShadowHandler` interface                                                                                                                                                                                             |
-| `contact_shadow_handler_impl.go`    | Unexported `contactShadowHandler` struct                                                                                                                                                                                     |
-| `contact_shadow_handler_builder.go` | `ContactShadowHandlerOption` type and `NewContactShadowHandler` constructor                                                                                                                                                  |
+| `contact_shadow_handler_impl.go`    | Unexported `contactShadowHandlerImpl` struct                                                                                                                                                                                     |
+| `contact_shadow_handler_builder.go` | `ContactShadowHandlerOption` type, `With*` functions, `NewContactShadowHandler` constructor                                                                                                                                                  |
 | `gpu_types.go`                      | All GPU-marshaled structs (`GPULight`, `GPULightHeader`, `GPUCSMData`, `GPUCSMCascade`, `GPUShadowUniform`, `GPULightShadowEntry`, `GPULightCullUniforms`, `GPUTileUniforms`, `GPUContactShadowParams`) and helper functions |

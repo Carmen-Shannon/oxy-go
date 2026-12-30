@@ -15,6 +15,7 @@ import (
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/camera"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
@@ -27,6 +28,7 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/gbuffer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipelineconfig"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/composition"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssao"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssr"
@@ -77,12 +79,19 @@ type scene struct {
 	name string
 	lc   lifecycle.Lifecycle
 
-	animatorPool map[model.Model][]animator.Animator
-	registry     map[uint64]game_object.GameObject // non-ephemeral objects by ID
-	nextID       uint64
-	usedIDs      map[uint64]struct{} // tracks all issued IDs including ephemeral and removed objects so IDs are never reused
+	animatorPool      map[model.Model][]animator.Animator
+	registry          map[uint64]game_object.GameObject // non-ephemeral objects by ID
+	ephemeralRegistry map[uint64]game_object.GameObject // ephemeral objects by ID (not persisted)
+	nextID            uint64
+	usedIDs           map[uint64]struct{} // tracks all issued IDs including ephemeral and removed objects so IDs are never reused
 
-	physicsHandler physics.Physics
+	physicsHandler   physics.Physics
+	collisionHandler collision.Collision
+
+	// collisionReadbackPending is true when a collision contact copy was encoded
+	// during the previous frame's substeps and is ready to map and process at
+	// the next frame start.
+	collisionReadbackPending bool
 
 	fluidHandler     fluid.Fluid
 	fluidInitialized bool
@@ -147,6 +156,9 @@ type scene struct {
 
 	screenWidth  int
 	screenHeight int
+
+	initialScreenWidth  int
+	initialScreenHeight int
 
 	cullingDisabled bool // when true, skips frustum plane distribution to animators
 
@@ -236,6 +248,310 @@ type materialGPUState struct {
 	providerName   string
 	fragmentShader shader.Shader
 	groups         []materialGroupGPUState
+}
+
+func (s *scene) GameObjects() []game_object.GameObject {
+	s.mu.RLock()
+	objs := make([]game_object.GameObject, 0, len(s.registry)+len(s.ephemeralRegistry))
+	for _, obj := range s.registry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	for _, obj := range s.ephemeralRegistry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	s.mu.RUnlock()
+
+	sort.Slice(objs, func(i, j int) bool {
+		return objs[i].ID() < objs[j].ID()
+	})
+	return objs
+}
+
+func (s *scene) Snapshot() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	injections := make(map[string]string, len(s.injections))
+	for k, v := range s.injections {
+		injections[k] = v
+	}
+
+	snap := map[string]any{
+		"name":              s.name,
+		"objects":           []map[string]any{},
+		"lights":            []map[string]any{},
+		"cullingDisabled":   s.cullingDisabled,
+		"lodEnabled":        s.lodEnabled,
+		"lod1Distance":      s.lod1Distance,
+		"lod2Distance":      s.lod2Distance,
+		"lodShadowBias":     s.lodShadowBias,
+		"computeWorkers":    s.computeWorkers,
+		"maxBonesGPU":       s.maxBonesGPU,
+		"screenSize":        [2]int{s.screenWidth, s.screenHeight},
+		"initialScreenSize": [2]int{s.initialScreenWidth, s.initialScreenHeight},
+		"shaderInjections":  injections,
+	}
+
+	ambient := [3]float32{}
+	if s.lightHandler != nil {
+		ambient = s.lightHandler.AmbientColor()
+	}
+	snap["ambientColor"] = ambient
+
+	if m := s.snapshotLighting(); m != nil {
+		snap["lighting"] = m
+	}
+	if m := s.snapshotGBuffer(); m != nil {
+		snap["gbuffer"] = m
+	}
+	if m := s.snapshotSSAO(); m != nil {
+		snap["ssao"] = m
+	}
+	if m := s.snapshotSSR(); m != nil {
+		snap["ssr"] = m
+	}
+	if m := s.snapshotTAA(); m != nil {
+		snap["taa"] = m
+	}
+	if m := s.snapshotComposition(); m != nil {
+		snap["composition"] = m
+	}
+	if s.physicsHandler != nil {
+		if sn, ok := s.physicsHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["physics"] = sn.Snapshot()
+		}
+	}
+	if s.collisionHandler != nil {
+		if sn, ok := s.collisionHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["collision"] = sn.Snapshot()
+		}
+	}
+	if s.fluidHandler != nil {
+		if sn, ok := s.fluidHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["fluid"] = sn.Snapshot()
+		}
+	}
+	if s.fluidFieldHandler != nil {
+		if sn, ok := s.fluidFieldHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["fluidField"] = sn.Snapshot()
+		}
+	}
+
+	if s.cam != nil {
+		snap["camera"] = s.cam.Snapshot()
+	}
+
+	if s.r != nil {
+		if sn, ok := s.r.(interface{ Snapshot() map[string]any }); ok {
+			snap["renderer"] = sn.Snapshot()
+		}
+	}
+
+	objs := make([]game_object.GameObject, 0, len(s.registry)+len(s.ephemeralRegistry))
+	for _, obj := range s.registry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	for _, obj := range s.ephemeralRegistry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	sort.Slice(objs, func(i, j int) bool {
+		return objs[i].ID() < objs[j].ID()
+	})
+
+	objects := make([]map[string]any, 0, len(objs))
+	for _, obj := range objs {
+		objects = append(objects, obj.Snapshot())
+	}
+	snap["objects"] = objects
+
+	attached := make(map[light.Light]uint64)
+	for _, obj := range s.lightObjects {
+		if obj == nil {
+			continue
+		}
+		if l := obj.Light(); l != nil {
+			attached[l] = obj.ID()
+		}
+	}
+
+	lights := make([]map[string]any, 0)
+	if s.lightHandler != nil {
+		for _, l := range s.lightHandler.Lights() {
+			if l == nil {
+				continue
+			}
+			ls := l.Snapshot()
+			id, hasAttached := attached[l]
+			ls["attachedObjectID"] = id
+			ls["hasAttachedObject"] = hasAttached
+			lights = append(lights, ls)
+		}
+	}
+	snap["lights"] = lights
+
+	return snap
+}
+
+// snapshotLighting returns the lighting subsystem snapshot, or nil when no
+// lighting handler is attached. The caller must already hold the scene read
+// lock; this helper does not lock the scene mutex.
+//
+// Returns:
+//   - map[string]any: the lighting handler snapshot, or nil
+func (s *scene) snapshotLighting() map[string]any {
+	if s.lightHandler == nil {
+		return nil
+	}
+	m := map[string]any{
+		"ambientColor":     s.lightHandler.AmbientColor(),
+		"tileSize":         s.lightHandler.TileSize(),
+		"maxLightsPerTile": s.lightHandler.MaxLightsPerTile(),
+		"maxGPULights":     s.lightHandler.MaxGPULights(),
+	}
+	if sh := s.lightHandler.ShadowHandler(); sh != nil {
+		m["shadow"] = map[string]any{
+			"near":            sh.ShadowNear(),
+			"far":             sh.ShadowFar(),
+			"normalBiasScale": sh.ShadowNormalBiasScale(),
+			"mapResolution":   sh.ShadowMapResolution(),
+			"pcfRadius":       sh.PCFRadius(),
+			"pcfSamples":      sh.PCFSamples(),
+			"pcfSamplesSpot":  sh.PCFSamplesSpot(),
+			"innerRadius":     sh.ShadowInnerRadius(),
+			"cascadeCount":    sh.CascadeCount(),
+			"atlasSlots":      sh.LightShadowAtlasSlots(),
+			"atlasCols":       sh.LightShadowAtlasCols(),
+			"tileSize":        sh.LightShadowTileSize(),
+		}
+	}
+	if ch := s.lightHandler.ContactShadowHandler(); ch != nil {
+		m["contactShadow"] = map[string]any{
+			"enabled":     ch.Enabled(),
+			"stepCount":   ch.StepCount(),
+			"maxDistance": ch.MaxDistance(),
+			"thickness":   ch.Thickness(),
+		}
+	}
+	return m
+}
+
+// snapshotGBuffer returns the G-buffer handler snapshot, or nil when no
+// G-buffer handler is attached. The caller must already hold the scene read
+// lock; this helper does not lock the scene mutex.
+//
+// Returns:
+//   - map[string]any: the G-buffer handler snapshot, or nil
+func (s *scene) snapshotGBuffer() map[string]any {
+	if s.gBufferHandler == nil {
+		return nil
+	}
+	return map[string]any{
+		"screenWidth":  s.gBufferHandler.ScreenWidth(),
+		"screenHeight": s.gBufferHandler.ScreenHeight(),
+	}
+}
+
+// snapshotSSAO returns the SSAO handler snapshot, or nil when no SSAO handler
+// is attached. The caller must already hold the scene read lock; this helper
+// does not lock the scene mutex.
+//
+// Returns:
+//   - map[string]any: the SSAO handler snapshot, or nil
+func (s *scene) snapshotSSAO() map[string]any {
+	if s.ssaoHandler == nil {
+		return nil
+	}
+	return map[string]any{
+		"screenWidth":    s.ssaoHandler.ScreenWidth(),
+		"screenHeight":   s.ssaoHandler.ScreenHeight(),
+		"sampleCount":    s.ssaoHandler.SampleCount(),
+		"maxSamples":     s.ssaoHandler.MaxSamples(),
+		"screenRadius":   s.ssaoHandler.ScreenRadius(),
+		"bias":           s.ssaoHandler.Bias(),
+		"power":          s.ssaoHandler.Power(),
+		"blurRadius":     s.ssaoHandler.BlurRadius(),
+		"halfResolution": s.ssaoHandler.HalfResolution(),
+	}
+}
+
+// snapshotSSR returns the SSR handler snapshot, or nil when no SSR handler is
+// attached. The caller must already hold the scene read lock; this helper does
+// not lock the scene mutex.
+//
+// Returns:
+//   - map[string]any: the SSR handler snapshot, or nil
+func (s *scene) snapshotSSR() map[string]any {
+	if s.ssrHandler == nil {
+		return nil
+	}
+	return map[string]any{
+		"screenWidth":     s.ssrHandler.ScreenWidth(),
+		"screenHeight":    s.ssrHandler.ScreenHeight(),
+		"maxSteps":        s.ssrHandler.MaxSteps(),
+		"maxDistance":     s.ssrHandler.MaxDistance(),
+		"thickness":       s.ssrHandler.Thickness(),
+		"stride":          s.ssrHandler.Stride(),
+		"roughnessCutoff": s.ssrHandler.RoughnessCutoff(),
+	}
+}
+
+// snapshotTAA returns the TAA handler snapshot, or nil when no TAA handler is
+// attached. The caller must already hold the scene read lock; this helper does
+// not lock the scene mutex.
+//
+// Returns:
+//   - map[string]any: the TAA handler snapshot, or nil
+func (s *scene) snapshotTAA() map[string]any {
+	if s.taaHandler == nil {
+		return nil
+	}
+	return map[string]any{
+		"screenWidth":               s.taaHandler.ScreenWidth(),
+		"screenHeight":              s.taaHandler.ScreenHeight(),
+		"blendFactor":               s.taaHandler.BlendFactor(),
+		"historyRectificationScale": s.taaHandler.HistoryRectificationScale(),
+		"rawHistoryOnly":            s.taaHandler.RawHistoryOnly(),
+		"jitterScale":               s.taaHandler.JitterScale(),
+	}
+}
+
+// snapshotComposition returns the composition handler snapshot, or nil when no
+// composition handler is attached. The caller must already hold the scene read
+// lock; this helper does not lock the scene mutex.
+//
+// Returns:
+//   - map[string]any: the composition handler snapshot, or nil
+func (s *scene) snapshotComposition() map[string]any {
+	if s.compositionHandler == nil {
+		return nil
+	}
+	return map[string]any{
+		"screenWidth":            s.compositionHandler.ScreenWidth(),
+		"screenHeight":           s.compositionHandler.ScreenHeight(),
+		"toneMappingEnabled":     s.compositionHandler.ToneMappingEnabled(),
+		"exposure":               s.compositionHandler.Exposure(),
+		"autoExposureEnabled":    s.compositionHandler.AutoExposureEnabled(),
+		"adaptSpeed":             s.compositionHandler.AdaptSpeed(),
+		"minExposure":            s.compositionHandler.MinExposure(),
+		"maxExposure":            s.compositionHandler.MaxExposure(),
+		"luminanceWorkgroupSize": s.compositionHandler.LuminanceWorkgroupSize(),
+		"bloomEnabled":           s.compositionHandler.BloomEnabled(),
+		"bloomThreshold":         s.compositionHandler.BloomThreshold(),
+		"bloomIntensity":         s.compositionHandler.BloomIntensity(),
+		"bloomMipCount":          s.compositionHandler.BloomMipCount(),
+	}
 }
 
 // allocateID returns a fresh, never-before-issued object ID. The caller must
@@ -508,6 +824,7 @@ func (s *scene) releaseSceneResources() error {
 
 	s.animatorPool = make(map[model.Model][]animator.Animator)
 	s.registry = make(map[uint64]game_object.GameObject)
+	s.ephemeralRegistry = make(map[uint64]game_object.GameObject)
 	s.physicsSyncGroup = make(map[int]bind_group_provider.BindGroupProvider)
 	s.physicsSyncAnimMap = make(map[animator.Animator]int)
 
@@ -602,6 +919,11 @@ func (s *scene) releasePhysicsResources() {
 	if staging := ph.StagingBuffer(); staging != nil {
 		staging.Release()
 		ph.SetStagingBuffer(nil)
+	}
+
+	if collisionStaging := ph.CollisionStagingBuffer(); collisionStaging != nil {
+		collisionStaging.Release()
+		ph.SetCollisionStagingBuffer(nil)
 	}
 
 	s.physicsHandler = nil
@@ -1120,14 +1442,20 @@ func (s *scene) animShadowLODLevel(a animator.Animator) int {
 // including dynamic values from the light handler.
 func (s *scene) buildInjectionMap() {
 	m := map[string]string{
-		"max_bones":              fmt.Sprintf("%du", s.maxBonesGPU),
-		"empty_sentinel":         fmt.Sprintf("0x%Xu", uint32(0xFFFFFFFF)),
-		"flag_active":            fmt.Sprintf("%du", physics.PhysicsStateActive),
-		"flag_static":            fmt.Sprintf("%du", physics.PhysicsStateStatic),
-		"flag_kinematic":         fmt.Sprintf("%du", physics.PhysicsStateKinematic),
-		"light_type_directional": fmt.Sprintf("%du", light.LightTypeDirectional),
-		"light_type_point":       fmt.Sprintf("%du", light.LightTypePoint),
-		"light_type_spot":        fmt.Sprintf("%du", light.LightTypeSpot),
+		"max_bones":                  fmt.Sprintf("%du", s.maxBonesGPU),
+		"empty_sentinel":             fmt.Sprintf("0x%Xu", uint32(0xFFFFFFFF)),
+		"flag_active":                fmt.Sprintf("%du", physics.PhysicsStateActive),
+		"flag_static":                fmt.Sprintf("%du", physics.PhysicsStateStatic),
+		"flag_kinematic":             fmt.Sprintf("%du", physics.PhysicsStateKinematic),
+		"mesh_collider_desc_words":   fmt.Sprintf("%du", physics.MeshColliderDescWords),
+		"bvh_node_words":             fmt.Sprintf("%du", physics.BVHNodeWords),
+		"mesh_triangle_words":        fmt.Sprintf("%du", physics.MeshTriangleWords),
+		"mesh_vertex_skin_words":     fmt.Sprintf("%du", physics.MeshVertexSkinWords),
+		"flag_mesh_collider_static":  fmt.Sprintf("%du", physics.MeshColliderFlagStatic),
+		"flag_mesh_collider_skinned": fmt.Sprintf("%du", physics.MeshColliderFlagSkinned),
+		"light_type_directional":     fmt.Sprintf("%du", light.LightTypeDirectional),
+		"light_type_point":           fmt.Sprintf("%du", light.LightTypePoint),
+		"light_type_spot":            fmt.Sprintf("%du", light.LightTypeSpot),
 	}
 	if s.lightHandler != nil {
 		ts := s.lightHandler.TileSize()
@@ -2955,10 +3283,12 @@ func (s *scene) initPhysics() {
 	// Manually declared WGSL bindings (atomic types not expressible via annotations)
 	// are matched by their variable name from the parsed shader source.
 	manualVarBufferIndex := map[string]int{
-		"aabb":          5, // AABB atomics (6 × atomic<u32>)
-		"grid":          2, // atomic view of the grid cell buffer
-		"sync_map":      7, // sync mapping (body index → animator instance ID)
-		"collider_data": 8, // mesh collider BVH + reordered triangle data
+		"aabb":            5,  // AABB atomics (6 × atomic<u32>)
+		"grid":            2,  // atomic view of the grid cell buffer
+		"sync_map":        7,  // sync mapping (body index → animator instance ID)
+		"collider_data":   8,  // mesh collider BVH + reordered triangle data
+		"contact_counter": 9,  // per-frame contact record count (atomic<u32>)
+		"contacts":        10, // contact records (array<physics_contact>)
 	}
 
 	// Derive per-shader binding→canonical buffer index maps from declarations and
@@ -3028,7 +3358,7 @@ func (s *scene) initPhysics() {
 
 	// Assemble the buffers BGP descriptor from collected entries, sorted by binding.
 	buffersEntries := make([]wgpu.BindGroupLayoutEntry, 0, len(collected))
-	for i := range 9 {
+	for i := range 11 {
 		if e, ok := collected[i]; ok {
 			buffersEntries = append(buffersEntries, e)
 		}
@@ -3044,19 +3374,23 @@ func (s *scene) initPhysics() {
 	}
 
 	buffersSizeOverrides := map[int]uint64{
-		0: maxBodies * uint64((&physics.GPUBody{}).Size()),
-		1: maxParticles * uint64((&physics.GPUParticle{}).Size()),
-		2: maxGridCells * uint64((&physics.GPUGridCell{}).Size()),
-		3: uint64((&physics.GPUPhysicsGlobals{}).Size()),
-		4: uint64((&physics.GPUGridParams{}).Size()),
-		5: 24,                                                   // aabbAtomics: 6 × u32 (no struct type)
-		6: maxBodies * uint64((&physics.GPUBodyProps{}).Size()), // per-body material props (friction/bounce/rolling resistance)
-		7: maxBodies * 4,                                        // syncMapping: u32 per body
-		8: uint64(ph.MaxMeshColliderWords()) * 4,                // meshCollider data: packed BVH + triangle words
+		0:  maxBodies * uint64((&physics.GPUBody{}).Size()),
+		1:  maxParticles * uint64((&physics.GPUParticle{}).Size()),
+		2:  maxGridCells * uint64((&physics.GPUGridCell{}).Size()),
+		3:  uint64((&physics.GPUPhysicsGlobals{}).Size()),
+		4:  uint64((&physics.GPUGridParams{}).Size()),
+		5:  24,                                                                            // aabbAtomics: 6 × u32 (no struct type)
+		6:  maxBodies * uint64((&physics.GPUBodyProps{}).Size()),                          // per-body material props (friction/bounce/rolling resistance)
+		7:  maxBodies * 4,                                                                 // syncMapping: u32 per body
+		8:  uint64(ph.MaxMeshColliderWords()) * 4,                                         // meshCollider data: packed BVH + triangle words
+		9:  16,                                                                            // contactCounter: atomic<u32> counter (16-byte buffer)
+		10: uint64(ph.CollisionRecordCapacity()) * uint64((&physics.GPUContact{}).Size()), // contact records
 	}
 
 	buffersUsageOverrides := map[int]wgpu.BufferUsage{
-		0: wgpu.BufferUsageCopySrc, // allow copy-to-staging for readback
+		0:  wgpu.BufferUsageCopySrc, // allow copy-to-staging for readback
+		9:  wgpu.BufferUsageCopySrc, // allow contact counter copy-to-staging
+		10: wgpu.BufferUsageCopySrc, // allow contact records copy-to-staging
 	}
 
 	if err := s.r.InitBindGroup(ph.Buffers(), buffersDesc, buffersUsageOverrides, buffersSizeOverrides); err != nil {
@@ -3134,6 +3468,12 @@ func (s *scene) initPhysics() {
 	stagingSize := maxBodies * uint64((&physics.GPUBody{}).Size())
 	stagingBuf := s.r.CreateBuffer("physics_staging", stagingSize, wgpu.BufferUsageMapRead|wgpu.BufferUsageCopyDst)
 	ph.SetStagingBuffer(stagingBuf)
+
+	// Create a staging buffer for always-on collision contact readback: a 16-byte
+	// header (record count) followed by capacity × 48-byte GPUContact records.
+	collisionStagingSize := 16 + uint64(ph.CollisionRecordCapacity())*uint64((&physics.GPUContact{}).Size())
+	collisionStagingBuf := s.r.CreateBuffer("physics_collision_staging", collisionStagingSize, wgpu.BufferUsageMapRead|wgpu.BufferUsageCopyDst)
+	ph.SetCollisionStagingBuffer(collisionStagingBuf)
 }
 
 // initFluid creates GPU buffers, bind groups, and compute pipelines for the
@@ -5084,27 +5424,67 @@ func (s *scene) initAnimatorGPU(anim animator.Animator, computeShader, vertexSha
 		// Register or reuse the per-material pipeline.
 		matPipelineKey := mat.PipelineKey()
 		if matPipelineKey != "" && s.r.Pipeline(matPipelineKey) == nil {
-			var matPipeOpts []pipeline.PipelineBuilderOption
-			// Check if the material provides explicit pipeline options (shaders, blend, cull, etc.)
-			if rawOpts := mat.PipelineOptions(); len(rawOpts) > 0 {
-				typedOpts := make([]pipeline.PipelineBuilderOption, 0, len(rawOpts))
-				for _, raw := range rawOpts {
-					if opt, ok := raw.(pipeline.PipelineBuilderOption); ok {
-						typedOpts = append(typedOpts, opt)
-					}
-				}
-				// Prepend the model's standard vertex+fragment shaders so material opts
-				// can override them via explicit WithVertexShader/WithFragmentShader entries.
-				matPipeOpts = append([]pipeline.PipelineBuilderOption{
-					pipeline.WithVertexShader(vertexShader),
-					pipeline.WithFragmentShader(fragmentShader),
-				}, typedOpts...)
-			} else {
-				// No material-level options: use the model's standard vertex+fragment shaders.
-				matPipeOpts = []pipeline.PipelineBuilderOption{
-					pipeline.WithVertexShader(vertexShader),
-					pipeline.WithFragmentShader(fragmentShader),
-				}
+			// Always prepend the model's standard vertex+fragment shaders so
+			// material-level shader overrides take precedence via later options.
+			matPipeOpts := []pipeline.PipelineBuilderOption{
+				pipeline.WithVertexShader(vertexShader),
+				pipeline.WithFragmentShader(fragmentShader),
+			}
+
+			cfg := mat.PipelineConfig()
+			if cfg.VertexShader != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithVertexShader(shader.NewShader(
+					cfg.VertexShader.Key,
+					mapPipelineConfigShaderType(cfg.VertexShader.Type),
+					cfg.VertexShader.SourcePath,
+					shader.WithInjections(cfg.VertexShader.Injections),
+				)))
+			}
+			if cfg.FragmentShader != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithFragmentShader(shader.NewShader(
+					cfg.FragmentShader.Key,
+					mapPipelineConfigShaderType(cfg.FragmentShader.Type),
+					cfg.FragmentShader.SourcePath,
+					shader.WithInjections(cfg.FragmentShader.Injections),
+				)))
+			}
+			if cfg.ComputeShader != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithComputeShader(shader.NewShader(
+					cfg.ComputeShader.Key,
+					mapPipelineConfigShaderType(cfg.ComputeShader.Type),
+					cfg.ComputeShader.SourcePath,
+					shader.WithInjections(cfg.ComputeShader.Injections),
+				)))
+			}
+			if cfg.DepthTestEnabled != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithDepthTestEnabled(*cfg.DepthTestEnabled))
+			}
+			if cfg.DepthWriteEnabled != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithDepthWriteEnabled(*cfg.DepthWriteEnabled))
+			}
+			if cfg.DepthCompare != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithDepthCompare(*cfg.DepthCompare))
+			}
+			if cfg.DepthBias != nil && cfg.DepthBiasSlopeScale != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithDepthBias(*cfg.DepthBias, *cfg.DepthBiasSlopeScale))
+			}
+			if cfg.BlendEnabled != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithBlendEnabled(*cfg.BlendEnabled))
+			}
+			if cfg.BlendState != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithBlendState(cfg.BlendState))
+			}
+			if cfg.CullMode != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithCullMode(*cfg.CullMode))
+			}
+			if cfg.Topology != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithTopology(*cfg.Topology))
+			}
+			if cfg.FrontFace != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithFrontFace(*cfg.FrontFace))
+			}
+			if cfg.WriteMask != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithWriteMask(*cfg.WriteMask))
 			}
 			mp := pipeline.NewPipeline(matPipelineKey, pipeline.PipelineTypeRender, matPipeOpts...)
 			if err := s.r.RegisterPipelines(mp); err != nil {
@@ -5127,6 +5507,27 @@ func (s *scene) initAnimatorGPU(anim animator.Animator, computeShader, vertexSha
 		}
 	}
 
+}
+
+// mapPipelineConfigShaderType maps a typed pipeline configuration shader type to
+// the shader package's shader type.
+//
+// Parameters:
+//   - t: the pipeline configuration shader type
+//
+// Returns:
+//   - shader.ShaderType: the corresponding shader type
+func mapPipelineConfigShaderType(t pipelineconfig.ShaderType) shader.ShaderType {
+	switch t {
+	case pipelineconfig.ShaderTypeVertex:
+		return shader.ShaderTypeVertex
+	case pipelineconfig.ShaderTypeFragment:
+		return shader.ShaderTypeFragment
+	case pipelineconfig.ShaderTypeCompute:
+		return shader.ShaderTypeCompute
+	default:
+		return shader.ShaderTypeVertex
+	}
 }
 
 // initSimpleShadowAnimationProvider initializes the raw AnimationData bind group

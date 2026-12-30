@@ -43,7 +43,7 @@ The handler uses a two-slot texture/view layout for frames-in-flight. Call SetSl
 
 ## GBufferHandler
 
-GBufferHandler is the exported interface for managing G-Buffer state and texture references.
+`Handler` is the exported interface for managing G-Buffer state and texture references. `GBufferHandler` is a backward-compatible alias for `Handler`, and `NewGBufferHandler` wraps `NewHandler` (the primary constructor).
 
 ### Creating a GBufferHandler
 

@@ -107,6 +107,14 @@ type RigidBody interface {
 	//   - bool: True if only surface particles are generated during voxelization, false otherwise.
 	SurfaceOnly() bool
 
+	// MeshCollider reports whether the rigid body opts into GPU mesh collider
+	// collision using the model's exact BVH triangle mesh instead of voxelized
+	// particles.
+	//
+	// Returns:
+	//   - bool: True if the rigid body uses a mesh collider, false otherwise.
+	MeshCollider() bool
+
 	// SetVelocity sets the linear velocity of the rigid body.
 	//
 	// Parameters:
@@ -216,6 +224,15 @@ type RigidBody interface {
 	// Parameters:
 	//   - torque: the torque vector (XYZ) to accumulate.
 	ApplyTorque(torque [3]float32)
+
+	// Snapshot returns a JSON-serializable editor view of the rigid body.
+	// It exposes the body's world transform, velocities, physical coefficients,
+	// state flags, and particle list; inverse inertia, pending forces/torques,
+	// the delegate, the mutex, and runtime indices are excluded.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the rigid body's editable fields.
+	Snapshot() map[string]any
 }
 
 var _ RigidBody = &rigidBody{}

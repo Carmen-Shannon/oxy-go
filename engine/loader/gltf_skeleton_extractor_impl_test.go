@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
@@ -162,7 +163,7 @@ func (suite *gltfSkeletonExtractorImplTest) TestExtractSkeletonInternal() {
 			Nodes: []gltfNode{{Name: "joint"}},
 			Skins: []gltfSkin{{InverseBindMatrices: &ibmIdx, Joints: []int{0}}},
 		}
-		identity := gltfIdentityMatrix()
+		identity := common.Identity4()
 		skel, _, err := suite.extractor.ExtractSkeletonWithMapping(0)
 		suite.NoError(err)
 		suite.Equal(identity, skel.Bones[0].InverseBindMatrix)
@@ -218,6 +219,23 @@ func (suite *gltfSkeletonExtractorImplTest) TestGltfExtractNodeTransform() {
 		suite.InDelta(5.0, float64(t.Translation[0]), 1e-6)
 		suite.InDelta(6.0, float64(t.Translation[1]), 1e-6)
 		suite.InDelta(7.0, float64(t.Translation[2]), 1e-6)
+	})
+
+	suite.Run("non-symmetric matrix decomposes via node transform", func() {
+		// +90° about Z, col-major: col0=(0,1,0,0), col1=(-1,0,0,0), col2=(0,0,1,0), col3=(0,0,0,1)
+		m := [16]float32{
+			0, 1, 0, 0,
+			-1, 0, 0, 0,
+			0, 0, 1, 0,
+			0, 0, 0, 1,
+		}
+		node := &gltfNode{Matrix: &m}
+		t := gltfExtractNodeTransform(node)
+		// +90° around Z → quaternion (0, 0, 0.7071, 0.7071)
+		suite.InDelta(0.0, float64(t.Rotation[0]), 1e-4)
+		suite.InDelta(0.0, float64(t.Rotation[1]), 1e-4)
+		suite.InDelta(0.7071, float64(t.Rotation[2]), 1e-4)
+		suite.InDelta(0.7071, float64(t.Rotation[3]), 1e-4)
 	})
 
 	suite.Run("translation set", func() {
@@ -309,6 +327,80 @@ func (suite *gltfSkeletonExtractorImplTest) TestGltfDecomposeMatrix() {
 		suite.InDelta(0.0, float64(result.Rotation[3]), 1e-4)
 	})
 
+	suite.Run("positive 90 degrees about z gives positive z quaternion component", func() {
+		// +90° about Z (right-hand rule) is non-symmetric; the old
+		// column-major assembly produced the conjugate (z flips sign).
+		// col-major: col0=(0,1,0,0), col1=(-1,0,0,0), col2=(0,0,1,0), col3=(0,0,0,1)
+		m := [16]float32{
+			0, 1, 0, 0,
+			-1, 0, 0, 0,
+			0, 0, 1, 0,
+			0, 0, 0, 1,
+		}
+		result := gltfDecomposeMatrix(m)
+		// +90° around Z → quaternion (0, 0, 0.7071, 0.7071)
+		suite.InDelta(0.0, float64(result.Rotation[0]), 1e-4)
+		suite.InDelta(0.0, float64(result.Rotation[1]), 1e-4)
+		suite.InDelta(0.7071, float64(result.Rotation[2]), 1e-4)
+		suite.InDelta(0.7071, float64(result.Rotation[3]), 1e-4)
+		suite.InDelta(1.0, float64(result.Scale[0]), 1e-6)
+		suite.InDelta(1.0, float64(result.Scale[1]), 1e-6)
+		suite.InDelta(1.0, float64(result.Scale[2]), 1e-6)
+		suite.Equal([3]float32{0, 0, 0}, result.Translation)
+	})
+
+	suite.Run("positive 90 degrees about x gives positive x quaternion component", func() {
+		// +90° about X, col-major: col0=(1,0,0,0), col1=(0,0,1,0), col2=(0,-1,0,0), col3=(0,0,0,1)
+		m := [16]float32{
+			1, 0, 0, 0,
+			0, 0, 1, 0,
+			0, -1, 0, 0,
+			0, 0, 0, 1,
+		}
+		result := gltfDecomposeMatrix(m)
+		// +90° around X → quaternion (0.7071, 0, 0, 0.7071)
+		suite.InDelta(0.7071, float64(result.Rotation[0]), 1e-4)
+		suite.InDelta(0.0, float64(result.Rotation[1]), 1e-4)
+		suite.InDelta(0.0, float64(result.Rotation[2]), 1e-4)
+		suite.InDelta(0.7071, float64(result.Rotation[3]), 1e-4)
+	})
+
+	suite.Run("positive 90 degrees about y gives positive y quaternion component", func() {
+		// +90° about Y, col-major: col0=(0,0,-1,0), col1=(0,1,0,0), col2=(1,0,0,0), col3=(0,0,0,1)
+		m := [16]float32{
+			0, 0, -1, 0,
+			0, 1, 0, 0,
+			1, 0, 0, 0,
+			0, 0, 0, 1,
+		}
+		result := gltfDecomposeMatrix(m)
+		// +90° around Y → quaternion (0, 0.7071, 0, 0.7071)
+		suite.InDelta(0.0, float64(result.Rotation[0]), 1e-4)
+		suite.InDelta(0.7071, float64(result.Rotation[1]), 1e-4)
+		suite.InDelta(0.0, float64(result.Rotation[2]), 1e-4)
+		suite.InDelta(0.7071, float64(result.Rotation[3]), 1e-4)
+	})
+
+	suite.Run("non-uniform scale rotation and translation decompose correctly", func() {
+		// +90° about Z, scale (2,3,4), translation (5,-6,7)
+		// col-major: col0=(0,2,0,0), col1=(-3,0,0,0), col2=(0,0,4,0), col3=(5,-6,7,1)
+		m := [16]float32{
+			0, 2, 0, 0,
+			-3, 0, 0, 0,
+			0, 0, 4, 0,
+			5, -6, 7, 1,
+		}
+		result := gltfDecomposeMatrix(m)
+		suite.InDelta(0.0, float64(result.Rotation[0]), 1e-4)
+		suite.InDelta(0.0, float64(result.Rotation[1]), 1e-4)
+		suite.InDelta(0.7071, float64(result.Rotation[2]), 1e-4)
+		suite.InDelta(0.7071, float64(result.Rotation[3]), 1e-4)
+		suite.InDelta(2.0, float64(result.Scale[0]), 1e-6)
+		suite.InDelta(3.0, float64(result.Scale[1]), 1e-6)
+		suite.InDelta(4.0, float64(result.Scale[2]), 1e-6)
+		suite.Equal([3]float32{5, -6, 7}, result.Translation)
+	})
+
 	suite.Run("zero scale columns trigger guard and do not divide by zero", func() {
 		m := [16]float32{} // all zeros
 		result := gltfDecomposeMatrix(m)
@@ -327,12 +419,12 @@ func (suite *gltfSkeletonExtractorImplTest) TestGltfDecomposeMatrix() {
 
 func (suite *gltfSkeletonExtractorImplTest) TestGltfVectorLength() {
 	suite.Run("zero vector returns 0", func() {
-		result := gltfVectorLength(0, 0, 0)
+		result := common.Length3([3]float32{0, 0, 0})
 		suite.InDelta(0.0, float64(result), 1e-6)
 	})
 
 	suite.Run("known length 3 4 0 returns 5", func() {
-		result := gltfVectorLength(3, 4, 0)
+		result := common.Length3([3]float32{3, 4, 0})
 		suite.InDelta(5.0, float64(result), 1e-6)
 	})
 }
@@ -340,7 +432,7 @@ func (suite *gltfSkeletonExtractorImplTest) TestGltfVectorLength() {
 func (suite *gltfSkeletonExtractorImplTest) TestGltfMatrixToQuaternion() {
 	suite.Run("identity matrix trace greater than 0 gives identity quaternion", func() {
 		m := [9]float32{1, 0, 0, 0, 1, 0, 0, 0, 1}
-		q := gltfMatrixToQuaternion(m)
+		q := common.Mat3ToQuat(m)
 		suite.InDelta(0.0, float64(q[0]), 1e-4)
 		suite.InDelta(0.0, float64(q[1]), 1e-4)
 		suite.InDelta(0.0, float64(q[2]), 1e-4)
@@ -350,7 +442,7 @@ func (suite *gltfSkeletonExtractorImplTest) TestGltfMatrixToQuaternion() {
 	suite.Run("r00 dominant branch 180 degrees around X", func() {
 		// r00=1, r11=-1, r22=-1 → trace=-1, r00>r11 && r00>r22
 		m := [9]float32{1, 0, 0, 0, -1, 0, 0, 0, -1}
-		q := gltfMatrixToQuaternion(m)
+		q := common.Mat3ToQuat(m)
 		suite.InDelta(1.0, float64(q[0]), 1e-4)
 		suite.InDelta(0.0, float64(q[1]), 1e-4)
 		suite.InDelta(0.0, float64(q[2]), 1e-4)
@@ -360,7 +452,7 @@ func (suite *gltfSkeletonExtractorImplTest) TestGltfMatrixToQuaternion() {
 	suite.Run("r11 dominant branch 180 degrees around Y", func() {
 		// r00=-1, r11=1, r22=-1 → trace=-1, NOT r00>r11, r11>r22
 		m := [9]float32{-1, 0, 0, 0, 1, 0, 0, 0, -1}
-		q := gltfMatrixToQuaternion(m)
+		q := common.Mat3ToQuat(m)
 		suite.InDelta(0.0, float64(q[0]), 1e-4)
 		suite.InDelta(1.0, float64(q[1]), 1e-4)
 		suite.InDelta(0.0, float64(q[2]), 1e-4)
@@ -370,7 +462,7 @@ func (suite *gltfSkeletonExtractorImplTest) TestGltfMatrixToQuaternion() {
 	suite.Run("r22 dominant else branch 180 degrees around Z", func() {
 		// r00=-1, r11=-1, r22=1 → trace=-1, NOT r00>r11, NOT r11>r22
 		m := [9]float32{-1, 0, 0, 0, -1, 0, 0, 0, 1}
-		q := gltfMatrixToQuaternion(m)
+		q := common.Mat3ToQuat(m)
 		suite.InDelta(0.0, float64(q[0]), 1e-4)
 		suite.InDelta(0.0, float64(q[1]), 1e-4)
 		suite.InDelta(1.0, float64(q[2]), 1e-4)

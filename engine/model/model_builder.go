@@ -22,6 +22,49 @@ func WithName(name string) ModelBuilderOption {
 	}
 }
 
+// WithSourcePath is an option builder that sets the source file path of the Model.
+// This is the path the model was loaded from; pass an empty string to clear it.
+//
+// Parameters:
+//   - path: the file path the model was loaded from
+//
+// Returns:
+//   - ModelBuilderOption: a function that applies the source path option to a model
+func WithSourcePath(path string) ModelBuilderOption {
+	return func(m *model) {
+		m.sourcePath = path
+	}
+}
+
+// WithSourceLoadMode is an option builder that sets how the Model was loaded
+// from its source file.
+//
+// Parameters:
+//   - mode: the source load mode to set
+//
+// Returns:
+//   - ModelBuilderOption: a function that applies the source load mode option to a model
+func WithSourceLoadMode(mode SourceLoadMode) ModelBuilderOption {
+	return func(m *model) {
+		m.sourceLoadMode = mode
+	}
+}
+
+// WithSourceGroup is an option builder that sets the source group index of the Model.
+// This records the model's position when multiple models are loaded from a single
+// source file, in order of first appearance.
+//
+// Parameters:
+//   - group: the source group index to set
+//
+// Returns:
+//   - ModelBuilderOption: a function that applies the source group option to a model
+func WithSourceGroup(group int) ModelBuilderOption {
+	return func(m *model) {
+		m.sourceGroup = group
+	}
+}
+
 // WithSkinned is an option builder that sets whether the Model uses skeletal animation.
 //
 // Parameters:

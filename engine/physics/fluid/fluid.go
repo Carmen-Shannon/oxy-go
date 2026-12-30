@@ -220,6 +220,15 @@ type Fluid interface {
 	// Returns:
 	//   - bind_group_provider.BindGroupProvider: the surface mesh bind-group provider
 	SurfaceMeshProvider() bind_group_provider.BindGroupProvider
+
+	// Snapshot returns a JSON-serializable editor view of the fluid solver.
+	// It exposes the authored solver, source, collider, heightmap, and
+	// surface-wave configuration only; runtime GPU state (particles, grid,
+	// SDF, providers, staging, and pipelines) is excluded.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the fluid configuration
+	Snapshot() map[string]any
 }
 
 // Source emission kinds. The Kind value is packed into the GPU source's
@@ -931,4 +940,92 @@ func (f *fluidImpl) SetSurfaceDrawEnabled(enabled bool) {
 //   - bool: true when the fluid surface mesh is drawn.
 func (f *fluidImpl) SurfaceDrawEnabled() bool {
 	return f.surfaceDrawEnabled
+}
+
+// Snapshot returns a JSON-serializable editor view of this fluid system.
+// It exposes the authored/effective scalar settings, sources, heightmap,
+// static colliders, and surface-wave configuration only; runtime particle,
+// grid, SDF, body-SDF, surface-provider, wave ping-pong, accumulator, staged,
+// provider, and pipeline state are excluded.
+//
+// Returns:
+//   - map[string]any: a JSON-ready map of the fluid configuration
+func (f *fluidImpl) Snapshot() map[string]any {
+	sources := make([]map[string]any, 0, len(f.sources))
+	for _, src := range f.sources {
+		sources = append(sources, map[string]any{
+			"origin":       src.Origin,
+			"radius":       src.Radius,
+			"rate":         src.Rate,
+			"velocity":     src.Velocity,
+			"jitter":       src.Jitter,
+			"despawnDepth": src.DespawnDepth,
+			"kind":         src.Kind,
+		})
+	}
+
+	colliders := make([]map[string]any, 0, len(f.staticColliders))
+	for _, sc := range f.staticColliders {
+		modelName := ""
+		modelSourcePath := ""
+		if sc.mdl != nil {
+			modelName = sc.mdl.Name()
+			modelSourcePath = sc.mdl.SourcePath()
+		}
+		colliders = append(colliders, map[string]any{
+			"modelName":       modelName,
+			"modelSourcePath": modelSourcePath,
+			"modelMatrix":     sc.modelMatrix,
+		})
+	}
+
+	return map[string]any{
+		"maxParticles":             f.maxParticles,
+		"maxGridCells":             f.maxGridCells,
+		"kernelRadius":             f.kernelRadius,
+		"restDensity":              f.restDensity,
+		"solverIterations":         f.solverIterations,
+		"adaptiveSolver":           !f.adaptiveSolverDisabled,
+		"gravity":                  f.gravity,
+		"viscosity":                f.viscosity,
+		"surfaceTension":           f.surfaceTension,
+		"sCorrK":                   f.sCorrK,
+		"relaxationEpsilon":        f.relaxationEpsilon,
+		"boundaryRestitution":      f.boundaryRestitution,
+		"domainMin":                f.domainMin,
+		"domainMax":                f.domainMax,
+		"domainExplicit":           f.domainExplicit,
+		"maxSources":               f.maxSources,
+		"despawnDepth":             f.despawnDepth,
+		"sdfCellSize":              f.sdfCellSize,
+		"maxStaticSDFSamples":      f.maxStaticSDFSamples,
+		"maxFluidBodies":           f.maxFluidBodies,
+		"surfaceCellSize":          f.surfaceCellSize,
+		"surfaceThreshold":         f.surfaceThreshold,
+		"surfaceColor":             f.surfaceColor,
+		"maxSurfaceVertices":       f.maxSurfaceVertices,
+		"surfaceExtractionEnabled": f.surfaceExtractionEnabled,
+		"surfaceDrawEnabled":       f.surfaceDrawEnabled,
+		"waveEnabled":              f.waveEnabled,
+		"sources":                  sources,
+		"heightmap": map[string]any{
+			"originX":  f.heightmap.OriginX,
+			"originZ":  f.heightmap.OriginZ,
+			"cellSize": f.heightmap.CellSize,
+			"width":    f.heightmap.Width,
+			"height":   f.heightmap.Height,
+			"heights":  append([]float32(nil), f.heightmap.Heights...),
+		},
+		"staticColliders": colliders,
+		"surfaceWave": map[string]any{
+			"min":            f.waveConfig.Min,
+			"max":            f.waveConfig.Max,
+			"level":          f.waveConfig.Level,
+			"speed":          f.waveConfig.Speed,
+			"damping":        f.waveConfig.Damping,
+			"cellSize":       f.waveConfig.CellSize,
+			"injection":      f.waveConfig.Injection,
+			"minImpactSpeed": f.waveConfig.MinImpactSpeed,
+		},
+	}
 }

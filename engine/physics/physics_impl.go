@@ -1,10 +1,12 @@
 package physics
 
 import (
-	"math"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 )
@@ -41,6 +43,7 @@ type physicsImpl struct {
 	bodyIdxMask  uint32
 
 	meshColliderCount    int
+	maxMeshColliders     int
 	maxMeshColliderWords int
 	colliderWordOffset   int
 
@@ -53,34 +56,75 @@ type physicsImpl struct {
 	boundaryYRanges [6][4]float32
 	boundaryCount   int
 
-	readbackRequested bool
-	readbackPending   bool
+	readbackRequested atomic.Bool
+	readbackPending   atomic.Bool
 	stagingBuffer     *wgpu.Buffer
 	stagedWriteData   []bind_group_provider.BufferWrite
+
+	bodyObjectIDs []uint64 // reverse map: body slot index → object ID
+
+	collisionRecordCapacity int
+	collisionStagingBuffer  *wgpu.Buffer
+
+	collisionMu       sync.Mutex
+	pendingCollisions []collision.CollisionEvent
 
 	lc lifecycle.Lifecycle
 }
 
-// eulerToQuaternion converts XYZ Euler angles (in radians) to a unit quaternion
-// stored as [x, y, z, w].
-//
-// Parameters:
-//   - euler: rotation angles as [3]float32 in XYZ order (radians)
+// Snapshot returns a JSON-serializable editor view of this physics system.
+// It exposes the authored scalar settings, gravity, and boundary planes only;
+// GPU buffers, runtime staging/readback state, body slots, and lifecycle state
+// are excluded.
 //
 // Returns:
-//   - [4]float32: unit quaternion as [x, y, z, w]
-func eulerToQuaternion(euler [3]float32) [4]float32 {
-	cx := float32(math.Cos(float64(euler[0] * 0.5)))
-	sx := float32(math.Sin(float64(euler[0] * 0.5)))
-	cy := float32(math.Cos(float64(euler[1] * 0.5)))
-	sy := float32(math.Sin(float64(euler[1] * 0.5)))
-	cz := float32(math.Cos(float64(euler[2] * 0.5)))
-	sz := float32(math.Sin(float64(euler[2] * 0.5)))
-
-	return [4]float32{
-		sx*cy*cz - cx*sy*sz,
-		cx*sy*cz + sx*cy*sz,
-		cx*cy*sz - sx*sy*cz,
-		cx*cy*cz + sx*sy*sz,
+//   - map[string]any: a JSON-ready map of the physics configuration
+func (p *physicsImpl) Snapshot() map[string]any {
+	boundaries := make([][6]float32, 0, p.boundaryCount)
+	for i := 0; i < p.boundaryCount; i++ {
+		boundaries = append(boundaries, [6]float32{
+			p.boundaryPlanes[i][0], p.boundaryPlanes[i][1], p.boundaryPlanes[i][2], p.boundaryPlanes[i][3],
+			p.boundaryYRanges[i][0], p.boundaryYRanges[i][1],
+		})
 	}
+	return map[string]any{
+		"fixedDt":              p.fixedDt,
+		"maxSubsteps":          p.maxSubsteps,
+		"maxBodies":            p.maxBodies,
+		"maxParticles":         p.maxParticles,
+		"maxGridCells":         p.maxGridCells,
+		"maxMeshColliderWords": p.maxMeshColliderWords,
+		"maxMeshColliders":     p.maxMeshColliders,
+		"springCoeff":          p.springCoeff,
+		"dampingCoeff":         p.dampingCoeff,
+		"shearCoeff":           p.shearCoeff,
+		"gravity":              p.gravity,
+		"boundaryPlanes":       boundaries,
+		"slotsPerCell":         p.slotsPerCell,
+		"bodyIdxMask":          p.bodyIdxMask,
+	}
+}
+
+// slotObjectID resolves a GPU body slot index to its registered object ID.
+// It reports false for out-of-range slots, deactivated (nil) bodies, or slots
+// whose object ID is zero (never registered).
+//
+// Parameters:
+//   - slot: the GPU body slot index from a contact record
+//
+// Returns:
+//   - uint64: the object ID mapped to the slot
+//   - bool: true when the slot resolved to a live registered body
+func (p *physicsImpl) slotObjectID(slot uint32) (uint64, bool) {
+	if int(slot) >= len(p.bodies) || int(slot) >= len(p.bodyObjectIDs) {
+		return 0, false
+	}
+	if p.bodies[slot] == nil {
+		return 0, false
+	}
+	objID := p.bodyObjectIDs[slot]
+	if objID == 0 {
+		return 0, false
+	}
+	return objID, true
 }

@@ -1,7 +1,35 @@
 package light
 
+import "github.com/Carmen-Shannon/oxy-go/common"
+
 // LightBuilderOption is a function that configures a Light instance during construction.
 type LightBuilderOption func(*light)
+
+// WithID is an option builder that sets the unique identifier of the light.
+//
+// Parameters:
+//   - id: the ID to assign
+//
+// Returns:
+//   - LightBuilderOption: a function that applies the ID option to a lightImpl
+func WithID(id uint64) LightBuilderOption {
+	return func(l *light) {
+		l.id = id
+	}
+}
+
+// WithName is an option builder that sets the name of the light.
+//
+// Parameters:
+//   - name: the name to assign
+//
+// Returns:
+//   - LightBuilderOption: a function that applies the name option to a lightImpl
+func WithName(name string) LightBuilderOption {
+	return func(l *light) {
+		l.name = name
+	}
+}
 
 // WithPosition is an option builder that sets the world-space position of the light.
 //
@@ -30,7 +58,7 @@ func WithPosition(x, y, z float32) LightBuilderOption {
 //   - LightBuilderOption: a function that applies the direction option to a lightImpl
 func WithDirection(x, y, z float32) LightBuilderOption {
 	return func(l *light) {
-		l.direction = normalize3(x, y, z)
+		l.direction = common.Normalize3([3]float32{x, y, z})
 	}
 }
 
@@ -135,7 +163,7 @@ func WithCastsShadows(castsShadows bool) LightBuilderOption {
 }
 
 // WithShadowBias sets the depth comparison bias for this light's shadow map.
-// Default is 0.003.
+// Default is 0.0002.
 //
 // Parameters:
 //   - bias: the depth bias value

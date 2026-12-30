@@ -960,9 +960,9 @@ func (s *skeletalAnimatorBackendImpl) InstanceTransform(index uint32) (pos, scal
 	base := index * 16
 	mat := s.instanceModelData[base : base+16]
 	pos = [3]float32{mat[12], mat[13], mat[14]}
-	sx := float32(math.Sqrt(float64(mat[0]*mat[0] + mat[1]*mat[1] + mat[2]*mat[2])))
-	sy := float32(math.Sqrt(float64(mat[4]*mat[4] + mat[5]*mat[5] + mat[6]*mat[6])))
-	sz := float32(math.Sqrt(float64(mat[8]*mat[8] + mat[9]*mat[9] + mat[10]*mat[10])))
+	sx := common.Length3([3]float32{mat[0], mat[1], mat[2]})
+	sy := common.Length3([3]float32{mat[4], mat[5], mat[6]})
+	sz := common.Length3([3]float32{mat[8], mat[9], mat[10]})
 	scale = [3]float32{sx, sy, sz}
 	return
 }
@@ -1071,9 +1071,9 @@ func (s *skeletalAnimatorBackendImpl) SetInstanceRotation(index uint32, rotSpeed
 	// Extract position from column 3
 	px, py, pz := mat[12], mat[13], mat[14]
 	// Extract scale from column magnitudes (assuming no shear from previous transform build)
-	sx := float32(math.Sqrt(float64(mat[0]*mat[0] + mat[1]*mat[1] + mat[2]*mat[2])))
-	sy := float32(math.Sqrt(float64(mat[4]*mat[4] + mat[5]*mat[5] + mat[6]*mat[6])))
-	sz := float32(math.Sqrt(float64(mat[8]*mat[8] + mat[9]*mat[9] + mat[10]*mat[10])))
+	sx := common.Length3([3]float32{mat[0], mat[1], mat[2]})
+	sy := common.Length3([3]float32{mat[4], mat[5], mat[6]})
+	sz := common.Length3([3]float32{mat[8], mat[9], mat[10]})
 
 	s.instanceRotEulerData[index] = rotXYZ
 	common.BuildModelMatrix(mat, px, py, pz, rotXYZ[0], rotXYZ[1], rotXYZ[2], sx, sy, sz)

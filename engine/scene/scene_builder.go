@@ -10,6 +10,7 @@ import (
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
 	"github.com/Carmen-Shannon/oxy-go/engine/camera"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
@@ -45,12 +46,19 @@ type SceneBuilderOption func(s *scene)
 func WithObjects(objects ...game_object.GameObject) SceneBuilderOption {
 	return func(s *scene) {
 		for _, obj := range objects {
-			if id := obj.ID(); id == 0 {
-				obj.SetID(s.allocateID())
+			id := obj.ID()
+			if id == 0 {
+				id = s.allocateID()
+				obj.SetID(id)
 			} else {
 				s.reserveID(id)
 			}
-			if !obj.Ephemeral() {
+			if obj.Ephemeral() {
+				if s.ephemeralRegistry == nil {
+					s.ephemeralRegistry = make(map[uint64]game_object.GameObject)
+				}
+				s.ephemeralRegistry[id] = obj
+			} else {
 				s.registry[obj.ID()] = obj
 			}
 		}
@@ -178,20 +186,36 @@ func WithTAAHandler(handler taa.Handler) SceneBuilderOption {
 	}
 }
 
-// WithPhysicsHandler creates a Physics instance with the given options and attaches it
-// to the scene. GPU resources are initialized lazily when the first rigid body
-// object is added via Add. If not called, objects with RigidBodies will be
-// rendered without physics simulation — no forces, collisions, or integration
-// will be applied.
+// WithPhysicsHandler attaches a pre-configured Physics handler to the scene.
+// GPU resources are initialized lazily when the first rigid body object is
+// added via Add. If not called, objects with RigidBodies will be rendered
+// without physics simulation — no forces, collisions, or integration will be
+// applied.
 //
 // Parameters:
-//   - opts: variadic physics builder options to configure the physics simulation
+//   - handler: the pre-configured Physics handler
 //
 // Returns:
 //   - SceneBuilderOption: option function to apply
 func WithPhysicsHandler(handler physics.Physics) SceneBuilderOption {
 	return func(s *scene) {
 		s.SetPhysicsHandler(handler)
+	}
+}
+
+// WithCollisionHandler attaches a pre-configured bounding-shape handler to
+// the scene. Bounding shapes bound to GameObjects are resolved against their
+// transforms during PrepareCompute and overlapping pairs are emitted as
+// OverlapEvents. If not called, no collision detection is performed.
+//
+// Parameters:
+//   - handler: the pre-configured Collision handler
+//
+// Returns:
+//   - SceneBuilderOption: option function to apply
+func WithCollisionHandler(handler collision.Collision) SceneBuilderOption {
+	return func(s *scene) {
+		s.collisionHandler = handler
 	}
 }
 
@@ -339,6 +363,7 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 		r:                        r,
 		animatorPool:             make(map[model.Model][]animator.Animator),
 		registry:                 make(map[uint64]game_object.GameObject),
+		ephemeralRegistry:        make(map[uint64]game_object.GameObject),
 		instanceLookup:           make(map[animator.Animator]map[uint32]uint64),
 		shadowIndirectBuffers:    make(map[animator.Animator]*wgpu.Buffer),
 		animIndirectBinding:      make(map[animator.Animator]int),
@@ -368,6 +393,9 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 	for _, option := range options {
 		option(s)
 	}
+
+	s.initialScreenWidth = s.screenWidth
+	s.initialScreenHeight = s.screenHeight
 
 	s.buildInjectionMap()
 	s.r.SetInjections(s.injections)

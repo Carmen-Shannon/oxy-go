@@ -1,6 +1,7 @@
 package command_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -44,6 +45,28 @@ func (suite *commandTest) TestWithCommandFunc() {
 	})
 }
 
+func (suite *commandTest) TestName() {
+	suite.Run("should fall back to the command type string for an async command", func() {
+		cmd := command.NewCommand(command.CommandTypeAsync)
+		suite.Equal(string(command.CommandTypeAsync), cmd.Name())
+	})
+
+	suite.Run("should fall back to the command type string for a linear command", func() {
+		cmd := command.NewCommand(command.CommandTypeLinear)
+		suite.Equal(string(command.CommandTypeLinear), cmd.Name())
+	})
+
+	suite.Run("should return the custom name set via WithCommandName", func() {
+		cmd := command.NewCommand(command.CommandTypeAsync, command.WithCommandName("custom-name"))
+		suite.Equal("custom-name", cmd.Name())
+	})
+
+	suite.Run("should fall back to the command type when the custom name is empty", func() {
+		cmd := command.NewCommand(command.CommandTypeAsync, command.WithCommandName(""))
+		suite.Equal(string(command.CommandTypeAsync), cmd.Name())
+	})
+}
+
 func (suite *commandTest) TestType() {
 	suite.Run("should return CommandTypeAsync for an async command", func() {
 		cmd := command.NewCommand(command.CommandTypeAsync)
@@ -69,10 +92,18 @@ func (suite *commandTest) TestRun() {
 		suite.True(receivedCtx)
 	})
 
-	suite.Run("should panic when the callback is nil", func() {
+	suite.Run("should return ErrNilCommandFunc when the callback is nil", func() {
 		cmd := command.NewCommand(command.CommandTypeAsync)
-		suite.Panics(func() {
-			_ = cmd.Run(context.NewContext())
-		})
+		err := cmd.Run(context.NewContext())
+		suite.ErrorIs(err, command.ErrNilCommandFunc)
+	})
+
+	suite.Run("should propagate the callback error", func() {
+		expectedErr := errors.New("callback failed")
+		cmd := command.NewCommand(command.CommandTypeAsync, command.WithCommandFunc(func(ctx context.Context) error {
+			return expectedErr
+		}))
+		err := cmd.Run(context.NewContext())
+		suite.ErrorIs(err, expectedErr)
 	})
 }

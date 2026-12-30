@@ -14,6 +14,7 @@ import (
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipelineconfig"
 )
 
 // Material defines the interface for a render material, encapsulating surface
@@ -162,13 +163,13 @@ type Material interface {
 	//   - provider: the bind group provider containing GPU resources for this material
 	SetBindGroupProvider(provider bind_group_provider.BindGroupProvider)
 
-	// PipelineOptions retrieves the pipeline builder options associated with this material.
-	// These are applied when the scene registers the material's render pipeline at Add time.
-	// Each value is a pipeline.PipelineBuilderOption passed as any to avoid import cycles.
+	// PipelineConfig retrieves the typed render pipeline configuration for this
+	// material. The scene applies these overrides (shaders, depth, blend, cull,
+	// topology, etc.) when registering the material's render pipeline at Add time.
 	//
 	// Returns:
-	//   - []any: the pipeline builder options, or nil if none are set
-	PipelineOptions() []any
+	//   - pipelineconfig.PipelineConfig: the pipeline configuration, or the zero value when none is set
+	PipelineConfig() pipelineconfig.PipelineConfig
 
 	// Provider retrieves the bind group provider associated with the specified group index.
 	// Returns nil if no provider has been set for the given group.
@@ -211,6 +212,15 @@ type Material interface {
 	// Returns:
 	//   - []bind_group_provider.BufferWrite: the staged writes, or nil
 	ParamsWrites() []bind_group_provider.BufferWrite
+
+	// Snapshot returns a JSON-serializable editor view of this Material.
+	// It exposes scalar surface properties, texture metadata, the pipeline key,
+	// and the typed pipeline configuration; GPU resource references (bind groups)
+	// are excluded.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the material's editable fields
+	Snapshot() map[string]any
 }
 
 var _ Material = &material{}
@@ -222,13 +232,14 @@ func (m *material) Roughness() float32                      { return m.roughness
 func (m *material) AlphaCutoff() float32                    { return m.alphaCutoff }
 func (m *material) DiffuseTexture() *common.ImportedTexture { return m.diffuseTexture }
 func (m *material) NormalTexture() *common.ImportedTexture  { return m.normalTexture }
-func (m *material) PipelineOptions() []any                  { return m.pipelineOpts }
 func (m *material) PipelineKey() string                     { return m.pipelineKey }
 func (m *material) SetPipelineKey(key string)               { m.pipelineKey = key }
 
 func (m *material) MetallicRoughnessTexture() *common.ImportedTexture {
 	return m.metallicRoughnessTexture
 }
+
+func (m *material) PipelineConfig() pipelineconfig.PipelineConfig { return m.pipelineConfig }
 
 func (m *material) BindGroupProvider() bind_group_provider.BindGroupProvider {
 	return m.bindGroupProvider
@@ -393,5 +404,53 @@ func (m *material) ParamsWrites() []bind_group_provider.BufferWrite {
 		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 0, Data: alpha},
 		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 32, Data: scalars},
 		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 56, Data: useMR},
+	}
+}
+
+// Snapshot returns a JSON-serializable editor view of this Material.
+// It exposes scalar surface properties, texture metadata, the pipeline key, and
+// the typed pipeline configuration; GPU resource references (bind groups) are
+// excluded.
+//
+// Returns:
+//   - map[string]any: a JSON-ready map of the material's editable fields
+func (m *material) Snapshot() map[string]any {
+	snapshot := map[string]any{
+		"name":                     m.Name(),
+		"baseColor":                m.BaseColor(),
+		"metallic":                 m.Metallic(),
+		"roughness":                m.Roughness(),
+		"alphaCutoff":              m.AlphaCutoff(),
+		"pipelineKey":              m.PipelineKey(),
+		"diffuseTexture":           textureSnapshot(m.DiffuseTexture()),
+		"normalTexture":            textureSnapshot(m.NormalTexture()),
+		"metallicRoughnessTexture": textureSnapshot(m.MetallicRoughnessTexture()),
+	}
+	if cfg := m.PipelineConfig(); !cfg.IsZero() {
+		snapshot["pipeline"] = cfg.Snapshot()
+	}
+	return snapshot
+}
+
+// textureSnapshot converts a *common.ImportedTexture into a JSON-ready map of
+// texture metadata. It returns nil for a nil texture and never copies pixel
+// bytes.
+//
+// Parameters:
+//   - t: the imported texture to snapshot, or nil
+//
+// Returns:
+//   - map[string]any: the texture metadata map, or nil if t is nil
+func textureSnapshot(t *common.ImportedTexture) map[string]any {
+	if t == nil {
+		return nil
+	}
+	return map[string]any{
+		"name":     t.Name,
+		"path":     t.Path,
+		"mimeType": t.MimeType,
+		"width":    t.Width,
+		"height":   t.Height,
+		"hasData":  len(t.Data) > 0,
 	}
 }

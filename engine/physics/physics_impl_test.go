@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/Carmen-Shannon/oxy-go/common"
+	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
 type physicsImplTest struct {
@@ -57,10 +58,12 @@ func (s *stubRigidBody) SetPosition(_ [3]float32)             {}
 func (s *stubRigidBody) SetQuaternion(_ [4]float32)           {}
 func (s *stubRigidBody) ApplyForce(_ [3]float32)              {}
 func (s *stubRigidBody) ApplyTorque(_ [3]float32)             {}
+func (s *stubRigidBody) MeshCollider() bool                   { return false }
+func (s *stubRigidBody) Snapshot() map[string]any             { return map[string]any{} }
 
 func (suite *physicsImplTest) TestEulerToQuaternion() {
 	suite.Run("zero angles returns identity quaternion", func() {
-		got := eulerToQuaternion([3]float32{0, 0, 0})
+		got := common.EulerToQuaternion([3]float32{0, 0, 0})
 		suite.InDelta(0.0, got[0], 1e-6)
 		suite.InDelta(0.0, got[1], 1e-6)
 		suite.InDelta(0.0, got[2], 1e-6)
@@ -68,7 +71,7 @@ func (suite *physicsImplTest) TestEulerToQuaternion() {
 	})
 
 	suite.Run("90 degrees around X", func() {
-		got := eulerToQuaternion([3]float32{math.Pi / 2, 0, 0})
+		got := common.EulerToQuaternion([3]float32{math.Pi / 2, 0, 0})
 		suite.InDelta(math.Sqrt2/2, got[0], 1e-6)
 		suite.InDelta(0.0, got[1], 1e-6)
 		suite.InDelta(0.0, got[2], 1e-6)
@@ -76,7 +79,7 @@ func (suite *physicsImplTest) TestEulerToQuaternion() {
 	})
 
 	suite.Run("90 degrees around Y", func() {
-		got := eulerToQuaternion([3]float32{0, math.Pi / 2, 0})
+		got := common.EulerToQuaternion([3]float32{0, math.Pi / 2, 0})
 		suite.InDelta(0.0, got[0], 1e-6)
 		suite.InDelta(math.Sqrt2/2, got[1], 1e-6)
 		suite.InDelta(0.0, got[2], 1e-6)
@@ -84,7 +87,7 @@ func (suite *physicsImplTest) TestEulerToQuaternion() {
 	})
 
 	suite.Run("90 degrees around Z", func() {
-		got := eulerToQuaternion([3]float32{0, 0, math.Pi / 2})
+		got := common.EulerToQuaternion([3]float32{0, 0, math.Pi / 2})
 		suite.InDelta(0.0, got[0], 1e-6)
 		suite.InDelta(0.0, got[1], 1e-6)
 		suite.InDelta(math.Sqrt2/2, got[2], 1e-6)
@@ -129,17 +132,17 @@ func (suite *physicsImplTest) TestPipelineKeys() {
 func (suite *physicsImplTest) TestRegisterMeshCollider() {
 	suite.Run("nil model returns an error", func() {
 		p := NewPhysics().(*physicsImpl)
-		_, err := p.RegisterMeshCollider(nil, colliderIdentityMatrix())
+		_, err := p.RegisterMeshCollider(nil, common.Identity4())
 		suite.Error(err)
 		suite.Contains(err.Error(), "nil model")
 	})
 
 	suite.Run("collider count at capacity returns an error", func() {
 		p := NewPhysics().(*physicsImpl)
-		p.meshColliderCount = maxMeshColliders
+		p.meshColliderCount = defaultMaxMeshColliders
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
-		_, err := p.RegisterMeshCollider(m, colliderIdentityMatrix())
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		_, err := p.RegisterMeshCollider(m, common.Identity4())
 		suite.Error(err)
 		suite.Contains(err.Error(), "mesh collider capacity exceeded")
 	})
@@ -147,7 +150,7 @@ func (suite *physicsImplTest) TestRegisterMeshCollider() {
 	suite.Run("buildMeshCollider errors propagate", func() {
 		p := NewPhysics().(*physicsImpl)
 		m := meshColliderTestModel(make([]byte, 64), false, nil, 0)
-		_, err := p.RegisterMeshCollider(m, colliderIdentityMatrix())
+		_, err := p.RegisterMeshCollider(m, common.Identity4())
 		suite.Error(err)
 		suite.Contains(err.Error(), "no index data")
 	})
@@ -155,8 +158,8 @@ func (suite *physicsImplTest) TestRegisterMeshCollider() {
 	suite.Run("skinned collider without bone weights fails to pack", func() {
 		p := NewPhysics().(*physicsImpl)
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(skinnedVertexStride, verts, nil, nil), true, meshColliderIndexBuffer(0, 1, 2), 3)
-		_, err := p.RegisterMeshCollider(m, colliderIdentityMatrix())
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.SkinnedVertexStride, verts, nil, nil), true, meshColliderIndexBuffer(0, 1, 2), 3)
+		_, err := p.RegisterMeshCollider(m, common.Identity4())
 		suite.Error(err)
 		suite.Contains(err.Error(), "no bone weights")
 	})
@@ -164,8 +167,8 @@ func (suite *physicsImplTest) TestRegisterMeshCollider() {
 	suite.Run("static collider stages descriptor and data writes", func() {
 		p := NewPhysics().(*physicsImpl)
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
-		id, err := p.RegisterMeshCollider(m, colliderIdentityMatrix())
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		id, err := p.RegisterMeshCollider(m, common.Identity4())
 		suite.NoError(err)
 		suite.Equal(0, id)
 		suite.Equal(1, p.meshColliderCount)
@@ -178,17 +181,17 @@ func (suite *physicsImplTest) TestRegisterMeshCollider() {
 		suite.Equal(8, dataWrite.Binding)
 		suite.Equal(uint64(0), descWrite.Offset)
 		suite.Equal(32, len(descWrite.Data))
-		desc := [8]uint32{}
+		desc := [MeshColliderDescWords]uint32{}
 		for i := range desc {
 			desc[i] = binary.LittleEndian.Uint32(descWrite.Data[i*4:])
 		}
-		suite.Equal(uint32(meshColliderHeaderWords), desc[0])
+		suite.Equal(uint32(defaultMaxMeshColliders*MeshColliderDescWords), desc[0])
 		suite.Equal(uint32(1), desc[1])
-		suite.Equal(uint32(meshColliderFlagStatic), desc[5])
+		suite.Equal(uint32(MeshColliderFlagStatic), desc[5])
 		suite.Equal(uint64(desc[0])*4, dataWrite.Offset)
 		suite.Equal([]uint32{1}, p.meshColliderTriCounts)
 		suite.Equal([]uint32{1}, p.meshColliderNodeCounts)
-		suite.Equal(meshColliderHeaderWords+len(dataWrite.Data)/4, p.colliderWordOffset)
+		suite.Equal(defaultMaxMeshColliders*MeshColliderDescWords+len(dataWrite.Data)/4, p.colliderWordOffset)
 	})
 
 	suite.Run("skinned collider stages descriptor and data writes", func() {
@@ -196,27 +199,27 @@ func (suite *physicsImplTest) TestRegisterMeshCollider() {
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
 		boneIndices := [][4]uint32{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}
 		boneWeights := [][4]float32{{1, 0, 0, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(skinnedVertexStride, verts, boneIndices, boneWeights), true, meshColliderIndexBuffer(0, 1, 2), 3)
-		id, err := p.RegisterMeshCollider(m, colliderIdentityMatrix())
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.SkinnedVertexStride, verts, boneIndices, boneWeights), true, meshColliderIndexBuffer(0, 1, 2), 3)
+		id, err := p.RegisterMeshCollider(m, common.Identity4())
 		suite.NoError(err)
 		suite.Equal(0, id)
 		suite.Equal(2, len(p.stagedWriteData))
 		descWrite := p.stagedWriteData[0]
-		desc := [8]uint32{}
+		desc := [MeshColliderDescWords]uint32{}
 		for i := range desc {
 			desc[i] = binary.LittleEndian.Uint32(descWrite.Data[i*4:])
 		}
-		suite.Equal(uint32(meshColliderHeaderWords), desc[0])
-		suite.Equal(uint32(meshColliderFlagSkinned), desc[5])
+		suite.Equal(uint32(defaultMaxMeshColliders*MeshColliderDescWords), desc[0])
+		suite.Equal(uint32(MeshColliderFlagSkinned), desc[5])
 	})
 
 	suite.Run("storage capacity exceeded returns an error", func() {
 		p := NewPhysics().(*physicsImpl)
-		p.maxMeshColliderWords = meshColliderHeaderWords
-		p.colliderWordOffset = meshColliderHeaderWords
+		p.maxMeshColliderWords = defaultMaxMeshColliders * MeshColliderDescWords
+		p.colliderWordOffset = defaultMaxMeshColliders * MeshColliderDescWords
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
-		_, err := p.RegisterMeshCollider(m, colliderIdentityMatrix())
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		_, err := p.RegisterMeshCollider(m, common.Identity4())
 		suite.Error(err)
 		suite.Contains(err.Error(), "storage buffer capacity exceeded")
 	})
@@ -224,16 +227,32 @@ func (suite *physicsImplTest) TestRegisterMeshCollider() {
 	suite.Run("successive registrations return incrementing ids", func() {
 		p := NewPhysics().(*physicsImpl)
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
-		id0, err0 := p.RegisterMeshCollider(m, colliderIdentityMatrix())
-		id1, err1 := p.RegisterMeshCollider(m, colliderIdentityMatrix())
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		id0, err0 := p.RegisterMeshCollider(m, common.Identity4())
+		id1, err1 := p.RegisterMeshCollider(m, common.Identity4())
 		suite.NoError(err0)
 		suite.NoError(err1)
 		suite.Equal(0, id0)
 		suite.Equal(1, id1)
 		suite.Equal(2, p.meshColliderCount)
 		suite.Equal(4, len(p.stagedWriteData))
-		suite.Equal(uint64(meshColliderDescWords*4), p.stagedWriteData[2].Offset)
+		suite.Equal(uint64(MeshColliderDescWords*4), p.stagedWriteData[2].Offset)
+	})
+
+	suite.Run("configured collider capacity is respected", func() {
+		p := NewPhysics(WithMaxMeshColliders(2)).(*physicsImpl)
+		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		id0, err0 := p.RegisterMeshCollider(m, common.Identity4())
+		id1, err1 := p.RegisterMeshCollider(m, common.Identity4())
+		_, err2 := p.RegisterMeshCollider(m, common.Identity4())
+		suite.NoError(err0)
+		suite.NoError(err1)
+		suite.Equal(0, id0)
+		suite.Equal(1, id1)
+		suite.Equal(2, p.meshColliderCount)
+		suite.Error(err2)
+		suite.Contains(err2.Error(), "mesh collider capacity exceeded")
 	})
 }
 
@@ -257,8 +276,8 @@ func (suite *physicsImplTest) TestMeshColliderSizes() {
 	suite.Run("valid id returns stored counts", func() {
 		p := NewPhysics().(*physicsImpl)
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
-		id, err := p.RegisterMeshCollider(m, colliderIdentityMatrix())
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		id, err := p.RegisterMeshCollider(m, common.Identity4())
 		suite.NoError(err)
 		tri, nodes, ok := p.MeshColliderSizes(id)
 		suite.True(ok)
@@ -271,5 +290,58 @@ func (suite *physicsImplTest) TestMaxMeshColliderWords() {
 	suite.Run("returns the default capacity", func() {
 		p := NewPhysics().(*physicsImpl)
 		suite.Equal(1<<20, p.MaxMeshColliderWords())
+	})
+}
+
+func (suite *physicsImplTest) TestMaxMeshColliders() {
+	suite.Run("returns the default capacity", func() {
+		p := NewPhysics().(*physicsImpl)
+		suite.Equal(defaultMaxMeshColliders, p.MaxMeshColliders())
+	})
+
+	suite.Run("returns the configured capacity", func() {
+		p := NewPhysics(WithMaxMeshColliders(32)).(*physicsImpl)
+		suite.Equal(32, p.MaxMeshColliders())
+	})
+}
+
+func (suite *physicsImplTest) TestSnapshot() {
+	suite.Run("exposes authored scalar settings gravity and boundaries", func() {
+		p := NewPhysics(
+			WithFixedDt(0.01),
+			WithMaxSubsteps(8),
+			WithMaxBodies(10),
+			WithMaxParticles(100),
+			WithMaxGridCells(1000),
+			WithMaxMeshColliderWords(1<<18),
+			WithMaxMeshColliders(32),
+			WithSpringCoeff(2),
+			WithDampingCoeff(0.2),
+			WithShearCoeff(0.7),
+			WithGravity([3]float32{0, -5, 0}),
+			WithBoundaryPlanes([][6]float32{{0, 1, 0, 5, -10, 10}, {0, 0, 1, 7, -5, 5}}),
+		).(*physicsImpl)
+
+		snap := p.Snapshot()
+		suite.InDelta(float32(0.01), snap["fixedDt"].(float32), 1e-6)
+		suite.Equal(8, snap["maxSubsteps"])
+		suite.Equal(10, snap["maxBodies"])
+		suite.Equal(100, snap["maxParticles"])
+		suite.Equal(1000, snap["maxGridCells"])
+		suite.Equal(1<<18, snap["maxMeshColliderWords"])
+		suite.Equal(32, snap["maxMeshColliders"])
+		suite.InDelta(float32(2), snap["springCoeff"].(float32), 1e-6)
+		suite.InDelta(float32(0.2), snap["dampingCoeff"].(float32), 1e-6)
+		suite.InDelta(float32(0.7), snap["shearCoeff"].(float32), 1e-6)
+		suite.Equal([3]float32{0, -5, 0}, snap["gravity"])
+		suite.Equal([][6]float32{{0, 1, 0, 5, -10, 10}, {0, 0, 1, 7, -5, 5}}, snap["boundaryPlanes"])
+		suite.Equal(uint32(16), snap["slotsPerCell"])
+		suite.Equal(uint32(0xFFFFFF), snap["bodyIdxMask"])
+	})
+
+	suite.Run("default boundary count produces an empty boundary slice", func() {
+		p := NewPhysics().(*physicsImpl)
+		snap := p.Snapshot()
+		suite.Empty(snap["boundaryPlanes"])
 	})
 }

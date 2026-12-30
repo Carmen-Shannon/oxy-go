@@ -158,6 +158,8 @@ The `<identity>` field in a `provider` annotation must be one of the following v
 | `AnnotationArgContactShadows`  | `"contact_shadows"`  | Screen-space contact shadow pass                |
 | `AnnotationArgAnimatorHiZ`     | `"animator_hiz"`     | Animator Hi-Z min pyramid for SSR visibility    |
 | `AnnotationArgAnimatorMaxHiZ`  | `"animator_max_hiz"` | Animator MAX Hi-Z pyramid for occlusion culling |
+| `AnnotationArgTAA`             | `"taa"`              | TAA resolve pass                                  |
+| `AnnotationArgTAASharpen`      | `"taa_sharpen"`      | CAS (Contrast Adaptive Sharpening) post-TAA pass  |
 
 ### Binding Roles
 
@@ -187,6 +189,15 @@ The optional `[binding_role]` field in a `provider` annotation may be one of:
 | `AnnotationArgContactShadowTexture`     | `"contact_shadow_texture"`     | Contact shadow output texture                      |
 | `AnnotationArgContactShadowSampler`     | `"contact_shadow_sampler"`     | Contact shadow sampler                             |
 | `AnnotationArgMaterialParams`           | `"material_params"`            | Per-material scalar parameter buffer               |
+| `AnnotationArgFluidSurfaceGradients`    | `"fluid_surface_gradients"`    | Fluid surface gradient storage buffer binding      |
+| `AnnotationArgFluidSurfaceParams`       | `"fluid_surface_params"`       | Fluid surface rendering parameters binding         |
+| `AnnotationArgTAAHDRTexture`            | `"taa_hdr_texture"`            | TAA current-frame HDR texture binding              |
+| `AnnotationArgTAAHistoryTexture`        | `"taa_history_texture"`        | TAA history accumulation texture binding           |
+| `AnnotationArgTAADepth`                 | `"taa_depth"`                  | TAA G-Buffer depth texture binding (reprojection)  |
+| `AnnotationArgTAAResolved`              | `"taa_resolved"`               | TAA resolved output storage texture binding        |
+| `AnnotationArgTAASampler`               | `"taa_sampler"`                | TAA linear sampler binding                         |
+| `AnnotationArgTAASharpenInput`          | `"taa_sharpen_input"`          | CAS input (TAA resolved) texture binding           |
+| `AnnotationArgTAASharpenOutput`         | `"taa_sharpen_output"`         | CAS sharpened storage texture output binding       |
 
 ### Struct Registry
 
@@ -218,16 +229,27 @@ The pre-processor maps annotation argument keys to embedded WGSL sources from GP
 | `physics_grid`            | `GridCell`              | `physics`      |
 | `physics_globals`         | `PhysicsGlobals`        | `physics`      |
 | `physics_grid_params`     | `GridParams`            | `physics`      |
+| `physics_body_props`      | `BodyProps`             | `physics`      | Per-body material properties (bounce, friction, rolling resistance) |
+| `fluid_particle`          | `FluidParticle`         | `fluid`        | PBF particle data                                  |
+| `fluid_globals`           | `FluidGlobals`          | `fluid`        | Fluid simulation uniform parameters                |
+| `fluid_grid_params`       | `FluidGridParams`       | `fluid`        | GPU-writable fluid grid origin and dimensions      |
+| `fluid_sdf_params`        | `FluidSDFParams`        | `fluid`        | Baked static SDF grid parameters                   |
+| `fluid_heightmap_params`  | `FluidHeightmapParams`  | `fluid`        | Heightmap grid parameters                          |
+| `fluid_source`            | `FluidSource`           | `fluid`        | Single particle source definition                  |
+| `fluid_body_sdf_header`   | `FluidBodySDFHeader`    | `fluid`        | SDF fluid body data                                |
+| `fluid_surface_params`    | `FluidSurfaceParams`    | `fluid`        | Fluid surface rendering parameters                 |
+| `fluid_tuning_params`     | `FluidTuningParams`     | `fluid`        | Fluid solver tuning values                         |
 | `csm_data`                | `CSMData`               | `light`        | Dual-cascade shadow map data                   |
 | `light_shadow_entry`      | `LightShadowEntry`      | `light`        | Per-light spot/point shadow atlas entry        |
-| `gbuffer_output`          | `GBufferOutput`         | `light`        | G-Buffer MRT data written in the geometry pass |
-| `ssao_params`             | `SSAOParams`            | `light`        | SSAO compute shader parameters                 |
-| `blur_params`             | `BlurParams`            | `light`        | Bilateral blur pass parameters                 |
-| `composition_params`      | `CompositionParams`     | `light`        | Tone-mapping composition pass parameters       |
-| `ssr_params`              | `SSRParams`             | `light`        | Screen-space reflection parameters             |
+| `gbuffer_output`          | `GBufferOutput`         | `gbuffer`      | G-Buffer MRT data written in the geometry pass |
+| `ssao_params`             | `SSAOParams`            | `ssao`         | SSAO compute shader parameters                 |
+| `blur_params`             | `BlurParams`            | `ssao`         | Bilateral blur pass parameters                 |
+| `composition_params`      | `CompositionParams`     | `composition`  | Tone-mapping composition pass parameters       |
+| `ssr_params`              | `SSRParams`             | `ssr`          | Screen-space reflection parameters             |
 | `contact_shadow_params`   | `ContactShadowParams`   | `light`        | Contact shadow ray march parameters            |
-| `luminance_params`        | `LuminanceParams`       | `light`        | Luminance compute shader parameters            |
-| `bloom_params`            | `BloomParams`           | `light`        | Bloom downsample compute shader parameters     |
+| `luminance_params`        | `LuminanceParams`       | `composition`  | Luminance compute shader parameters            |
+| `bloom_params`            | `BloomParams`           | `composition`  | Bloom downsample compute shader parameters     |
+| `taa_params`              | `TAAParams`             | `taa`          | Temporal anti-aliasing parameters              |
 
 ---
 

@@ -5,23 +5,31 @@ import (
 	"errors"
 	"math"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
 const (
-	staticVertexStride  = 64
-	skinnedVertexStride = 96
-)
+	// defaultMaxMeshColliders is the default capacity for registered mesh colliders.
+	defaultMaxMeshColliders = 16
 
-const (
-	maxMeshColliders        = 16
-	meshColliderDescWords   = 8
-	meshColliderHeaderWords = maxMeshColliders * meshColliderDescWords // 128
-	bvhNodeWords            = 8
-	meshTriangleWords       = 12
-	meshColliderFlagStatic  = 1
-	meshColliderFlagSkinned = 2
-	meshVertexSkinWords     = 12
+	// MeshColliderDescWords is the collider descriptor stride in u32 words. Injected into collision-reaction.wgsl, mesh-collider-skin.wgsl, and mesh-collider-refit.wgsl as MESH_COLLIDER_DESC_WORDS (injection key mesh_collider_desc_words).
+	MeshColliderDescWords = 8
+
+	// BVHNodeWords is the BVH node stride in u32 words. Injected into collision-reaction.wgsl and mesh-collider-refit.wgsl as BVH_NODE_WORDS (injection key bvh_node_words). Child0 and Child1 sit at +3 and +7.
+	BVHNodeWords = 8
+
+	// MeshTriangleWords is the triangle record stride in u32 words. Injected into collision-reaction.wgsl, mesh-collider-refit.wgsl, and mesh-collider-skin.wgsl as MESH_TRIANGLE_WORDS (injection key mesh_triangle_words).
+	MeshTriangleWords = 12
+
+	// MeshColliderFlagStatic is the flag bit for static mesh colliders. Injected into collision-reaction.wgsl as FLAG_MESH_COLLIDER_STATIC (injection key flag_mesh_collider_static). The (flags & 3u) test now reads (flags & (FLAG_MESH_COLLIDER_STATIC | FLAG_MESH_COLLIDER_SKINNED)).
+	MeshColliderFlagStatic = 1
+
+	// MeshColliderFlagSkinned is the flag bit for skinned mesh colliders. Injected into collision-reaction.wgsl, mesh-collider-skin.wgsl, and mesh-collider-refit.wgsl as FLAG_MESH_COLLIDER_SKINNED (injection key flag_mesh_collider_skinned). The (flags & 2u) test now reads (flags & FLAG_MESH_COLLIDER_SKINNED).
+	MeshColliderFlagSkinned = 2
+
+	// MeshVertexSkinWords is the per-vertex skin record stride in u32 words. Injected into mesh-collider-skin.wgsl as MESH_VERTEX_SKIN_WORDS (injection key mesh_vertex_skin_words).
+	MeshVertexSkinWords = 12
 )
 
 // meshColliderVertex is a decoded vertex used by mesh collision.
@@ -88,9 +96,9 @@ func buildMeshCollider(mdl model.Model, modelMatrix *[16]float32) (*meshCollider
 	}
 
 	skinned := mdl.Skinned()
-	stride := staticVertexStride
+	stride := model.StaticVertexStride
 	if skinned {
-		stride = skinnedVertexStride
+		stride = model.SkinnedVertexStride
 	}
 	if len(vertexData)%stride != 0 {
 		return nil, errors.New("physics: mesh collider vertex data length is not a multiple of the vertex stride")
@@ -127,13 +135,13 @@ func buildMeshCollider(mdl model.Model, modelMatrix *[16]float32) (*meshCollider
 		vertices[i] = v
 	}
 
-	matrix := colliderIdentityMatrix()
+	matrix := common.Identity4()
 	if modelMatrix != nil {
 		matrix = *modelMatrix
 	}
 	if !skinned && !colliderIsIdentityMatrix(&matrix) {
 		for i := range vertices {
-			vertices[i].Position = colliderTransformPoint(&matrix, vertices[i].Position)
+			vertices[i].Position = common.TransformPoint(matrix[:], vertices[i].Position)
 		}
 	}
 
@@ -151,10 +159,10 @@ func buildMeshCollider(mdl model.Model, modelMatrix *[16]float32) (*meshCollider
 		p0 := vertices[i0].Position
 		p1 := vertices[i1].Position
 		p2 := vertices[i2].Position
-		e1 := bvhVec3Sub(p1, p0)
-		e2 := bvhVec3Sub(p2, p0)
-		cross := bvhVec3Cross(e1, e2)
-		if bvhVec3Dot(cross, cross) <= 1e-12 {
+		e1 := common.Sub3(p1, p0)
+		e2 := common.Sub3(p2, p0)
+		cross := common.Cross3(e1, e2)
+		if common.Dot3(cross, cross) <= 1e-12 {
 			continue
 		}
 
@@ -181,19 +189,6 @@ func buildMeshCollider(mdl model.Model, modelMatrix *[16]float32) (*meshCollider
 	}, nil
 }
 
-// colliderIdentityMatrix returns a column-major 4x4 identity matrix.
-//
-// Returns:
-//   - [16]float32: the identity matrix.
-func colliderIdentityMatrix() [16]float32 {
-	return [16]float32{
-		1, 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, 1, 0,
-		0, 0, 0, 1,
-	}
-}
-
 // colliderIsIdentityMatrix reports whether the matrix is a 4x4 identity matrix.
 //
 // Parameters:
@@ -206,22 +201,6 @@ func colliderIsIdentityMatrix(m *[16]float32) bool {
 		m[4] == 0 && m[5] == 1 && m[6] == 0 && m[7] == 0 &&
 		m[8] == 0 && m[9] == 0 && m[10] == 1 && m[11] == 0 &&
 		m[12] == 0 && m[13] == 0 && m[14] == 0 && m[15] == 1
-}
-
-// colliderTransformPoint transforms a point by a column-major 4x4 matrix.
-//
-// Parameters:
-//   - m: the column-major transform matrix.
-//   - p: the point to transform.
-//
-// Returns:
-//   - [3]float32: the transformed point.
-func colliderTransformPoint(m *[16]float32, p [3]float32) [3]float32 {
-	return [3]float32{
-		m[0]*p[0] + m[4]*p[1] + m[8]*p[2] + m[12],
-		m[1]*p[0] + m[5]*p[1] + m[9]*p[2] + m[13],
-		m[2]*p[0] + m[6]*p[1] + m[10]*p[2] + m[14],
-	}
 }
 
 // packStaticCollider serializes the collider's BVH nodes and reordered triangles
@@ -238,10 +217,10 @@ func colliderTransformPoint(m *[16]float32, p [3]float32) [3]float32 {
 //     node records begin.
 //
 // Returns:
-//   - [8]uint32: the 8-word collider descriptor.
+//   - [MeshColliderDescWords]uint32: the 8-word collider descriptor.
 //   - []uint32: the concatenated node and triangle words.
 //   - error: non-nil when the collider is skinned or malformed.
-func (c *meshCollider) packStaticCollider(nodeStart uint32) (descriptor [8]uint32, words []uint32, err error) {
+func (c *meshCollider) packStaticCollider(nodeStart uint32) (descriptor [MeshColliderDescWords]uint32, words []uint32, err error) {
 	if c.skinned {
 		return descriptor, nil, errors.New("physics: skinned mesh collider GPU update is not implemented yet")
 	}
@@ -257,10 +236,10 @@ func (c *meshCollider) packStaticCollider(nodeStart uint32) (descriptor [8]uint3
 
 	nodeCount := len(c.bvh.nodes)
 	triCount := len(c.bvh.order)
-	nodesWords := nodeCount * bvhNodeWords
+	nodesWords := nodeCount * BVHNodeWords
 	triStart := nodeStart + uint32(nodesWords)
 
-	words = make([]uint32, 0, nodesWords+triCount*meshTriangleWords)
+	words = make([]uint32, 0, nodesWords+triCount*MeshTriangleWords)
 
 	for _, node := range c.bvh.nodes {
 		words = append(words,
@@ -294,13 +273,13 @@ func (c *meshCollider) packStaticCollider(nodeStart uint32) (descriptor [8]uint3
 		)
 	}
 
-	descriptor = [8]uint32{
+	descriptor = [MeshColliderDescWords]uint32{
 		nodeStart,              // nodeStart
 		uint32(nodeCount),      // nodeCount
 		triStart,               // triStart
 		uint32(triCount),       // triCount
 		0,                      // rootNode
-		meshColliderFlagStatic, // flags
+		MeshColliderFlagStatic, // flags
 		0,                      // vertexStart
 		0,                      // vertexCount
 	}
@@ -324,10 +303,10 @@ func (c *meshCollider) packStaticCollider(nodeStart uint32) (descriptor [8]uint3
 //     node records begin.
 //
 // Returns:
-//   - [8]uint32: the 8-word collider descriptor.
+//   - [MeshColliderDescWords]uint32: the 8-word collider descriptor.
 //   - []uint32: the concatenated node, triangle, skin, and index words.
 //   - error: non-nil when the collider is not skinned or is malformed.
-func (c *meshCollider) packSkinnedCollider(nodeStart uint32) (descriptor [8]uint32, words []uint32, err error) {
+func (c *meshCollider) packSkinnedCollider(nodeStart uint32) (descriptor [MeshColliderDescWords]uint32, words []uint32, err error) {
 	if !c.skinned {
 		return descriptor, nil, errors.New("physics: static mesh collider cannot be packed as skinned")
 	}
@@ -350,12 +329,12 @@ func (c *meshCollider) packSkinnedCollider(nodeStart uint32) (descriptor [8]uint
 	nodeCount := len(c.bvh.nodes)
 	triCount := len(c.bvh.order)
 	vertexCount := len(c.vertices)
-	nodesWords := nodeCount * bvhNodeWords
+	nodesWords := nodeCount * BVHNodeWords
 	triStart := nodeStart + uint32(nodesWords)
-	prevTriStart := triStart + uint32(triCount)*meshTriangleWords
-	vertexStart := prevTriStart + uint32(triCount)*meshTriangleWords
+	prevTriStart := triStart + uint32(triCount)*MeshTriangleWords
+	vertexStart := prevTriStart + uint32(triCount)*MeshTriangleWords
 
-	words = make([]uint32, 0, nodesWords+2*triCount*meshTriangleWords+vertexCount*meshVertexSkinWords+triCount*3)
+	words = make([]uint32, 0, nodesWords+2*triCount*MeshTriangleWords+vertexCount*MeshVertexSkinWords+triCount*3)
 
 	for _, node := range c.bvh.nodes {
 		words = append(words,
@@ -375,9 +354,9 @@ func (c *meshCollider) packSkinnedCollider(nodeStart uint32) (descriptor [8]uint
 		v0 := c.vertices[c.indices[base]]
 		v1 := c.vertices[c.indices[base+1]]
 		v2 := c.vertices[c.indices[base+2]]
-		w0 := colliderTransformPoint(&c.modelMatrix, v0.Position)
-		w1 := colliderTransformPoint(&c.modelMatrix, v1.Position)
-		w2 := colliderTransformPoint(&c.modelMatrix, v2.Position)
+		w0 := common.TransformPoint(c.modelMatrix[:], v0.Position)
+		w1 := common.TransformPoint(c.modelMatrix[:], v1.Position)
+		w2 := common.TransformPoint(c.modelMatrix[:], v2.Position)
 		words = append(words,
 			math.Float32bits(w0[0]),
 			math.Float32bits(w0[1]),
@@ -425,13 +404,13 @@ func (c *meshCollider) packSkinnedCollider(nodeStart uint32) (descriptor [8]uint
 		)
 	}
 
-	descriptor = [8]uint32{
+	descriptor = [MeshColliderDescWords]uint32{
 		nodeStart,               // nodeStart
 		uint32(nodeCount),       // nodeCount
 		triStart,                // triStart
 		uint32(triCount),        // triCount
 		0,                       // rootNode
-		meshColliderFlagSkinned, // flags
+		MeshColliderFlagSkinned, // flags
 		vertexStart,             // vertexStart
 		uint32(vertexCount),     // vertexCount
 	}

@@ -30,9 +30,10 @@ func (e *engine) startRenderProducer() {
 				return
 			}
 
-			if e.renderFrameLimit > 0 {
+			limit := time.Duration(e.renderFrameLimit.Load())
+			if limit > 0 {
 				elapsed := time.Since(frameStart)
-				if remaining := e.renderFrameLimit - elapsed; remaining > 0 {
+				if remaining := limit - elapsed; remaining > 0 {
 					timer := time.NewTimer(remaining)
 					select {
 					case <-e.quitChannel:

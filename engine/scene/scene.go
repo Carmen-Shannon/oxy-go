@@ -19,6 +19,7 @@ import (
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/camera"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
@@ -27,11 +28,13 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/animator"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/gbuffer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/composition"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssao"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssr"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/taa"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/shader"
 )
 
@@ -76,8 +79,8 @@ type Scene interface {
 	SetRenderer(r renderer.Renderer)
 
 	// SetPhysicsHandler replaces the scene's physics handler. This should be called
-	// before adding any rigid body objects. If not set, a default handler is created
-	// lazily when the first rigid body object is added.
+	// before adding any rigid body objects. If not set, objects with rigid bodies are
+	// added without physics simulation — no forces, collisions, or integration applied.
 	//
 	// Parameters:
 	//   - ph: the pre-configured Physics instance
@@ -94,6 +97,15 @@ type Scene interface {
 	// Returns:
 	//   - int: count of ephemeral GameObjects currently rendered
 	CountEphemeral() int
+
+	// GameObjects returns a snapshot copy of all scene GameObjects — both
+	// persisted and ephemeral — sorted by ascending object ID. The returned
+	// slice is safe for concurrent callers; the scene lock is released before
+	// returning.
+	//
+	// Returns:
+	//   - []game_object.GameObject: the scene objects sorted by ID
+	GameObjects() []game_object.GameObject
 
 	// Add adds a GameObject to the scene. The scene's Renderer must be attached
 	// and the object must carry a Model. The scene automatically creates and manages
@@ -116,7 +128,7 @@ type Scene interface {
 	//   - uint64: the assigned object ID
 	AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeline.PipelineBuilderOption) uint64
 
-	// Get retrieves a non-ephemeral GameObject by its ID.
+	// Get retrieves a scene object (persisted or ephemeral) by its ID.
 	// Returns nil if not found.
 	//
 	// Parameters:
@@ -126,8 +138,24 @@ type Scene interface {
 	//   - game_object.GameObject: the object or nil
 	Get(id uint64) game_object.GameObject
 
-	// RemoveGameObject removes a non-ephemeral GameObject from the registry by ID
-	// and swap-removes the instance data from its animator.
+	// Snapshot returns a consistent, JSON-ready view of the scene's state,
+	// acquired under a single scene read lock. It composes the Snapshot maps of
+	// the scene's camera, objects (persisted and ephemeral), and lights, and
+	// includes scene settings (current and initial screen size, LOD settings,
+	// shader injections, and compute/GPU budgets) plus the lighting, G-buffer,
+	// post-processing, physics, fluid, and fluid-field handler configurations
+	// when those handlers are attached and expose a Snapshot method, and the
+	// renderer's Snapshot when a renderer exposing that method is attached. Each
+	// light snapshot includes a hasAttachedObject flag marking whether the light
+	// is attached to a game object. Only plain value types are used — no internal
+	// pointers are exposed.
+	//
+	// Returns:
+	//   - map[string]any: the JSON-ready scene snapshot map
+	Snapshot() map[string]any
+
+	// RemoveGameObject removes a scene object (persisted or ephemeral) by ID and
+	// swap-removes the instance data from its animator.
 	//
 	// Parameters:
 	//   - id: the object's unique ID
@@ -350,6 +378,14 @@ type Scene interface {
 	//   - physics.Physics: the scene's physics handler
 	PhysicsHandler() physics.Physics
 
+	// CollisionHandler returns the scene's optional bounding-shape handler,
+	// which computes CPU-side overlap events between registered bounding shapes.
+	// It is nil unless configured via WithCollisionHandler.
+	//
+	// Returns:
+	//   - collision.Collision: the scene's collision handler, or nil when not configured
+	CollisionHandler() collision.Collision
+
 	// SetFluidHandler attaches the fluid handler that drives the GPU-side
 	// position-based fluid (PBF) solver. GPU resources are initialized lazily on
 	// the first PrepareCompute after the handler is attached.
@@ -364,24 +400,182 @@ type Scene interface {
 	// Returns:
 	//   - fluid.Fluid: the scene's fluid handler
 	FluidHandler() fluid.Fluid
+
+	// FluidFieldHandler returns the scene's far-field fluid field handler,
+	// which manages the GPU-side shallow-water simulation state.
+	//
+	// Returns:
+	//   - fluid.FluidField: the scene's fluid field handler
+	FluidFieldHandler() fluid.FluidField
+
+	// LightingHandler returns the scene's lighting handler, which manages the
+	// light list, shadow mapping, and Forward+ culling state.
+	//
+	// Returns:
+	//   - light.LightingHandler: the scene's lighting handler
+	LightingHandler() light.LightingHandler
+
+	// GBufferHandler returns the scene's G-buffer handler, which manages the
+	// G-buffer MRT render pass resources.
+	//
+	// Returns:
+	//   - gbuffer.Handler: the scene's G-buffer handler
+	GBufferHandler() gbuffer.Handler
+
+	// SSAOHandler returns the scene's SSAO handler, which manages the
+	// screen-space ambient occlusion compute resources.
+	//
+	// Returns:
+	//   - ssao.Handler: the scene's SSAO handler
+	SSAOHandler() ssao.Handler
+
+	// CompositionHandler returns the scene's composition handler, which manages
+	// tone mapping, bloom, and final LDR output resources.
+	//
+	// Returns:
+	//   - composition.Handler: the scene's composition handler
+	CompositionHandler() composition.Handler
+
+	// SSRHandler returns the scene's SSR handler, which manages the
+	// screen-space reflection compute resources.
+	//
+	// Returns:
+	//   - ssr.Handler: the scene's SSR handler
+	SSRHandler() ssr.Handler
+
+	// TAAHandler returns the scene's TAA handler, which manages the temporal
+	// anti-aliasing resolve resources.
+	//
+	// Returns:
+	//   - taa.Handler: the scene's TAA handler
+	TAAHandler() taa.Handler
+
+	// ComputeWorkers returns the configured number of goroutines used by the
+	// scene's parallel CPU prep phase.
+	//
+	// Returns:
+	//   - int: the configured compute worker count
+	ComputeWorkers() int
+
+	// MaxBonesGPU returns the maximum number of bones the scene's shaders are
+	// compiled to support on the GPU.
+	//
+	// Returns:
+	//   - uint64: the maximum GPU bone count
+	MaxBonesGPU() uint64
+
+	// LODEnabled returns whether level-of-detail selection is enabled for the
+	// scene's animators.
+	//
+	// Returns:
+	//   - bool: true if LOD selection is enabled
+	LODEnabled() bool
+
+	// LODDistances returns the two LOD transition distances.
+	//
+	// Returns:
+	//   - lod1: the first LOD transition distance
+	//   - lod2: the second LOD transition distance
+	LODDistances() (lod1, lod2 float32)
+
+	// LODShadowBias returns the LOD selection bias applied when rendering shadow
+	// passes.
+	//
+	// Returns:
+	//   - int: the LOD shadow bias
+	LODShadowBias() int
+
+	// ScreenSize returns the scene's current screen dimensions.
+	//
+	// Returns:
+	//   - width: the current screen width in pixels
+	//   - height: the current screen height in pixels
+	ScreenSize() (width, height int)
+
+	// InitialScreenSize returns the scene's initial screen dimensions.
+	//
+	// Returns:
+	//   - width: the initial screen width in pixels
+	//   - height: the initial screen height in pixels
+	InitialScreenSize() (width, height int)
+
+	// ShaderInjections returns a copy of the scene's shader preprocessor
+	// injections. The returned map is safe for the caller to mutate and never
+	// exposes the scene's internal map.
+	//
+	// Returns:
+	//   - map[string]string: a copy of the shader injection map
+	ShaderInjections() map[string]string
 }
 
 var _ Scene = &scene{}
 
-func (s *scene) Name() string                         { return s.name }
-func (s *scene) SetName(name string)                  { s.name = name }
-func (s *scene) Lifecycle() lifecycle.Lifecycle       { return s.lc }
-func (s *scene) Camera() camera.Camera                { return s.cam }
-func (s *scene) SetCamera(cam camera.Camera)          { s.cam = cam }
-func (s *scene) Renderer() renderer.Renderer          { return s.r }
-func (s *scene) SetRenderer(r renderer.Renderer)      { s.r = r }
-func (s *scene) PhysicsHandler() physics.Physics      { return s.physicsHandler }
-func (s *scene) FluidHandler() fluid.Fluid            { return s.fluidHandler }
-func (s *scene) CullingDisabled() bool                { return s.cullingDisabled }
-func (s *scene) SetCullingDisabled(disabled bool)     { s.cullingDisabled = disabled }
-func (s *scene) AmbientColor() [3]float32             { return s.lightHandler.AmbientColor() }
-func (s *scene) SetAmbientColor(color [3]float32)     { s.lightHandler.SetAmbientColor(color) }
-func (s *scene) Get(id uint64) game_object.GameObject { return s.registry[id] }
+func (s *scene) Name() string                          { return s.name }
+func (s *scene) SetName(name string)                   { s.name = name }
+func (s *scene) Lifecycle() lifecycle.Lifecycle        { return s.lc }
+func (s *scene) Camera() camera.Camera                 { return s.cam }
+func (s *scene) SetCamera(cam camera.Camera)           { s.cam = cam }
+func (s *scene) Renderer() renderer.Renderer           { return s.r }
+func (s *scene) SetRenderer(r renderer.Renderer)       { s.r = r }
+func (s *scene) PhysicsHandler() physics.Physics       { return s.physicsHandler }
+func (s *scene) CollisionHandler() collision.Collision { return s.collisionHandler }
+func (s *scene) FluidHandler() fluid.Fluid             { return s.fluidHandler }
+func (s *scene) FluidFieldHandler() fluid.FluidField {
+	return s.fluidFieldHandler
+}
+func (s *scene) LightingHandler() light.LightingHandler  { return s.lightHandler }
+func (s *scene) GBufferHandler() gbuffer.Handler         { return s.gBufferHandler }
+func (s *scene) SSAOHandler() ssao.Handler               { return s.ssaoHandler }
+func (s *scene) CompositionHandler() composition.Handler { return s.compositionHandler }
+func (s *scene) SSRHandler() ssr.Handler                 { return s.ssrHandler }
+func (s *scene) TAAHandler() taa.Handler                 { return s.taaHandler }
+func (s *scene) ComputeWorkers() int                     { return s.computeWorkers }
+func (s *scene) MaxBonesGPU() uint64                     { return s.maxBonesGPU }
+func (s *scene) LODEnabled() bool                        { return s.lodEnabled }
+func (s *scene) LODDistances() (lod1, lod2 float32)      { return s.lod1Distance, s.lod2Distance }
+func (s *scene) LODShadowBias() int                      { return s.lodShadowBias }
+func (s *scene) ScreenSize() (width, height int)         { return s.screenWidth, s.screenHeight }
+func (s *scene) InitialScreenSize() (width, height int) {
+	return s.initialScreenWidth, s.initialScreenHeight
+}
+
+func (s *scene) ShaderInjections() map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.injections == nil {
+		return map[string]string{}
+	}
+	injections := make(map[string]string, len(s.injections))
+	for k, v := range s.injections {
+		injections[k] = v
+	}
+	return injections
+}
+func (s *scene) CullingDisabled() bool            { return s.cullingDisabled }
+func (s *scene) SetCullingDisabled(disabled bool) { s.cullingDisabled = disabled }
+func (s *scene) AmbientColor() [3]float32         { return s.lightHandler.AmbientColor() }
+func (s *scene) SetAmbientColor(color [3]float32) { s.lightHandler.SetAmbientColor(color) }
+func (s *scene) Get(id uint64) game_object.GameObject {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.objectByIDLocked(id)
+}
+
+// objectByIDLocked returns the scene object with the given ID, checking the
+// persisted registry first and then the ephemeral registry. The caller must
+// hold s.mu (read or write).
+//
+// Parameters:
+//   - id: the object's unique ID
+//
+// Returns:
+//   - game_object.GameObject: the object, or nil if not found
+func (s *scene) objectByIDLocked(id uint64) game_object.GameObject {
+	if obj, ok := s.registry[id]; ok {
+		return obj
+	}
+	return s.ephemeralRegistry[id]
+}
 
 func (s *scene) SetPhysicsHandler(ph physics.Physics) {
 	ph.Lifecycle().OnTransitionTo(lifecycle.LifecycleStateStarting, lifecycle.Hook(func() error {
@@ -1096,21 +1290,6 @@ type shadowTransformEntry struct {
 	scale [3]float32
 }
 
-// worldAABB transforms a model-space AABB to world space using instance
-// position and scale. Per-axis min/max swap handles negative scale correctly.
-func worldAABB(modelMin, modelMax [3]float32, pos, scale [3]float32) (wMin, wMax [3]float32) {
-	for i := range 3 {
-		lo := scale[i] * modelMin[i]
-		hi := scale[i] * modelMax[i]
-		if lo > hi {
-			lo, hi = hi, lo
-		}
-		wMin[i] = pos[i] + lo
-		wMax[i] = pos[i] + hi
-	}
-	return
-}
-
 func (s *scene) PrepareShadows() {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1521,7 +1700,7 @@ func (s *scene) PrepareShadows() {
 					visible := isPhysics
 					if !visible {
 						for _, entry := range shadowTransforms[a] {
-							wMin, wMax := worldAABB(mdlMin, mdlMax, entry.pos, entry.scale)
+							wMin, wMax := common.TransformAABB(mdlMin, mdlMax, entry.pos, entry.scale)
 							if cascadeFrustum.IntersectAABB(wMin, wMax) {
 								visible = true
 								break
@@ -1625,7 +1804,7 @@ func (s *scene) PrepareShadows() {
 							if dist > lRange+boundR*maxS {
 								continue
 							}
-							wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
+							wMin, wMax := common.TransformAABB(mdlMin, mdlMax, iPos, iScale)
 							if spotFrustum.IntersectAABB(wMin, wMax) {
 								visible = true
 								break
@@ -1711,7 +1890,7 @@ func (s *scene) PrepareShadows() {
 							if dist > rng+boundR*maxS {
 								continue
 							}
-							wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
+							wMin, wMax := common.TransformAABB(mdlMin, mdlMax, iPos, iScale)
 							if faceFrustum.IntersectAABB(wMin, wMax) {
 								faceHasGeometry = true
 								break outerScan
@@ -1777,7 +1956,7 @@ func (s *scene) PrepareShadows() {
 								if dist > rng+boundR*maxS {
 									continue
 								}
-								wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
+								wMin, wMax := common.TransformAABB(mdlMin, mdlMax, iPos, iScale)
 								if faceFrustum.IntersectAABB(wMin, wMax) {
 									visible = true
 									break
@@ -1994,8 +2173,14 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 	}
 	s.instanceLookup[anim][idx] = obj.ID()
 
-	// Persist non-ephemeral objects in the registry
-	if !obj.Ephemeral() {
+	// Track the object by ID. Ephemeral objects live in the ephemeral registry;
+	// non-ephemeral objects are persisted in the main registry.
+	if obj.Ephemeral() {
+		if s.ephemeralRegistry == nil {
+			s.ephemeralRegistry = make(map[uint64]game_object.GameObject)
+		}
+		s.ephemeralRegistry[obj.ID()] = obj
+	} else {
 		s.registry[obj.ID()] = obj
 	}
 
@@ -2088,13 +2273,17 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 func (s *scene) RemoveGameObject(id uint64) {
 	s.mu.Lock()
 
-	obj, exists := s.registry[id]
-	if !exists {
+	obj := s.objectByIDLocked(id)
+	if obj == nil {
 		s.mu.Unlock()
 		return
 	}
 
-	delete(s.registry, id)
+	if _, exists := s.registry[id]; exists {
+		delete(s.registry, id)
+	} else {
+		delete(s.ephemeralRegistry, id)
+	}
 
 	// Remove attached light from scene tracking lists
 	if l := obj.Light(); l != nil {
@@ -2129,7 +2318,7 @@ func (s *scene) RemoveGameObject(id uint64) {
 				// the entire registry.
 				if lut := s.instanceLookup[anim]; lut != nil {
 					if swappedObjID, ok := lut[swappedFrom]; ok {
-						if o, exists := s.registry[swappedObjID]; exists {
+						if o := s.objectByIDLocked(swappedObjID); o != nil {
 							o.SetAnimatorInstanceID(removedIdx)
 							s.patchSyncMapEntry(anim, o.ID(), uint32(removedIdx))
 						}
@@ -3121,6 +3310,27 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 				ph.ClearReadbackPending()
 			}
 
+			// Always-on collision events: decode the previous frame's contact
+			// readback into CollisionEvents. Only the emitted records are read
+			// back (not the full capacity) to avoid a large per-frame allocation.
+			if s.collisionReadbackPending {
+				if staging := ph.CollisionStagingBuffer(); staging != nil {
+					header, err := s.r.ReadMappedBuffer(staging, 0, 16)
+					if err == nil && len(header) >= 4 {
+						count := binary.LittleEndian.Uint32(header[0:4])
+						if count > uint32(ph.CollisionRecordCapacity()) {
+							count = uint32(ph.CollisionRecordCapacity())
+						}
+						readSize := 16 + uint64(count)*uint64((&physics.GPUContact{}).Size())
+						data, err := s.r.ReadMappedBuffer(staging, 0, readSize)
+						if err == nil {
+							ph.ProcessCollisionReadback(data)
+						}
+					}
+				}
+				s.collisionReadbackPending = false
+			}
+
 			// Collect staged writes (body registrations, removals, force drains).
 			// PrepareStep MUST be called first so that force drains from ApplyForce()
 			// are staged into the same write batch as body registrations. Without this,
@@ -3160,6 +3370,15 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 					Binding:  3,
 					Offset:   0,
 					Data:     globalsData,
+				})
+
+				// Reset the per-frame contact counter before the substeps dispatch
+				// so the collision shader starts emitting records at slot 0.
+				physWrites = append(physWrites, bind_group_provider.BufferWrite{
+					Provider: ph.Buffers(),
+					Binding:  9,
+					Offset:   0,
+					Data:     make([]byte, 4),
 				})
 
 				if len(physWrites) > 0 {
@@ -3249,6 +3468,17 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 						s.r.CopyBufferToBuffer(ph.Buffers().Buffer(0), staging, 0, 0, copySize)
 					}
 				}
+
+				// Always-on collision readback: copy the contact counter (16-byte
+				// header) and the record buffer into the collision staging buffer.
+				// The next frame maps the header first and then only the emitted
+				// records.
+				if staging := ph.CollisionStagingBuffer(); staging != nil {
+					recordBytes := uint64(ph.CollisionRecordCapacity()) * uint64((&physics.GPUContact{}).Size())
+					s.r.CopyBufferToBuffer(ph.Buffers().Buffer(9), staging, 0, 0, 16)
+					s.r.CopyBufferToBuffer(ph.Buffers().Buffer(10), staging, 0, 16, recordBytes)
+					s.collisionReadbackPending = true
+				}
 			} else if len(physWrites) > 0 {
 				// No substeps this frame (accumulator hasn't reached fixedDt yet),
 				// but we still need to flush registration/removal writes.
@@ -3297,6 +3527,20 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 			// buffers synchronized from current physics body transforms.
 			dispatchPhysicsSync(bodyCount)
 		}
+	}
+
+	// Resolve bounding shapes and compute this frame's overlap pairs. This
+	// runs every frame regardless of physics state, and uses the lock-free
+	// accessor because PrepareCompute already holds s.mu.RLock().
+	if s.collisionHandler != nil {
+		s.collisionHandler.Prepare(func(id uint64) (collision.Transform, bool) {
+			obj := s.objectByIDLocked(id)
+			if obj == nil {
+				return collision.Transform{}, false
+			}
+			pos, scale, rot, _ := obj.TransformData()
+			return collision.Transform{Position: pos, Rotation: rot, Scale: scale}, true
+		})
 	}
 
 	// Fluid PBF dispatch runs after the rigid-body physics block and before the

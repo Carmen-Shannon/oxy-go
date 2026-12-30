@@ -79,8 +79,8 @@ func WithMaxGridCells(maxGridCells int) PhysicsBuilderOption {
 }
 
 // WithMaxMeshColliderWords sets the capacity of the mesh collider storage buffer in
-// uint32 words. Values <= 0 are ignored, and any positive value below the header
-// minimum (meshColliderHeaderWords) is clamped up to that minimum.
+// uint32 words. Values <= 0 are ignored, and any positive value below the collider
+// header minimum (maxMeshColliders * MeshColliderDescWords) is clamped up to that minimum.
 //
 // Parameters:
 //   - words: maximum collider buffer capacity in uint32 words
@@ -92,10 +92,47 @@ func WithMaxMeshColliderWords(words int) PhysicsBuilderOption {
 		if words <= 0 {
 			return
 		}
-		if words < meshColliderHeaderWords {
-			words = meshColliderHeaderWords
+		headerWords := p.maxMeshColliders * MeshColliderDescWords
+		if words < headerWords {
+			words = headerWords
 		}
 		p.maxMeshColliderWords = words
+	}
+}
+
+// WithMaxMeshColliders sets the maximum number of mesh colliders the physics system can hold.
+// This determines the size of the mesh collider descriptor header in the collider storage
+// buffer. Values <= 0 are ignored and the default is kept.
+//
+// Parameters:
+//   - n: maximum mesh collider count
+//
+// Returns:
+//   - PhysicsBuilderOption: a function that applies the max mesh colliders option to a physicsImpl
+func WithMaxMeshColliders(n int) PhysicsBuilderOption {
+	return func(p *physicsImpl) {
+		if n <= 0 {
+			return
+		}
+		p.maxMeshColliders = n
+	}
+}
+
+// WithCollisionRecordCapacity sets the maximum number of GPU contact records
+// emitted per frame and the size of the matching staging readback buffer.
+// Values <= 0 are ignored and the default (65536) is kept.
+//
+// Parameters:
+//   - n: maximum contact record count per frame
+//
+// Returns:
+//   - PhysicsBuilderOption: a function that applies the collision record capacity option to a physicsImpl
+func WithCollisionRecordCapacity(n int) PhysicsBuilderOption {
+	return func(p *physicsImpl) {
+		if n <= 0 {
+			return
+		}
+		p.collisionRecordCapacity = n
 	}
 }
 
@@ -178,8 +215,10 @@ func WithBoundaryPlanes(planes [][6]float32) PhysicsBuilderOption {
 	}
 }
 
-// NewPhysics creates a new Physics instance with sensible defaults. The returned
-// system starts disabled and becomes active upon the first RegisterBody call.
+// NewPhysics creates a new Physics instance with sensible defaults. There is no
+// enabled state: the instance owns a lifecycle.Lifecycle that starts in the
+// Registered state and is promoted by the Scene to Starting, then Running, after
+// the first body is registered via RegisterBody.
 // Use PhysicsBuilderOption values to override default configuration.
 //
 // Parameters:
@@ -215,13 +254,20 @@ func NewPhysics(options ...PhysicsBuilderOption) Physics {
 		slotsPerCell: 16,
 		bodyIdxMask:  0xFFFFFF,
 
+		maxMeshColliders:     defaultMaxMeshColliders,
 		maxMeshColliderWords: 1 << 20,
-		colliderWordOffset:   meshColliderHeaderWords,
+
+		collisionRecordCapacity: 65536,
 
 		lc: lifecycle.NewLifecycle(),
 	}
 	for _, opt := range options {
 		opt(r)
 	}
+	headerWords := r.maxMeshColliders * MeshColliderDescWords
+	if r.maxMeshColliderWords < headerWords {
+		r.maxMeshColliderWords = headerWords
+	}
+	r.colliderWordOffset = headerWords
 	return r
 }

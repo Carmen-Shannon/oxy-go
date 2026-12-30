@@ -15,7 +15,8 @@ type queue[T command.Command] struct {
 	asyncLC  lifecycle.Lifecycle
 	linearLC lifecycle.Lifecycle
 
-	ctx        context.Context
-	asyncOnce  sync.Once
-	linearOnce sync.Once
+	errHandler func(T, error)
+
+	ctx       context.Context
+	startOnce sync.Once
 }

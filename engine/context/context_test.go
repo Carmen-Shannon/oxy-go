@@ -1,7 +1,10 @@
 package context_test
 
 import (
+	"strconv"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
@@ -43,6 +46,38 @@ func (suite *contextTest) TestNewContext() {
 	})
 }
 
+func (suite *contextTest) TestWithScenes() {
+	suite.Run("should not alias the input map", func() {
+		mockScene0 := scene_mocks.NewMockScene(suite.T())
+		mockScene1 := scene_mocks.NewMockScene(suite.T())
+		mockScene2 := scene_mocks.NewMockScene(suite.T())
+
+		original := map[int]scene.Scene{
+			0: mockScene0,
+			1: mockScene1,
+		}
+		ctx := context.NewContext(context.WithScenes(original))
+
+		original[0] = mockScene2
+		delete(original, 1)
+		original[2] = mockScene2
+
+		scenes := ctx.Scenes()
+		suite.Equal(2, len(scenes))
+		suite.Equal(mockScene0, scenes[0])
+		suite.Equal(mockScene1, scenes[1])
+		_, exists := scenes[2]
+		suite.False(exists)
+	})
+
+	suite.Run("should produce a non-nil empty scenes map for nil input", func() {
+		ctx := context.NewContext(context.WithScenes(nil))
+		scenes := ctx.Scenes()
+		suite.NotNil(scenes)
+		suite.Empty(scenes)
+	})
+}
+
 func (suite *contextTest) TestScene() {
 	suite.Run("should return scene for existing key", func() {
 		mockScene := scene_mocks.NewMockScene(suite.T())
@@ -76,6 +111,49 @@ func (suite *contextTest) TestScenes() {
 		suite.Equal(2, len(result))
 		suite.Equal(mockScene0, result[0])
 		suite.Equal(mockScene1, result[1])
+	})
+
+	suite.Run("should return a defensive copy that does not affect the context", func() {
+		mockScene0 := scene_mocks.NewMockScene(suite.T())
+		mockScene1 := scene_mocks.NewMockScene(suite.T())
+		mockScene2 := scene_mocks.NewMockScene(suite.T())
+
+		ctx := context.NewContext(context.WithScenes(map[int]scene.Scene{
+			0: mockScene0,
+			1: mockScene1,
+		}))
+
+		copied := ctx.Scenes()
+		copied[0] = mockScene2
+		delete(copied, 1)
+		copied[2] = mockScene2
+
+		scenes := ctx.Scenes()
+		suite.Equal(2, len(scenes))
+		suite.Equal(mockScene0, scenes[0])
+		suite.Equal(mockScene1, scenes[1])
+		_, exists := scenes[2]
+		suite.False(exists)
+
+		retrieved, exists := ctx.Scene(0)
+		suite.True(exists)
+		suite.Equal(mockScene0, retrieved)
+	})
+
+	suite.Run("should return independent maps on repeated calls", func() {
+		mockScene := scene_mocks.NewMockScene(suite.T())
+		ctx := context.NewContext(context.WithScenes(map[int]scene.Scene{
+			0: mockScene,
+		}))
+
+		first := ctx.Scenes()
+		second := ctx.Scenes()
+
+		first[99] = scene_mocks.NewMockScene(suite.T())
+
+		suite.Equal(1, len(second))
+		_, exists := second[99]
+		suite.False(exists)
 	})
 }
 
@@ -149,5 +227,89 @@ func (suite *contextTest) TestSet() {
 		val, exists := ctx.Get("key")
 		suite.True(exists)
 		suite.Equal("second", val)
+	})
+}
+
+func (suite *contextTest) TestConcurrentAccess() {
+	suite.Run("should terminate without deadlock under concurrent access", func() {
+		scene0 := scene_mocks.NewMockScene(suite.T())
+		scene1 := scene_mocks.NewMockScene(suite.T())
+
+		ctx := context.NewContext(context.WithScenes(map[int]scene.Scene{
+			0: scene0,
+		}))
+
+		const workers = 8
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				key := "key-" + strconv.Itoa(id)
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						ctx.Set(key, id)
+						_, _ = ctx.Get(key)
+					}
+				}
+			}(i)
+		}
+
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						_, _ = ctx.Scene(0)
+						copied := ctx.Scenes()
+						copied[100] = scene1
+						delete(copied, 0)
+						_ = ctx.Scenes()
+					}
+				}
+			}()
+		}
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					ctx.SetScenes(map[int]scene.Scene{
+						0: scene1,
+						1: scene0,
+					})
+				}
+			}
+		}()
+
+		time.Sleep(100 * time.Millisecond)
+		close(stop)
+
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+
+		completed := false
+		select {
+		case <-done:
+			completed = true
+		case <-time.After(10 * time.Second):
+		}
+		suite.True(completed)
 	})
 }

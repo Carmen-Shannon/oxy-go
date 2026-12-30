@@ -44,8 +44,33 @@
 // there is deliberately no Oxy group annotation for it.
 @group(0) @binding(6) var<storage, read> collider_data: array<u32>;
 
+// physics_contact is a single particle-particle contact record emitted by the
+// collision shader for CPU-side scripting events. One record is written per
+// unordered body pair, deduped on the GPU via the body_i < body_j guard.
+struct physics_contact {
+    body_a: u32,
+    body_b: u32,
+    depth: f32,
+    _pad: u32,
+    point: vec3<f32>,
+    _pad2: f32,
+    normal: vec3<f32>,
+    _pad3: f32,
+};
+
+// Manual bindings for canonical physics buffers 9 (contact counter) and 10
+// (contact records). The scene maps these by the exact variable names below,
+// so there is deliberately no Oxy group annotation for them.
+@group(0) @binding(7) var<storage, read_write> contact_counter: atomic<u32>;
+@group(0) @binding(8) var<storage, read_write> contacts: array<physics_contact>;
+
 //@oxy:inject EMPTY u32 empty_sentinel
 //@oxy:inject FLAG_KINEMATIC u32 flag_kinematic
+//@oxy:inject MESH_COLLIDER_DESC_WORDS u32 mesh_collider_desc_words
+//@oxy:inject BVH_NODE_WORDS u32 bvh_node_words
+//@oxy:inject MESH_TRIANGLE_WORDS u32 mesh_triangle_words
+//@oxy:inject FLAG_MESH_COLLIDER_STATIC u32 flag_mesh_collider_static
+//@oxy:inject FLAG_MESH_COLLIDER_SKINNED u32 flag_mesh_collider_skinned
 
 // PI is used by the bounce→damping-ratio mapping (A2).
 const PI: f32 = 3.141592653589793;
@@ -299,6 +324,25 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
                     // Contact normal (points from j toward i)
                     let n = r_ij / dist;
                     let penetration = diameter - dist;
+
+                    // Emit one contact record per particle pair for CPU-side
+                    // scripting events. The pair is visited from both sides,
+                    // so only the body_i < body_j direction writes a record.
+                    if (body_i < body_j) {
+                        let slot = atomicAdd(&contact_counter, 1u);
+                        if (slot < arrayLength(&contacts)) {
+                            contacts[slot] = physics_contact(
+                                body_i,
+                                body_j,
+                                penetration,
+                                0u,
+                                (pos_i + pos_j) * 0.5,
+                                0.0,
+                                n,
+                                0.0,
+                            );
+                        }
+                    }
 
                     // Relative velocity
                     let vel_j = particles[j].velocity.xyz;
@@ -590,7 +634,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     // BVH and accumulate sphere-vs-triangle contact responses from the canonical
     // collider buffer mapped to the manual `collider_data` binding.
     for (var ci = 0u; ci < globals.mesh_collider_count; ci++) {
-        let desc_base = ci * 8u;
+        let desc_base = ci * MESH_COLLIDER_DESC_WORDS;
         let node_start = collider_data[desc_base + 0u];
         let node_count = collider_data[desc_base + 1u];
         let tri_start = collider_data[desc_base + 2u];
@@ -601,16 +645,16 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         // Both static (flag 1) and skinned (flag 2) mesh colliders participate;
         // either flag marks a valid mesh collider whose packed triangle records
         // live in the canonical collider buffer.
-        if ((flags & 3u) == 0u) { continue; }
+        if ((flags & (FLAG_MESH_COLLIDER_STATIC | FLAG_MESH_COLLIDER_SKINNED)) == 0u) { continue; }
         if (node_count == 0u || tri_count == 0u) { continue; }
-        if (!sphere_hits_collider_node(pos_i, radius, node_start + root * 8u)) {
+        if (!sphere_hits_collider_node(pos_i, radius, node_start + root * BVH_NODE_WORDS)) {
             continue;
         }
 
         // Skinned colliders interpolate between the previous and current pose;
         // static colliders keep zero surface velocity and read only the current pose.
-        let is_skinned = (flags & 2u) != 0u;
-        let prev_tri_start = tri_start + tri_count * 12u;
+        let is_skinned = (flags & FLAG_MESH_COLLIDER_SKINNED) != 0u;
+        let prev_tri_start = tri_start + tri_count * MESH_TRIANGLE_WORDS;
 
         var stack: array<u32, 32>;
         var sp = 1u;
@@ -620,7 +664,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
             sp -= 1u;
             let node_index = stack[sp];
             if (node_index >= node_count) { continue; }
-            let node_word = node_start + node_index * 8u;
+            let node_word = node_start + node_index * BVH_NODE_WORDS;
             if (!sphere_hits_collider_node(pos_i, radius, node_word)) { continue; }
 
             let child0 = collider_data[node_word + 3u];
@@ -632,7 +676,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
                 for (var ti = 0u; ti < leaf_count; ti++) {
                     let tri_index = first_tri + ti;
                     if (tri_index >= tri_count) { continue; }
-                    let tri_word = tri_start + tri_index * 12u;
+                    let tri_word = tri_start + tri_index * MESH_TRIANGLE_WORDS;
                     let v0_cur = vec3<f32>(collider_f32(tri_word + 0u), collider_f32(tri_word + 1u), collider_f32(tri_word + 2u));
                     let v1_cur = vec3<f32>(collider_f32(tri_word + 3u), collider_f32(tri_word + 4u), collider_f32(tri_word + 5u));
                     let v2_cur = vec3<f32>(collider_f32(tri_word + 6u), collider_f32(tri_word + 7u), collider_f32(tri_word + 8u));
@@ -643,7 +687,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
                     var v_tri = vec3<f32>(0.0);
 
                     if (is_skinned) {
-                        let prev_tri_word = prev_tri_start + tri_index * 12u;
+                        let prev_tri_word = prev_tri_start + tri_index * MESH_TRIANGLE_WORDS;
                         let pv0 = vec3<f32>(collider_f32(prev_tri_word + 0u), collider_f32(prev_tri_word + 1u), collider_f32(prev_tri_word + 2u));
                         let pv1 = vec3<f32>(collider_f32(prev_tri_word + 3u), collider_f32(prev_tri_word + 4u), collider_f32(prev_tri_word + 5u));
                         let pv2 = vec3<f32>(collider_f32(prev_tri_word + 6u), collider_f32(prev_tri_word + 7u), collider_f32(prev_tri_word + 8u));

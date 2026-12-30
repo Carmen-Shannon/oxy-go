@@ -7,9 +7,11 @@
 package engine
 
 import (
+	"maps"
 	"time"
 
 	"github.com/Carmen-Shannon/oxy-go/engine/command"
+	"github.com/Carmen-Shannon/oxy-go/engine/context"
 	"github.com/Carmen-Shannon/oxy-go/engine/queue"
 	"github.com/Carmen-Shannon/oxy-go/engine/scene"
 	"github.com/Carmen-Shannon/oxy-go/engine/window"
@@ -88,7 +90,8 @@ type Engine interface {
 	Run()
 
 	// Quit signals all engine goroutines to stop and shuts down the engine.
-	// This is an alternative to submitting a MessageShutdown message.
+	// It calls signalQuit(), which closes the quit channel exactly once via
+	// sync.Once and marks the engine not running, causing the loops to exit.
 	// Safe to call multiple times; subsequent calls are no-ops.
 	Quit()
 
@@ -104,43 +107,103 @@ type Engine interface {
 	// Returns:
 	//   - queue.Queue[command.Command]: the engine's command queue
 	CommandQueue() queue.Queue[command.Command]
+
+	// Snapshot returns a JSON-ready map capturing the engine's configuration and
+	// attached resources: profiling state, tick and render frame rates, the
+	// window snapshot, and snapshots of all registered scenes ordered by
+	// z-index. Channels, goroutines, profiler stats, the command queue, context,
+	// callbacks, and lifecycle/runtime state are intentionally excluded.
+	//
+	// Returns:
+	//   - map[string]any: the JSON-ready engine snapshot map
+	Snapshot() map[string]any
 }
 
 var _ Engine = &engine{}
 
-func (e *engine) Quit()                                            { e.signalQuit() }
-func (e *engine) EnableProfiler()                                  { e.profilingEnabled = true }
-func (e *engine) DisableProfiler()                                 { e.profilingEnabled = false }
-func (e *engine) SetTickCallback(callback func(deltaTime float32)) { e.tickCallback = callback }
-func (e *engine) Scene(key int) scene.Scene                        { return e.scenes[key] }
-func (e *engine) Scenes() map[int]scene.Scene                      { return e.scenes }
-func (e *engine) Window() window.Window                            { return e.window }
-func (e *engine) SubmitCommand(cmd command.Command)                { e.cmdQueue.Submit(cmd) }
-func (e *engine) CommandQueue() queue.Queue[command.Command]       { return e.cmdQueue }
+func (e *engine) Quit()            { e.signalQuit() }
+func (e *engine) EnableProfiler()  { e.profilingEnabled.Store(true) }
+func (e *engine) DisableProfiler() { e.profilingEnabled.Store(false) }
+
+func (e *engine) SetTickCallback(callback func(deltaTime float32)) {
+	if callback == nil {
+		e.tickCallback.Store(nil)
+		return
+	}
+	c := callback
+	e.tickCallback.Store(&c)
+}
+func (e *engine) Scene(key int) scene.Scene {
+	e.sceneMu.RLock()
+	defer e.sceneMu.RUnlock()
+	return e.scenes[key]
+}
+
+func (e *engine) Scenes() map[int]scene.Scene {
+	e.sceneMu.RLock()
+	defer e.sceneMu.RUnlock()
+	return maps.Clone(e.scenes)
+}
+func (e *engine) Window() window.Window                      { return e.window }
+func (e *engine) SubmitCommand(cmd command.Command)          { e.cmdQueue.Submit(cmd) }
+func (e *engine) CommandQueue() queue.Queue[command.Command] { return e.cmdQueue }
 
 func (e *engine) AddScene(key int, s scene.Scene) {
-	e.scenes[key] = s
-	e.startSceneLifecycle(s)
-	e.cmdCtx.SetScenes(e.scenes)
+	addScene := func(_ context.Context) error {
+		e.sceneMu.Lock()
+		e.scenes[key] = s
+		e.cmdCtx.SetScenes(e.scenes)
+		e.sceneMu.Unlock()
+
+		e.startSceneLifecycle(s)
+		return nil
+	}
+
+	if e.queueStarted.Load() {
+		e.SubmitCommand(command.NewCommand(command.CommandTypeLinear, command.WithCommandName("AddScene"), command.WithCommandFunc(addScene)))
+		return
+	}
+
+	_ = addScene(e.cmdCtx)
 }
 
 func (e *engine) RemoveScene(key int) {
-	s, exists := e.scenes[key]
-	if !exists || s == nil {
+	removeScene := func(_ context.Context) error {
+		e.sceneMu.RLock()
+		s := e.scenes[key]
+		e.sceneMu.RUnlock()
+
+		if s == nil {
+			return nil
+		}
+
+		if !e.shutdownSceneLifecycle(s) {
+			return nil
+		}
+
+		e.sceneMu.Lock()
+		if e.scenes[key] == s {
+			delete(e.scenes, key)
+		}
+		e.cmdCtx.SetScenes(e.scenes)
+		e.sceneMu.Unlock()
+
+		return nil
+	}
+
+	if e.queueStarted.Load() {
+		e.SubmitCommand(command.NewCommand(command.CommandTypeLinear, command.WithCommandName("RemoveScene"), command.WithCommandFunc(removeScene)))
 		return
 	}
 
-	if !e.shutdownSceneLifecycle(s) {
-		return
-	}
-
-	delete(e.scenes, key)
-	e.cmdCtx.SetScenes(e.scenes)
+	_ = removeScene(e.cmdCtx)
 }
 
 func (e *engine) Run() {
 	e.handle()
 	e.runWindowLoop()
+	e.signalQuit()
+	e.wg.Wait()
 }
 
 func (e *engine) SetTickRate(fps float64) {
@@ -149,7 +212,7 @@ func (e *engine) SetTickRate(fps float64) {
 	}
 	newRate := time.Second / time.Duration(fps)
 
-	if e.running {
+	if e.running.Load() {
 		// Send to channel for immediate update in running engine loop
 		// Non-blocking send - if channel is full, replace the pending value
 		select {
@@ -164,14 +227,14 @@ func (e *engine) SetTickRate(fps float64) {
 		}
 	} else {
 		// Engine not running, just update the field
-		e.engineTickRate = newRate
+		e.engineTickRate.Store(int64(newRate))
 	}
 }
 
 func (e *engine) SetRenderFrameLimit(fps float64) {
 	if fps <= 0 {
-		e.renderFrameLimit = 0
+		e.renderFrameLimit.Store(0)
 		return
 	}
-	e.renderFrameLimit = time.Second / time.Duration(fps)
+	e.renderFrameLimit.Store(int64(time.Second / time.Duration(fps)))
 }

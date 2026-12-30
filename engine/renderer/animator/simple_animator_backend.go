@@ -1,6 +1,7 @@
 package animator
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
@@ -534,7 +535,7 @@ func (s *simpleAnimatorBackendImpl) Flush(instanceBinding, _, _ int) uint32 {
 
 	// Sort dirty indices so we can coalesce adjacent ones into contiguous buffer writes,
 	// minimizing the number of GPU write commands while only uploading mutated data.
-	sortUint32(s.dirtyIndices)
+	slices.Sort(s.dirtyIndices)
 
 	instSize := uint64((&GPUAnimationData{}).Size())
 	count := uint32(len(s.dirtyIndices))
@@ -677,21 +678,6 @@ func (s *simpleAnimatorBackendImpl) flushRange(start, end uint32, instSize uint6
 		Offset:   offset,
 		Data:     buf,
 	})
-}
-
-// sortUint32 sorts a uint32 slice in ascending order using insertion sort.
-// For the typical dirty queue sizes (0 to a few hundred), insertion sort
-// outperforms sort.Slice due to zero allocation and low overhead.
-func sortUint32(s []uint32) {
-	for i := 1; i < len(s); i++ {
-		key := s[i]
-		j := i - 1
-		for j >= 0 && s[j] > key {
-			s[j+1] = s[j]
-			j--
-		}
-		s[j+1] = key
-	}
 }
 
 func (s *simpleAnimatorBackendImpl) Release() {

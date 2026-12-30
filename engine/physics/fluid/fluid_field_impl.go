@@ -166,3 +166,36 @@ func (f *fluidFieldImpl) stageInitialGlobals() {
 		Data:     globals.Marshal(),
 	})
 }
+
+// Snapshot returns a JSON-serializable editor view of this fluid field.
+// It exposes the grid extents, render node counts, bed/initial level,
+// surface color, and water-interaction scalars only; function closures,
+// GPU buffers, and runtime/staged/current-slice state are excluded.
+//
+// Returns:
+//   - map[string]any: a JSON-ready map of the fluid field's editable fields
+func (f *fluidFieldImpl) Snapshot() map[string]any {
+	return map[string]any{
+		"minX":              f.minX,
+		"minZ":              f.minZ,
+		"maxX":              f.maxX,
+		"maxZ":              f.maxZ,
+		"cellsX":            f.cellsX,
+		"cellsZ":            f.cellsZ,
+		"renderCellsX":      f.renderCellsX,
+		"renderCellsZ":      f.renderCellsZ,
+		"cellSizeX":         f.cellSizeX,
+		"cellSizeZ":         f.cellSizeZ,
+		"renderNodesX":      f.renderNodesX,
+		"renderNodesZ":      f.renderNodesZ,
+		"bedHeight":         f.bedHeight,
+		"initialLevel":      f.initialLevel,
+		"surfaceColor":      f.surfaceColor,
+		"gravity":           f.gravity,
+		"damping":           f.damping,
+		"wetThreshold":      f.wetThreshold,
+		"shoreFadeDepth":    f.shoreFadeDepth,
+		"hasBathymetry":     f.bathymetry != nil,
+		"hasInitialSurface": f.initialSurface != nil,
+	}
+}

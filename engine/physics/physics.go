@@ -12,10 +12,12 @@ package physics
 import (
 	"encoding/binary"
 	"math"
+	"sort"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
 	"github.com/Carmen-Shannon/oxy-go/common"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
@@ -135,6 +137,12 @@ type Physics interface {
 	// Returns:
 	//   - int: the collider buffer capacity in uint32 words.
 	MaxMeshColliderWords() int
+
+	// MaxMeshColliders returns the upper limit of registered mesh colliders.
+	//
+	// Returns:
+	//   - int: the maximum mesh collider count
+	MaxMeshColliders() int
 
 	// MeshColliderSizes returns the triangle and BVH node counts for a registered
 	// mesh collider.
@@ -273,11 +281,59 @@ type Physics interface {
 	//   - data: the raw byte slice containing bodiesCount × 160 bytes of GPUBody data
 	ProcessReadback(data []byte)
 
+	// CollisionRecordCapacity returns the maximum number of contact records the
+	// GPU contact buffer (and its staging readback) can hold per frame.
+	//
+	// Returns:
+	//   - int: the contact record capacity
+	CollisionRecordCapacity() int
+
+	// CollisionStagingBuffer returns the GPU staging buffer used for collision
+	// contact readback mapping.
+	//
+	// Returns:
+	//   - *wgpu.Buffer: the collision staging buffer, or nil if not yet created
+	CollisionStagingBuffer() *wgpu.Buffer
+
+	// SetCollisionStagingBuffer sets the GPU staging buffer used for collision
+	// contact readback mapping.
+	//
+	// Parameters:
+	//   - buf: the collision staging buffer to store
+	SetCollisionStagingBuffer(buf *wgpu.Buffer)
+
+	// ProcessCollisionReadback decodes a collision staging readback into deduped
+	// [collision.CollisionEvent] values and appends them to the pending event
+	// queue. The first 4 bytes are the record count (u32 LE) and records start
+	// at byte offset 16, each 48 bytes in GPUContact layout. Invalid records are
+	// skipped, unordered pairs are deduped keeping the maximum depth, and the
+	// result is sorted by (ObjectA, ObjectB).
+	//
+	// Parameters:
+	//   - data: the raw byte slice containing a 16-byte header followed by contact records
+	ProcessCollisionReadback(data []byte)
+
+	// TakeCollisionEvents drains and returns all pending collision events,
+	// clearing the internal queue.
+	//
+	// Returns:
+	//   - []collision.CollisionEvent: the drained collision events, or nil if none are pending
+	TakeCollisionEvents() []collision.CollisionEvent
+
 	// Lifecycle returns the Lifecycle object for managing the physics system's lifecycle events.
 	//
 	// Returns:
 	//   - lifecycle.Lifecycle: the lifecycle manager for the physics system
 	Lifecycle() lifecycle.Lifecycle
+
+	// Snapshot returns a JSON-serializable editor view of the physics system.
+	// It exposes the authored scalar settings, gravity, and boundary planes
+	// only; GPU buffers, runtime staging/readback state, body slots, and
+	// lifecycle state are excluded.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the authored physics configuration
+	Snapshot() map[string]any
 }
 
 func (p *physicsImpl) BodiesCount() int                               { return p.bodiesCount }
@@ -292,9 +348,9 @@ func (p *physicsImpl) MaxGridCells() int                              { return p
 func (p *physicsImpl) SetPipelineKey(name, key string)                { p.pipelineKeys[name] = key }
 func (p *physicsImpl) SlotsPerCell() uint32                           { return p.slotsPerCell }
 func (p *physicsImpl) BodyIdxMask() uint32                            { return p.bodyIdxMask }
-func (p *physicsImpl) RequestReadback()                               { p.readbackRequested = true }
-func (p *physicsImpl) ReadbackPending() bool                          { return p.readbackPending }
-func (p *physicsImpl) ClearReadbackPending()                          { p.readbackPending = false }
+func (p *physicsImpl) RequestReadback()                               { p.readbackRequested.Store(true) }
+func (p *physicsImpl) ReadbackPending() bool                          { return p.readbackPending.Load() }
+func (p *physicsImpl) ClearReadbackPending()                          { p.readbackPending.Store(false) }
 func (p *physicsImpl) StagingBuffer() *wgpu.Buffer                    { return p.stagingBuffer }
 func (p *physicsImpl) SetStagingBuffer(buf *wgpu.Buffer)              { p.stagingBuffer = buf }
 func (p *physicsImpl) Lifecycle() lifecycle.Lifecycle                 { return p.lc }
@@ -308,11 +364,10 @@ func (p *physicsImpl) Bgps() map[string]bind_group_provider.BindGroupProvider {
 }
 
 func (p *physicsImpl) ConsumeReadbackRequest() bool {
-	if !p.readbackRequested {
+	if !p.readbackRequested.Swap(false) {
 		return false
 	}
-	p.readbackRequested = false
-	p.readbackPending = true
+	p.readbackPending.Store(true)
 	return true
 }
 
@@ -346,6 +401,99 @@ func (p *physicsImpl) ProcessReadback(data []byte) {
 	}
 }
 
+func (p *physicsImpl) CollisionRecordCapacity() int         { return p.collisionRecordCapacity }
+func (p *physicsImpl) CollisionStagingBuffer() *wgpu.Buffer { return p.collisionStagingBuffer }
+func (p *physicsImpl) SetCollisionStagingBuffer(buf *wgpu.Buffer) {
+	p.collisionStagingBuffer = buf
+}
+
+func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
+	if len(data) < 16 {
+		return
+	}
+
+	count := binary.LittleEndian.Uint32(data[0:4])
+	if count == 0 {
+		return
+	}
+	if count > uint32(p.collisionRecordCapacity) {
+		count = uint32(p.collisionRecordCapacity)
+	}
+	recordSize := (&GPUContact{}).Size()
+	if available := uint32((len(data) - 16) / recordSize); count > available {
+		count = available
+	}
+
+	type pairKey struct {
+		a, b uint64
+	}
+	best := make(map[pairKey]collision.CollisionEvent, count)
+
+	for i := uint32(0); i < count; i++ {
+		base := 16 + int(i)*recordSize
+		bodyA := binary.LittleEndian.Uint32(data[base : base+4])
+		bodyB := binary.LittleEndian.Uint32(data[base+4 : base+8])
+
+		objA, okA := p.slotObjectID(bodyA)
+		objB, okB := p.slotObjectID(bodyB)
+		if !okA || !okB {
+			continue
+		}
+		if objA > objB {
+			objA, objB = objB, objA
+		}
+
+		depth := math.Float32frombits(binary.LittleEndian.Uint32(data[base+8 : base+12]))
+
+		var point, normal [3]float32
+		point[0] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+16 : base+20]))
+		point[1] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+20 : base+24]))
+		point[2] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+24 : base+28]))
+		normal[0] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+32 : base+36]))
+		normal[1] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+36 : base+40]))
+		normal[2] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+40 : base+44]))
+
+		key := pairKey{a: objA, b: objB}
+		ev := collision.CollisionEvent{
+			ObjectA: objA,
+			ObjectB: objB,
+			Depth:   depth,
+			Point:   point,
+			Normal:  normal,
+		}
+		if existing, ok := best[key]; !ok || depth > existing.Depth {
+			best[key] = ev
+		}
+	}
+
+	if len(best) == 0 {
+		return
+	}
+
+	events := make([]collision.CollisionEvent, 0, len(best))
+	for _, ev := range best {
+		events = append(events, ev)
+	}
+	sort.Slice(events, func(i, j int) bool {
+		if events[i].ObjectA != events[j].ObjectA {
+			return events[i].ObjectA < events[j].ObjectA
+		}
+		return events[i].ObjectB < events[j].ObjectB
+	})
+
+	p.collisionMu.Lock()
+	p.pendingCollisions = append(p.pendingCollisions, events...)
+	p.collisionMu.Unlock()
+}
+
+func (p *physicsImpl) TakeCollisionEvents() []collision.CollisionEvent {
+	p.collisionMu.Lock()
+	defer p.collisionMu.Unlock()
+	events := p.pendingCollisions
+	p.pendingCollisions = nil
+	return events
+}
+
 func (p *physicsImpl) RegisterBody(objID uint64, position, rotation [3]float32, rb RigidBody, instanceID uint32) int {
 	particleCountU := uint32(len(rb.Particles()))
 
@@ -358,12 +506,14 @@ func (p *physicsImpl) RegisterBody(objID uint64, position, rotation [3]float32, 
 		p.freeBodySlots = p.freeBodySlots[:len(p.freeBodySlots)-1]
 		particleStart = uint32(p.bodyParticleInfo[bodyIndex][0])
 		p.bodies[bodyIndex] = rb
+		p.bodyObjectIDs[bodyIndex] = objID
 		p.syncMap[bodyIndex] = int(instanceID)
 	} else {
 		// Allocate a new slot.
 		bodyIndex = p.bodiesCount
 		particleStart = uint32(p.particleCount)
 		p.bodies = append(p.bodies, rb)
+		p.bodyObjectIDs = append(p.bodyObjectIDs, objID)
 		p.syncMap = append(p.syncMap, int(instanceID))
 		p.bodyParticleInfo = append(p.bodyParticleInfo, [2]int{})
 		p.bodiesCount++
@@ -373,7 +523,7 @@ func (p *physicsImpl) RegisterBody(objID uint64, position, rotation [3]float32, 
 	p.bodiesMap[objID] = bodyIndex
 	p.bodyParticleInfo[bodyIndex] = [2]int{int(particleStart), int(particleCountU)}
 
-	quat := eulerToQuaternion(rotation)
+	quat := common.EulerToQuaternion(rotation)
 
 	// linear momentum: P = mass * velocity (§29.1.1 Eq. 1)
 	vel := rb.Velocity()
@@ -522,6 +672,7 @@ func (p *physicsImpl) RemoveBody(objID uint64) {
 
 	delete(p.bodiesMap, objID)
 	p.bodies[idx] = nil
+	p.bodyObjectIDs[idx] = 0
 	p.freeBodySlots = append(p.freeBodySlots, idx)
 
 	// zero flags (offset 124 within GPUBody) to mark inactive

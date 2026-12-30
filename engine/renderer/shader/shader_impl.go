@@ -15,6 +15,7 @@ type shader struct {
 
 	key                        string
 	source                     string
+	sourcePath                 string
 	shaderType                 ShaderType
 	bindGroupLayoutDescriptors map[int]wgpu.BindGroupLayoutDescriptor
 	bindingVarNames            map[int]map[int]string
@@ -65,4 +66,24 @@ func (s *shader) parseSourceFromPath(path string, injections map[string]string) 
 		visibility = wgpu.ShaderStageNone
 	}
 	s.bindGroupLayoutDescriptors, s.bindingVarNames = parseBindGroupLayouts(s.source, visibility)
+}
+
+// shaderTypeString returns the stable string name of a shader type.
+//
+// Parameters:
+//   - t: the shader type to name
+//
+// Returns:
+//   - string: "vertex", "fragment", or "compute"
+func shaderTypeString(t ShaderType) string {
+	switch t {
+	case ShaderTypeVertex:
+		return "vertex"
+	case ShaderTypeFragment:
+		return "fragment"
+	case ShaderTypeCompute:
+		return "compute"
+	default:
+		return "unknown"
+	}
 }

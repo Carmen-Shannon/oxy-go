@@ -41,3 +41,20 @@ func RendererForceFallbackAdapter(r Renderer) bool {
 func RendererGPUSerializedProfiling(r Renderer) bool {
 	return r.(*renderer).gpuSerializedProfiling
 }
+
+// NewRendererSnapshot constructs a renderer with resolved configuration fields
+// set directly for Snapshot() testing, bypassing GPU device creation and option
+// resolution. Intended exclusively for use in tests.
+func NewRendererSnapshot(backendType RendererBackendType, presentMode PresentMode, msaa MSAASampleCount, forceFallbackAdapter bool, gpuSerializedProfiling bool) Renderer {
+	r := &renderer{
+		mu:                     &sync.Mutex{},
+		pipelineCache:          make(map[string]pipeline.Pipeline),
+		backendType:            backendType,
+		presentMode:            presentMode,
+		msaa:                   msaa,
+		forceFallbackAdapter:   forceFallbackAdapter,
+		gpuSerializedProfiling: gpuSerializedProfiling,
+	}
+	r.Delegate = r
+	return r
+}

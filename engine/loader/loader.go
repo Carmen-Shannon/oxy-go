@@ -94,6 +94,8 @@ func (l *loader) Load(path string) (model.Model, error) {
 	}
 
 	m := l.importedToModel(imported)
+	m.SetSourcePath(path)
+	m.SetSourceLoadMode(model.SourceLoadModeSingle)
 
 	l.mu.Lock()
 	l.modelCache[path] = m

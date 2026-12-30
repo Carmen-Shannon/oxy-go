@@ -53,7 +53,7 @@ Set during the scene's GPU-init phase after construction.
 | `SetBindGroupProvider(provider bind_group_provider.BindGroupProvider)`   | Updates the bind group provider                         |
 | `Provider(group int) bind_group_provider.BindGroupProvider`              | Per-group bind group provider lookup                    |
 | `SetProvider(group int, provider bind_group_provider.BindGroupProvider)` | Sets the bind group provider for a specific group index |
-| `PipelineOptions() []any`                                                | Additional pipeline options passed during pipeline init |
+| `PipelineConfig() pipelineconfig.PipelineConfig`                        | Pipeline configuration, or the zero value when unset   |
 
 ### Material Params Target
 
@@ -88,7 +88,7 @@ The `NewMaterial` constructor accepts variadic `MaterialBuilderOption` functions
 | `WithPipelineKey(key)`              | Sets the render pipeline key                    |
 | `WithBindGroupProvider(provider)`   | Sets the bind group provider                    |
 | `WithAlphaCutoff(cutoff)`           | Sets the alpha discard threshold                |
-| `WithPipelineOptions(opts ...any)`  | Sets additional pipeline initialization options |
+| `WithPipelineOptions(opts ...pipelineconfig.Option)` | Sets the typed pipeline configuration (render state, shaders, etc.) |
 
 ---
 

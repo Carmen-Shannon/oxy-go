@@ -1,6 +1,6 @@
 # Oxy Engine
 
-A 3D game engine written in pure Go, powered by WebGPU via [oliverbestmann/webgpu](https://github.com/oliverbestmann/webgpu).
+A 3D game engine written in pure Go, powered by WebGPU via [Carmen-Shannon/webgpu](https://github.com/Carmen-Shannon/webgpu).
 
 <p align="center">
   <a href="https://pkg.go.dev/github.com/Carmen-Shannon/oxy-go"><img src="https://pkg.go.dev/badge/github.com/Carmen-Shannon/oxy-go.svg" alt="Go Reference"></a>
@@ -12,7 +12,7 @@ A 3D game engine written in pure Go, powered by WebGPU via [oliverbestmann/webgp
 go get github.com/Carmen-Shannon/oxy-go
 ```
 
-> **Go 1.25.6+** required.
+> **Go 1.27+** required.
 
 ---
 
@@ -29,7 +29,7 @@ Oxy is a forward-rendering 3D engine built from scratch in Go. It uses WebGPU fo
 - **glTF Loader** — Full glTF 2.0 import pipeline: meshes, materials, skeletons, and animations.
 - **WGSL Shader Annotations** — A custom pre-processor that embeds resource metadata directly in WGSL source files, enabling declarative GPU resource wiring with zero string-based lookups at runtime. See the [Annotation System Documentation](README_ANNOTATIONS.md).
 - **Scene Graph** — Scenes manage cameras, lights, game objects, pipelines, shaders, and bind group providers in a single composable unit.
-- **Profiler** — Built-in frame timing profiler for engine tick, render, and per-phase metrics.
+- **Profiler** — Built-in frame timing profiler for render-frame timing and per-phase metrics.
 
 ---
 
@@ -169,7 +169,7 @@ go tool cover -func="coverage.out"
 
 ### Generating Mocks
 
-Test mocks are generated with [vektra/mockery](https://github.com/vektra/mockery) (v2.53.5+). The configuration lives in [.mockery.yaml](.mockery.yaml) at the project root.
+Test mocks are generated with [vektra/mockery](https://github.com/vektra/mockery) (v3.9.2). The configuration lives in [.mockery.yaml](.mockery.yaml) at the project root.
 
 Install mockery:
 
@@ -204,6 +204,7 @@ The [`engine`](README_ENGINE.md) package is the **main entrypoint** of oxy-go. I
 - [Common](README_COMMON.md) — Shared types, math utilities (matrix ops, projection, byte conversions), frustum culling, virtual key codes, and generic helpers.
 - [Engine](README_ENGINE.md) — Engine interface, tick/render loops, scene management, profiling, builder options, and shutdown lifecycle.
 - [Camera System](README_CAMERA.md) — Camera and CameraController interfaces, builder options, orbit/planar controls, and GPU uniform types.
+- [Collision System](README_COLLISION.md) — CPU bounding-shape ("hitbox") overlap detection: sphere and box bounding shapes, per-frame `OverlapEvent` pairs, and opt-in scene wiring.
 - [GameObject System](README_GAME_OBJECT.md) — GameObject interface, builder options, transform lifecycle, and light attachment.
 - [Light System](README_LIGHT.md) — Light types, Forward+ tile culling, shadow mapping, GPU types, and builder options.
 - [Loader System](README_LOADER.md) — Model loading and caching, glTF/GLB support, mesh/material/skeleton/animation extraction, and shader-driven GPU resource initialization.

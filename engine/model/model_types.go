@@ -160,3 +160,16 @@ const (
 	// billboards) that must cast shadows from both sides.
 	ShadowCullModeNone
 )
+
+// SourceLoadMode identifies how a model was loaded from a source file.
+type SourceLoadMode string
+
+const (
+	// SourceLoadModeSingle indicates the model was loaded individually via the
+	// loader's single-model load path.
+	SourceLoadModeSingle SourceLoadMode = "load"
+
+	// SourceLoadModeGrouped indicates the model was produced as one of several
+	// models grouped by material when loading via the loader's load-all path.
+	SourceLoadModeGrouped SourceLoadMode = "load_all"
+)

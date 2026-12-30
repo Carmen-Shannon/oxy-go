@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+
+	"github.com/Carmen-Shannon/oxy-go/common"
 )
 
 const (
@@ -99,17 +101,25 @@ func buildMeshBVH(vertices []meshColliderVertex, indices []uint32) (*meshBVH, er
 		p1 := vertices[i1].Position
 		p2 := vertices[i2].Position
 
-		e1 := bvhVec3Sub(p1, p0)
-		e2 := bvhVec3Sub(p2, p0)
-		cross := bvhVec3Cross(e1, e2)
-		if bvhVec3Dot(cross, cross) <= 1e-12 {
+		e1 := common.Sub3(p1, p0)
+		e2 := common.Sub3(p2, p0)
+		cross := common.Cross3(e1, e2)
+		if common.Dot3(cross, cross) <= 1e-12 {
 			continue
 		}
 
 		prims[t] = bvhPrimitive{
-			aabbMin:  bvhVec3Min(bvhVec3Min(p0, p1), p2),
-			aabbMax:  bvhVec3Max(bvhVec3Max(p0, p1), p2),
-			centroid: bvhVec3Scale(bvhVec3Add(bvhVec3Add(p0, p1), p2), 1.0/3.0),
+			aabbMin: [3]float32{
+				min(min(p0[0], p1[0]), p2[0]),
+				min(min(p0[1], p1[1]), p2[1]),
+				min(min(p0[2], p1[2]), p2[2]),
+			},
+			aabbMax: [3]float32{
+				max(max(p0[0], p1[0]), p2[0]),
+				max(max(p0[1], p1[1]), p2[1]),
+				max(max(p0[2], p1[2]), p2[2]),
+			},
+			centroid: common.Scale3(common.Add3(common.Add3(p0, p1), p2), 1.0/3.0),
 		}
 		order = append(order, uint32(t))
 	}
@@ -165,8 +175,8 @@ func (b *bvhBuilder) build(start, end, depth int) uint32 {
 	right := b.build(mid, end, depth+1)
 
 	node := &b.nodes[index]
-	node.Min = bvhVec3Min(b.nodes[left].Min, b.nodes[right].Min)
-	node.Max = bvhVec3Max(b.nodes[left].Max, b.nodes[right].Max)
+	node.Min = [3]float32{min(b.nodes[left].Min[0], b.nodes[right].Min[0]), min(b.nodes[left].Min[1], b.nodes[right].Min[1]), min(b.nodes[left].Min[2], b.nodes[right].Min[2])}
+	node.Max = [3]float32{max(b.nodes[left].Max[0], b.nodes[right].Max[0]), max(b.nodes[left].Max[1], b.nodes[right].Max[1]), max(b.nodes[left].Max[2], b.nodes[right].Max[2])}
 	node.Child0 = left
 	node.Child1 = right
 	return index
@@ -184,8 +194,8 @@ func (b *bvhBuilder) makeLeaf(index uint32, start, count int) {
 	node.Max = [3]float32{-math.MaxFloat32, -math.MaxFloat32, -math.MaxFloat32}
 	for s := start; s < start+count; s++ {
 		prim := &b.prims[b.order[s]]
-		node.Min = bvhVec3Min(node.Min, prim.aabbMin)
-		node.Max = bvhVec3Max(node.Max, prim.aabbMax)
+		node.Min = [3]float32{min(node.Min[0], prim.aabbMin[0]), min(node.Min[1], prim.aabbMin[1]), min(node.Min[2], prim.aabbMin[2])}
+		node.Max = [3]float32{max(node.Max[0], prim.aabbMax[0]), max(node.Max[1], prim.aabbMax[1]), max(node.Max[2], prim.aabbMax[2])}
 	}
 	node.Child0 = uint32(start)
 	node.Child1 = bvhLeafFlag | uint32(count)
@@ -207,8 +217,8 @@ func (b *bvhBuilder) partition(start, end int) int {
 	cMax := cMin
 	for s := start + 1; s < end; s++ {
 		centroid := b.prims[b.order[s]].centroid
-		cMin = bvhVec3Min(cMin, centroid)
-		cMax = bvhVec3Max(cMax, centroid)
+		cMin = [3]float32{min(cMin[0], centroid[0]), min(cMin[1], centroid[1]), min(cMin[2], centroid[2])}
+		cMax = [3]float32{max(cMax[0], centroid[0]), max(cMax[1], centroid[1]), max(cMax[2], centroid[2])}
 	}
 
 	bestAxis := -1
@@ -238,8 +248,8 @@ func (b *bvhBuilder) partition(start, end int) int {
 				bin = bvhSAHBins - 1
 			}
 			binCount[bin]++
-			binMin[bin] = bvhVec3Min(binMin[bin], centroid)
-			binMax[bin] = bvhVec3Max(binMax[bin], centroid)
+			binMin[bin] = [3]float32{min(binMin[bin][0], centroid[0]), min(binMin[bin][1], centroid[1]), min(binMin[bin][2], centroid[2])}
+			binMax[bin] = [3]float32{max(binMax[bin][0], centroid[0]), max(binMax[bin][1], centroid[1]), max(binMax[bin][2], centroid[2])}
 		}
 
 		var prefixCount, suffixCount [bvhSAHBins]int
@@ -251,8 +261,8 @@ func (b *bvhBuilder) partition(start, end int) int {
 		for i := 0; i < bvhSAHBins; i++ {
 			pCount += binCount[i]
 			prefixCount[i] = pCount
-			pMin = bvhVec3Min(pMin, binMin[i])
-			pMax = bvhVec3Max(pMax, binMax[i])
+			pMin = [3]float32{min(pMin[0], binMin[i][0]), min(pMin[1], binMin[i][1]), min(pMin[2], binMin[i][2])}
+			pMax = [3]float32{max(pMax[0], binMax[i][0]), max(pMax[1], binMax[i][1]), max(pMax[2], binMax[i][2])}
 			prefixMin[i] = pMin
 			prefixMax[i] = pMax
 		}
@@ -263,8 +273,8 @@ func (b *bvhBuilder) partition(start, end int) int {
 		for i := bvhSAHBins - 1; i >= 0; i-- {
 			sCount += binCount[i]
 			suffixCount[i] = sCount
-			sMin = bvhVec3Min(sMin, binMin[i])
-			sMax = bvhVec3Max(sMax, binMax[i])
+			sMin = [3]float32{min(sMin[0], binMin[i][0]), min(sMin[1], binMin[i][1]), min(sMin[2], binMin[i][2])}
+			sMax = [3]float32{max(sMax[0], binMax[i][0]), max(sMax[1], binMax[i][1]), max(sMax[2], binMax[i][2])}
 			suffixMin[i] = sMin
 			suffixMax[i] = sMax
 		}
@@ -350,102 +360,6 @@ func (b *bvhBuilder) partitionByCentroid(start, end, axis int, split float32) in
 // Returns:
 //   - float32: the box surface area.
 func bvhAABBSurfaceArea(min, max [3]float32) float32 {
-	d := bvhVec3Sub(max, min)
+	d := common.Sub3(max, min)
 	return 2 * (d[0]*d[1] + d[1]*d[2] + d[2]*d[0])
-}
-
-// bvhVec3Add returns the component-wise sum of two vectors.
-//
-// Parameters:
-//   - a: first vector.
-//   - b: second vector.
-//
-// Returns:
-//   - [3]float32: the component-wise sum.
-func bvhVec3Add(a, b [3]float32) [3]float32 {
-	return [3]float32{a[0] + b[0], a[1] + b[1], a[2] + b[2]}
-}
-
-// bvhVec3Sub returns the component-wise difference of two vectors.
-//
-// Parameters:
-//   - a: first vector.
-//   - b: second vector.
-//
-// Returns:
-//   - [3]float32: the component-wise difference.
-func bvhVec3Sub(a, b [3]float32) [3]float32 {
-	return [3]float32{a[0] - b[0], a[1] - b[1], a[2] - b[2]}
-}
-
-// bvhVec3Scale returns a vector scaled by a scalar.
-//
-// Parameters:
-//   - a: vector to scale.
-//   - s: scalar factor.
-//
-// Returns:
-//   - [3]float32: the scaled vector.
-func bvhVec3Scale(a [3]float32, s float32) [3]float32 {
-	return [3]float32{a[0] * s, a[1] * s, a[2] * s}
-}
-
-// bvhVec3Min returns the component-wise minimum of two vectors.
-//
-// Parameters:
-//   - a: first vector.
-//   - b: second vector.
-//
-// Returns:
-//   - [3]float32: the component-wise minimum.
-func bvhVec3Min(a, b [3]float32) [3]float32 {
-	return [3]float32{
-		float32(math.Min(float64(a[0]), float64(b[0]))),
-		float32(math.Min(float64(a[1]), float64(b[1]))),
-		float32(math.Min(float64(a[2]), float64(b[2]))),
-	}
-}
-
-// bvhVec3Max returns the component-wise maximum of two vectors.
-//
-// Parameters:
-//   - a: first vector.
-//   - b: second vector.
-//
-// Returns:
-//   - [3]float32: the component-wise maximum.
-func bvhVec3Max(a, b [3]float32) [3]float32 {
-	return [3]float32{
-		float32(math.Max(float64(a[0]), float64(b[0]))),
-		float32(math.Max(float64(a[1]), float64(b[1]))),
-		float32(math.Max(float64(a[2]), float64(b[2]))),
-	}
-}
-
-// bvhVec3Dot returns the dot product of two vectors.
-//
-// Parameters:
-//   - a: first vector.
-//   - b: second vector.
-//
-// Returns:
-//   - float32: the dot product.
-func bvhVec3Dot(a, b [3]float32) float32 {
-	return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
-}
-
-// bvhVec3Cross returns the cross product of two vectors.
-//
-// Parameters:
-//   - a: first vector.
-//   - b: second vector.
-//
-// Returns:
-//   - [3]float32: the cross product.
-func bvhVec3Cross(a, b [3]float32) [3]float32 {
-	return [3]float32{
-		a[1]*b[2] - a[2]*b[1],
-		a[2]*b[0] - a[0]*b[2],
-		a[0]*b[1] - a[1]*b[0],
-	}
 }

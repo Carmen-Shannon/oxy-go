@@ -41,8 +41,9 @@ func (e *engine) startRenderProducer() {
 		elapsed := now.Sub(lastFrame)
 		lastFrame = now
 
-		if e.renderFrameLimit > 0 && elapsed < e.renderFrameLimit {
-			remaining := e.renderFrameLimit - elapsed
+		limit := time.Duration(e.renderFrameLimit.Load())
+		if limit > 0 && elapsed < limit {
+			remaining := limit - elapsed
 			js.Global().Call("setTimeout", frameCallback, remaining.Milliseconds())
 			return nil
 		}

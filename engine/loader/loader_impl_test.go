@@ -217,6 +217,9 @@ func (suite *loaderImplTest) TestLoad() {
 		suite.NoError(err)
 		suite.NotNil(result)
 		suite.NotNil(suite.l.modelCache["fox.gltf"])
+		suite.Equal("fox.gltf", result.SourcePath())
+		suite.Equal(model.SourceLoadModeSingle, result.SourceLoadMode())
+		suite.Equal(0, result.SourceGroup())
 	})
 }
 
@@ -243,6 +246,9 @@ func (suite *loaderImplTest) TestLoadAll() {
 		result, err := suite.l.LoadAll("model.gltf")
 		suite.NoError(err)
 		suite.Len(result, 1)
+		suite.Equal("model.gltf", result[0].SourcePath())
+		suite.Equal(model.SourceLoadModeGrouped, result[0].SourceLoadMode())
+		suite.Equal(0, result[0].SourceGroup())
 	})
 
 	suite.Run("multi-material model returns one entry per unique material", func() {
@@ -257,6 +263,11 @@ func (suite *loaderImplTest) TestLoadAll() {
 		result, err := suite.l.LoadAll("model.gltf")
 		suite.NoError(err)
 		suite.Len(result, 2)
+		suite.Equal("model.gltf", result[0].SourcePath())
+		suite.Equal(model.SourceLoadModeGrouped, result[0].SourceLoadMode())
+		suite.Equal(model.SourceLoadModeGrouped, result[1].SourceLoadMode())
+		suite.Equal(0, result[0].SourceGroup())
+		suite.Equal(1, result[1].SourceGroup())
 	})
 }
 

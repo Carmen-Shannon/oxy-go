@@ -2,6 +2,7 @@ package shader
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 )
@@ -11,6 +12,7 @@ import (
 type ShaderBuilderOption func(*shader)
 
 // WithInjections sets the injection map forwarded to the pre-processor for @oxy:inject resolution.
+// The map is copied so later mutation of the caller's map does not affect the shader.
 //
 // Parameters:
 //   - injections: a map of injection key-value pairs to substitute into the shader source
@@ -18,7 +20,7 @@ type ShaderBuilderOption func(*shader)
 // Returns:
 //   - ShaderBuilderOption: option function to apply
 func WithInjections(injections map[string]string) ShaderBuilderOption {
-	return func(s *shader) { s.injections = injections }
+	return func(s *shader) { s.injections = maps.Clone(injections) }
 }
 
 // NewShader creates a new Shader instance with all specified options applied.
@@ -40,6 +42,7 @@ func NewShader(key string, shaderType ShaderType, sourcePath string, opts ...Sha
 	s := &shader{
 		key:                        key,
 		shaderType:                 shaderType,
+		sourcePath:                 sourcePath,
 		bindGroupLayoutDescriptors: make(map[int]wgpu.BindGroupLayoutDescriptor),
 		bindingVarNames:            make(map[int]map[int]string),
 		vertexLayouts:              make(map[int][]wgpu.VertexBufferLayout),
@@ -49,6 +52,7 @@ func NewShader(key string, shaderType ShaderType, sourcePath string, opts ...Sha
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.injections = maps.Clone(s.injections)
 	s.parseSourceFromPath(sourcePath, s.injections)
 	s.Delegate = s
 	return s

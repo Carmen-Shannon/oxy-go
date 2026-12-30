@@ -1,6 +1,6 @@
 # Loader System
 
-The `engine/loader` package provides 3D model loading and caching for the oxy-go engine. It currently supports **glTF 2.0** (.gltf) and **GLB** (.glb) files, extracting meshes, materials, skeletons, and animations into CPU-side engine-ready data structures. GPU resource creation is deferred to the Scene when a model is added via `Add()`.
+The `engine/loader` package provides 3D model loading and caching for the oxy-go engine. It currently supports **glTF 2.0** (.gltf) and **GLB** (.glb) files, extracting meshes, materials, skeletons, and animations into CPU-side engine-ready data structures. GPU resource creation is deferred to the Scene when a model is added via `AddGameObject()`.
 
 ---
 
@@ -53,11 +53,11 @@ ldr := loader.NewLoader(loader.BackendTypeGLTF)
 | Method                                        | Description                                                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Load(path string) (model.Model, error)`      | Full import — meshes, skeleton, animations, materials. Caches by file path. Returns CPU-side data only; GPU init is handled by the Scene.                                                                                                                                                                                                                                                         |
-| `LoadAll(path string) ([]model.Model, error)` | Imports a model file and returns one `model.Model` per unique material group. Each returned model contains only the primitives that share the same material, merged into a single vertex+index buffer with exactly one render material. Designed for multi-material GLTF models (e.g., a single Sponza GLTF file produces 25 separate models, one per material). Results are cached by file path. |
+| `LoadAll(path string) ([]model.Model, error)` | Imports a model file and returns one `model.Model` per unique material group. Each returned model contains only the primitives that share the same material, merged into a single vertex+index buffer with exactly one render material. Designed for multi-material GLTF models (e.g., a single Sponza GLTF file produces 25 separate models, one per material). Results are not cached — `Get(path)` returns nil for `LoadAll` results. |
 | `Get(name string) model.Model`                | Retrieve a cached model by name. Returns nil if not found.                                                                                                                                                                                                                                                                                                                                        |
 | `Models() map[string]model.Model`             | Returns the internal model cache map directly. Callers must not mutate the returned map.                                                                                                                                                                                                                                                                                                          |
 
-All `Load` calls are cache-aware: if a model has already been loaded under the same key, the cached version is returned immediately.
+`Load` is cache-aware: if a model has already been loaded under the same key, the cached version is returned immediately.
 
 ---
 
@@ -110,9 +110,9 @@ Models loaded via `Load` and `LoadAll` automatically generate reduced LOD mesh v
 
 | Level | Target Triangle Count | Activation                                                                 |
 | ----- | --------------------- | -------------------------------------------------------------------------- |
-| LOD0  | 100% (base mesh)      | Always (default)                                                           |
-| LOD1  | ~50%                  | Camera distance ≥ `lod1Distance` (set via `WithLODDistances` on the Scene) |
-| LOD2  | ~25%                  | Camera distance ≥ `lod2Distance`                                           |
+| LOD0  | 100% (base mesh)      | Nearest instance distance < `lod1Distance` (default)                           |
+| LOD1  | ~50%                  | Nearest instance distance ≥ `lod1Distance` (set via `WithLODDistances` on the Scene) |
+| LOD2  | ~25%                  | Nearest instance distance ≥ `lod2Distance`                                           |
 
 ### Algorithm
 
@@ -123,7 +123,7 @@ At load time, for each `lodLevel` in `{LOD1, LOD2}`:
 3. Assign each vertex to a grid cell by position; the cell centroid becomes the representative vertex.
 4. Remap all triangle indices from original → representative vertex.
 5. Discard degenerate triangles (two or more corners in the same cell).
-6. If the result has fewer than 3 valid indices, skip this level — no provider is registered, no per-frame overhead is incurred.
+6. If the result has fewer than 3 valid indices, skip this level — no provider is registered, no per-frame overhead is incurred. LOD2 generation is nested inside the LOD1-valid branch, so skipping LOD1 also prevents LOD2.
 
 Meshes with fewer than 16 source triangles skip clustering entirely and report `LODCount() == 1`.
 
@@ -154,7 +154,7 @@ LOD selection per frame is handled automatically by the Scene when enabled via `
 ldr := loader.NewLoader(loader.BackendTypeGLTF)
 
 // Load a model — meshes, skeleton, animations, and materials (CPU-side only).
-// GPU resources are initialized by the Scene when the model is added via Add().
+// GPU resources are initialized by the Scene when the model is added via AddGameObject().
 mdl, err := ldr.Load("assets/models/fox.glb")
 if err != nil {
     log.Fatal(err)

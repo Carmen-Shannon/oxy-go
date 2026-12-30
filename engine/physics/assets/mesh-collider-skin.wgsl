@@ -19,6 +19,11 @@
 //@oxy:include bone_info
 //@oxy:include model_data
 
+//@oxy:inject MESH_COLLIDER_DESC_WORDS u32 mesh_collider_desc_words
+//@oxy:inject MESH_TRIANGLE_WORDS u32 mesh_triangle_words
+//@oxy:inject MESH_VERTEX_SKIN_WORDS u32 mesh_vertex_skin_words
+//@oxy:inject FLAG_MESH_COLLIDER_SKINNED u32 flag_mesh_collider_skinned
+
 struct ColliderUpdateParams {
     collider_id:    u32,
     bone_count:     u32,
@@ -36,25 +41,25 @@ struct ColliderUpdateParams {
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let tri_idx = global_id.x;
 
-    let base = params.collider_id * 8u;
+    let base = params.collider_id * MESH_COLLIDER_DESC_WORDS;
     let tri_start = collider_data[base + 2u];
     let tri_count = collider_data[base + 3u];
     let flags = collider_data[base + 5u];
     let vertex_start = collider_data[base + 6u];
     let vertex_count = collider_data[base + 7u];
 
-    if ((flags & 2u) == 0u) { return; }
+    if ((flags & FLAG_MESH_COLLIDER_SKINNED) == 0u) { return; }
     if (params.bone_count == 0u) { return; }
     if (tri_idx >= tri_count) { return; }
 
-    let prev_tri_start = tri_start + tri_count * 12u;
-    let index_start = vertex_start + vertex_count * 12u;
+    let prev_tri_start = tri_start + tri_count * MESH_TRIANGLE_WORDS;
+    let index_start = vertex_start + vertex_count * MESH_VERTEX_SKIN_WORDS;
 
-    let tri_word = tri_start + tri_idx * 12u;
-    let prev_tri_word = prev_tri_start + tri_idx * 12u;
+    let tri_word = tri_start + tri_idx * MESH_TRIANGLE_WORDS;
+    let prev_tri_word = prev_tri_start + tri_idx * MESH_TRIANGLE_WORDS;
 
     // Refresh the previous record from the outgoing current record before overwrite.
-    for (var w = 0u; w < 12u; w++) {
+    for (var w = 0u; w < MESH_TRIANGLE_WORDS; w++) {
         collider_data[prev_tri_word + w] = collider_data[tri_word + w];
     }
 
@@ -64,7 +69,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var world: array<vec3<f32>, 3>;
     for (var corner = 0u; corner < 3u; corner++) {
         let vertex_index = collider_data[index_start + tri_idx * 3u + corner];
-        let vertex_word = vertex_start + vertex_index * 12u;
+        let vertex_word = vertex_start + vertex_index * MESH_VERTEX_SKIN_WORDS;
 
         let bind_pos = vec3<f32>(
             bitcast<f32>(collider_data[vertex_word + 0u]),

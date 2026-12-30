@@ -94,6 +94,7 @@ type Camera interface {
     ProjectionMatrix() [16]float32
     ViewProjectionMatrix() [16]float32
     InverseProjectionMatrix() [16]float32
+    PrevViewProjectionMatrix() [16]float32
     Controller() CameraController
     BindGroupProvider() bind_group_provider.BindGroupProvider
 
@@ -103,11 +104,13 @@ type Camera interface {
     SetAspect(aspect float32)
     SetNear(near float32)
     SetFar(far float32)
+    SetJitter(ndcX, ndcY float32)
     SetController(ctrl CameraController)
     SetBindGroupProvider(provider bind_group_provider.BindGroupProvider)
 
     // Per-frame update
     Update()
+    Snapshot() map[string]any
 }
 ```
 
@@ -120,6 +123,9 @@ type Camera interface {
 | `ProjectionMatrix()`        | Returns the 4×4 perspective projection matrix (column-major)                                                                             |
 | `ViewProjectionMatrix()`    | Returns the combined view-projection matrix (column-major)                                                                               |
 | `InverseProjectionMatrix()` | Returns the inverse projection matrix, used by the Forward+ light culling compute shader                                                 |
+| `PrevViewProjectionMatrix()` | Returns the previous frame's jittered view-projection matrix (zero matrix before two frames have elapsed). |
+| `SetJitter(ndcX, ndcY float32)` | Sets the projection-matrix jitter offsets (NDC element units) applied on the next `Update()`. |
+| `Snapshot()`                  | Returns a JSON-ready map of the camera's editable fields (perspective settings, position/target, controller orbit/pan params). |
 
 ---
 

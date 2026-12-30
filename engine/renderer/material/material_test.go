@@ -7,9 +7,12 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/Carmen-Shannon/webgpu/wgpu"
+
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipelineconfig"
 )
 
 func TestRunMaterialTests(t *testing.T) {
@@ -58,8 +61,8 @@ func (suite *materialTest) TestNewMaterialDefaults() {
 	suite.Run("metallic roughness texture should default to nil", func() {
 		suite.Nil(suite.m.MetallicRoughnessTexture())
 	})
-	suite.Run("pipeline options should default to nil", func() {
-		suite.Nil(suite.m.PipelineOptions())
+	suite.Run("pipeline config should default to zero", func() {
+		suite.True(suite.m.PipelineConfig().IsZero())
 	})
 }
 
@@ -160,13 +163,53 @@ func (suite *materialTest) TestWithBindGroupProvider() {
 // --- WithPipelineOptions ---
 
 func (suite *materialTest) TestWithPipelineOptions() {
-	suite.Run("should set pipeline options when args are provided", func() {
-		m := material.NewMaterial(material.WithPipelineOptions("opt1", 42))
-		suite.Equal([]any{"opt1", 42}, m.PipelineOptions())
+	suite.Run("should set pipeline config when args are provided", func() {
+		m := material.NewMaterial(material.WithPipelineOptions(
+			pipelineconfig.WithDepthWriteEnabled(false),
+			pipelineconfig.WithCullMode(wgpu.CullModeBack),
+		))
+		cfg := m.PipelineConfig()
+		suite.False(cfg.IsZero())
+		suite.NotNil(cfg.DepthWriteEnabled)
+		if cfg.DepthWriteEnabled != nil {
+			suite.False(*cfg.DepthWriteEnabled)
+		}
+		suite.NotNil(cfg.CullMode)
+		if cfg.CullMode != nil {
+			suite.Equal(wgpu.CullModeBack, *cfg.CullMode)
+		}
 	})
-	suite.Run("should set nil when no args are provided", func() {
+	suite.Run("should set zero config when no args are provided", func() {
 		m := material.NewMaterial(material.WithPipelineOptions())
-		suite.Nil(m.PipelineOptions())
+		suite.True(m.PipelineConfig().IsZero())
+	})
+}
+
+// --- Snapshot ---
+
+func (suite *materialTest) TestSnapshot() {
+	suite.Run("should omit pipeline when pipeline config is zero", func() {
+		snap := suite.m.Snapshot()
+		suite.NotContains(snap, "pipeline")
+	})
+	suite.Run("should include pipeline when pipeline config is set", func() {
+		m := material.NewMaterial(material.WithPipelineOptions(pipelineconfig.WithDepthWriteEnabled(false)))
+		snap := m.Snapshot()
+		suite.Contains(snap, "pipeline")
+	})
+	suite.Run("should include texture metadata for non-nil textures", func() {
+		m := material.NewMaterial(material.WithDiffuseTexture(&common.ImportedTexture{
+			Name: "d", Path: "p", MimeType: "image/png", Width: 4, Height: 4, Data: []byte{1},
+		}))
+		snap := m.Snapshot()
+		diffuse, ok := snap["diffuseTexture"].(map[string]any)
+		suite.True(ok)
+		suite.Equal("d", diffuse["name"])
+		suite.Equal("p", diffuse["path"])
+		suite.Equal("image/png", diffuse["mimeType"])
+		suite.Equal(4, diffuse["width"])
+		suite.Equal(4, diffuse["height"])
+		suite.Equal(true, diffuse["hasData"])
 	})
 }
 

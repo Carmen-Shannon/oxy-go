@@ -8,6 +8,8 @@
 package shader
 
 import (
+	"maps"
+
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
 	"github.com/Carmen-Shannon/oxy-go/common"
@@ -137,6 +139,28 @@ type Shader interface {
 	// Returns:
 	//   - []Annotation: a slice of annotations representing bind group declarations and providers parsed from the shader source
 	Declarations() []Annotation
+
+	// SourcePath retrieves the file path the shader source was read from.
+	//
+	// Returns:
+	//   - string: the source file path
+	SourcePath() string
+
+	// Injections returns a copy of the pre-processor injection map used when the
+	// shader source was parsed.
+	//
+	// Returns:
+	//   - map[string]string: a copy of the injection map
+	Injections() map[string]string
+
+	// Snapshot returns a JSON-safe lower-camel editor view of this Shader. It
+	// exposes provenance metadata (key, type, source path, entry point, workgroup
+	// size, and pre-processor injections) but never the WGSL source body or GPU
+	// module/layouts.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the shader's provenance fields
+	Snapshot() map[string]any
 }
 
 var _ Shader = &shader{}
@@ -151,6 +175,19 @@ func (s *shader) BindGroupVarNames() map[int]map[int]string        { return s.bi
 func (s *shader) Module() *wgpu.ShaderModuleDescriptor             { return s.module }
 func (s *shader) ShaderType() ShaderType                           { return s.shaderType }
 func (s *shader) Declarations() []Annotation                       { return s.pp.Declarations() }
+func (s *shader) SourcePath() string                               { return s.sourcePath }
+func (s *shader) Injections() map[string]string                    { return maps.Clone(s.injections) }
+
+func (s *shader) Snapshot() map[string]any {
+	return map[string]any{
+		"key":           s.key,
+		"type":          shaderTypeString(s.shaderType),
+		"sourcePath":    s.sourcePath,
+		"entryPoint":    s.entryPoint,
+		"workgroupSize": s.workGroupSize,
+		"injections":    maps.Clone(s.injections),
+	}
+}
 
 func (s *shader) BindGroupLayoutDescriptor(bindingKey int) wgpu.BindGroupLayoutDescriptor {
 	return s.bindGroupLayoutDescriptors[bindingKey]

@@ -40,7 +40,7 @@ func WithPipelines(pipelines map[string]pipeline.Pipeline) RendererBuilderOption
 // WithPresentMode sets the surface present mode which controls how frames are delivered to the display.
 //
 // Parameters:
-//   - mode: the PresentMode to use (VSync or Uncapped)
+//   - mode: the PresentMode to use (VSync, Uncapped, or Mailbox)
 //
 // Returns:
 //   - RendererBuilderOption: a function that applies the present mode option to a renderer
@@ -126,12 +126,16 @@ func NewRenderer(backendType RendererBackendType, window window.Window, options 
 	if r.pendingMSAA != nil {
 		msaa = *r.pendingMSAA
 	}
+	r.msaa = msaa
+
+	presentMode := PresentModeUncapped // default matches backend PresentModeImmediate
+	if r.pendingPresentMode != nil {
+		presentMode = *r.pendingPresentMode
+	}
+	r.presentMode = presentMode
 
 	r.backend = newWGPURendererBackend(window.SurfaceDescriptor(), r.forceFallbackAdapter, msaa, r.gpuSerializedProfiling)
-
-	if r.pendingPresentMode != nil {
-		r.backend.SetPresentMode(*r.pendingPresentMode)
-	}
+	r.backend.SetPresentMode(presentMode)
 
 	r.backend.ConfigureSurface(window.Width(), window.Height())
 	r.Delegate = r

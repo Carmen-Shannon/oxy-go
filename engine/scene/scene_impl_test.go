@@ -19,6 +19,8 @@ import (
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	camera_mocks "github.com/Carmen-Shannon/oxy-go/engine/camera/mocks"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
+	collision_mocks "github.com/Carmen-Shannon/oxy-go/engine/collision/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	game_object_mocks "github.com/Carmen-Shannon/oxy-go/engine/game_object/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
@@ -42,6 +44,7 @@ import (
 	renderer_mocks "github.com/Carmen-Shannon/oxy-go/engine/renderer/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline"
 	pipeline_mocks "github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline/mocks"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipelineconfig"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/composition"
 	composition_mocks "github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/composition/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssao"
@@ -56,6 +59,369 @@ import (
 
 func TestRunSceneImplTests(t *testing.T) {
 	suite.Run(t, new(sceneImplTest))
+}
+
+func TestRunSceneSnapshotTests(t *testing.T) {
+	suite.Run(t, new(sceneSnapshotTest))
+}
+
+type sceneSnapshotTest struct {
+	suite.Suite
+}
+
+func (suite *sceneSnapshotTest) newScene() *scene {
+	return &scene{mu: &sync.RWMutex{}}
+}
+
+func (suite *sceneSnapshotTest) TestGetters() {
+	suite.Run("return the configured handlers and scalar budgets", func() {
+		lighting := light_mocks.NewMockLightingHandler(suite.T())
+		gbuf := gbuffer_mocks.NewMockHandler(suite.T())
+		ssaoH := ssao_mocks.NewMockHandler(suite.T())
+		ssrH := ssr_mocks.NewMockHandler(suite.T())
+		taaH := taa_mocks.NewMockHandler(suite.T())
+		comp := composition_mocks.NewMockHandler(suite.T())
+		fluidField := fluid_mocks.NewMockFluidField(suite.T())
+
+		s := &scene{
+			mu:                  &sync.RWMutex{},
+			lightHandler:        lighting,
+			gBufferHandler:      gbuf,
+			ssaoHandler:         ssaoH,
+			ssrHandler:          ssrH,
+			taaHandler:          taaH,
+			compositionHandler:  comp,
+			fluidFieldHandler:   fluidField,
+			computeWorkers:      8,
+			maxBonesGPU:         256,
+			lodEnabled:          true,
+			lod1Distance:        10,
+			lod2Distance:        20,
+			lodShadowBias:       3,
+			screenWidth:         1280,
+			screenHeight:        720,
+			initialScreenWidth:  1024,
+			initialScreenHeight: 768,
+			injections:          map[string]string{"MAX_BONES": "64u"},
+		}
+
+		suite.Equal(lighting, s.LightingHandler())
+		suite.Equal(gbuf, s.GBufferHandler())
+		suite.Equal(ssaoH, s.SSAOHandler())
+		suite.Equal(ssrH, s.SSRHandler())
+		suite.Equal(taaH, s.TAAHandler())
+		suite.Equal(comp, s.CompositionHandler())
+		suite.Equal(fluidField, s.FluidFieldHandler())
+		suite.Equal(8, s.ComputeWorkers())
+		suite.Equal(uint64(256), s.MaxBonesGPU())
+		suite.Equal(true, s.LODEnabled())
+		lod1, lod2 := s.LODDistances()
+		suite.InDelta(10, lod1, 1e-6)
+		suite.InDelta(20, lod2, 1e-6)
+		suite.Equal(3, s.LODShadowBias())
+		width, height := s.ScreenSize()
+		suite.Equal(1280, width)
+		suite.Equal(720, height)
+		initialWidth, initialHeight := s.InitialScreenSize()
+		suite.Equal(1024, initialWidth)
+		suite.Equal(768, initialHeight)
+		suite.Equal(map[string]string{"MAX_BONES": "64u"}, s.ShaderInjections())
+	})
+
+	suite.Run("ShaderInjections returns an empty map when nil", func() {
+		s := suite.newScene()
+		suite.Equal(map[string]string{}, s.ShaderInjections())
+	})
+}
+
+func (suite *sceneSnapshotTest) TestGameObjects() {
+	suite.Run("returns objects from both registries sorted by id and filters nils", func() {
+		s := &scene{
+			mu:                &sync.RWMutex{},
+			registry:          map[uint64]game_object.GameObject{},
+			ephemeralRegistry: map[uint64]game_object.GameObject{},
+		}
+		s.registry[3] = game_object.NewGameObject(game_object.WithID(3))
+		s.registry[1] = game_object.NewGameObject(game_object.WithID(1))
+		s.registry[99] = nil
+		s.ephemeralRegistry[2] = game_object.NewGameObject(game_object.WithID(2))
+		s.ephemeralRegistry[98] = nil
+
+		objs := s.GameObjects()
+		suite.Len(objs, 3)
+		suite.Equal(uint64(1), objs[0].ID())
+		suite.Equal(uint64(2), objs[1].ID())
+		suite.Equal(uint64(3), objs[2].ID())
+	})
+}
+
+func (suite *sceneSnapshotTest) TestSnapshotBasic() {
+	suite.Run("includes scalar config and omits absent handlers", func() {
+		s := &scene{
+			mu:                  &sync.RWMutex{},
+			name:                "main",
+			cullingDisabled:     true,
+			lodEnabled:          true,
+			lod1Distance:        10,
+			lod2Distance:        20,
+			lodShadowBias:       3,
+			computeWorkers:      8,
+			maxBonesGPU:         256,
+			screenWidth:         1280,
+			screenHeight:        720,
+			initialScreenWidth:  1024,
+			initialScreenHeight: 768,
+			injections:          map[string]string{"MAX_BONES": "64u"},
+		}
+
+		snap := s.Snapshot()
+		suite.Equal("main", snap["name"])
+		suite.Equal(true, snap["cullingDisabled"])
+		suite.Equal(true, snap["lodEnabled"])
+		suite.InDelta(10, snap["lod1Distance"].(float32), 1e-6)
+		suite.InDelta(20, snap["lod2Distance"].(float32), 1e-6)
+		suite.Equal(3, snap["lodShadowBias"])
+		suite.Equal(8, snap["computeWorkers"])
+		suite.Equal(uint64(256), snap["maxBonesGPU"])
+		suite.Equal([2]int{1280, 720}, snap["screenSize"])
+		suite.Equal([2]int{1024, 768}, snap["initialScreenSize"])
+		suite.Equal(map[string]string{"MAX_BONES": "64u"}, snap["shaderInjections"])
+		suite.Equal([3]float32{}, snap["ambientColor"])
+		suite.Empty(snap["objects"])
+		suite.Empty(snap["lights"])
+		for _, key := range []string{"lighting", "gbuffer", "ssao", "ssr", "taa", "composition", "physics", "fluid", "fluidField", "camera", "renderer"} {
+			suite.NotContains(snap, key)
+		}
+	})
+}
+
+func (suite *sceneSnapshotTest) TestSnapshotHandlers() {
+	suite.Run("includes handler snapshots and optional subsystem snapshots", func() {
+		lighting := light_mocks.NewMockLightingHandler(suite.T())
+		lighting.EXPECT().AmbientColor().Return([3]float32{0.1, 0.2, 0.3}).Maybe()
+		lighting.EXPECT().TileSize().Return(32).Maybe()
+		lighting.EXPECT().MaxLightsPerTile().Return(128).Maybe()
+		lighting.EXPECT().MaxGPULights().Return(512).Maybe()
+		lighting.EXPECT().Lights().Return([]light.Light{}).Maybe()
+
+		shadow := light_mocks.NewMockShadowHandler(suite.T())
+		shadow.EXPECT().ShadowNear().Return(float32(0.1)).Maybe()
+		shadow.EXPECT().ShadowFar().Return(float32(200)).Maybe()
+		shadow.EXPECT().ShadowNormalBiasScale().Return(float32(3)).Maybe()
+		shadow.EXPECT().ShadowMapResolution().Return(2048).Maybe()
+		shadow.EXPECT().PCFRadius().Return(float32(1)).Maybe()
+		shadow.EXPECT().PCFSamples().Return(uint32(16)).Maybe()
+		shadow.EXPECT().PCFSamplesSpot().Return(uint32(8)).Maybe()
+		shadow.EXPECT().ShadowInnerRadius().Return(float32(100)).Maybe()
+		shadow.EXPECT().CascadeCount().Return(2).Maybe()
+		shadow.EXPECT().LightShadowAtlasSlots().Return(64).Maybe()
+		shadow.EXPECT().LightShadowAtlasCols().Return(8).Maybe()
+		shadow.EXPECT().LightShadowTileSize().Return(512).Maybe()
+		lighting.EXPECT().ShadowHandler().Return(shadow).Maybe()
+
+		contact := light_mocks.NewMockContactShadowHandler(suite.T())
+		contact.EXPECT().Enabled().Return(true).Maybe()
+		contact.EXPECT().StepCount().Return(16).Maybe()
+		contact.EXPECT().MaxDistance().Return(float32(1)).Maybe()
+		contact.EXPECT().Thickness().Return(float32(0.05)).Maybe()
+		lighting.EXPECT().ContactShadowHandler().Return(contact).Maybe()
+
+		gbuf := gbuffer_mocks.NewMockHandler(suite.T())
+		gbuf.EXPECT().ScreenWidth().Return(1280).Maybe()
+		gbuf.EXPECT().ScreenHeight().Return(720).Maybe()
+
+		ssaoH := ssao_mocks.NewMockHandler(suite.T())
+		ssaoH.EXPECT().ScreenWidth().Return(1280).Maybe()
+		ssaoH.EXPECT().ScreenHeight().Return(720).Maybe()
+		ssaoH.EXPECT().SampleCount().Return(16).Maybe()
+		ssaoH.EXPECT().MaxSamples().Return(32).Maybe()
+		ssaoH.EXPECT().ScreenRadius().Return(float32(24)).Maybe()
+		ssaoH.EXPECT().Bias().Return(float32(0.025)).Maybe()
+		ssaoH.EXPECT().Power().Return(float32(2)).Maybe()
+		ssaoH.EXPECT().BlurRadius().Return(4).Maybe()
+		ssaoH.EXPECT().HalfResolution().Return(false).Maybe()
+
+		ssrH := ssr_mocks.NewMockHandler(suite.T())
+		ssrH.EXPECT().ScreenWidth().Return(1280).Maybe()
+		ssrH.EXPECT().ScreenHeight().Return(720).Maybe()
+		ssrH.EXPECT().MaxSteps().Return(64).Maybe()
+		ssrH.EXPECT().MaxDistance().Return(float32(50)).Maybe()
+		ssrH.EXPECT().Thickness().Return(float32(0.1)).Maybe()
+		ssrH.EXPECT().Stride().Return(float32(1)).Maybe()
+		ssrH.EXPECT().RoughnessCutoff().Return(float32(0.5)).Maybe()
+
+		taaH := taa_mocks.NewMockHandler(suite.T())
+		taaH.EXPECT().ScreenWidth().Return(1280).Maybe()
+		taaH.EXPECT().ScreenHeight().Return(720).Maybe()
+		taaH.EXPECT().BlendFactor().Return(float32(0.1)).Maybe()
+		taaH.EXPECT().HistoryRectificationScale().Return(float32(1)).Maybe()
+		taaH.EXPECT().RawHistoryOnly().Return(false).Maybe()
+		taaH.EXPECT().JitterScale().Return(float32(1)).Maybe()
+
+		comp := composition_mocks.NewMockHandler(suite.T())
+		comp.EXPECT().ScreenWidth().Return(1280).Maybe()
+		comp.EXPECT().ScreenHeight().Return(720).Maybe()
+		comp.EXPECT().ToneMappingEnabled().Return(true).Maybe()
+		comp.EXPECT().Exposure().Return(float32(1)).Maybe()
+		comp.EXPECT().AutoExposureEnabled().Return(false).Maybe()
+		comp.EXPECT().AdaptSpeed().Return(float32(1)).Maybe()
+		comp.EXPECT().MinExposure().Return(float32(0.1)).Maybe()
+		comp.EXPECT().MaxExposure().Return(float32(10)).Maybe()
+		comp.EXPECT().LuminanceWorkgroupSize().Return(16).Maybe()
+		comp.EXPECT().BloomEnabled().Return(false).Maybe()
+		comp.EXPECT().BloomThreshold().Return(float32(1)).Maybe()
+		comp.EXPECT().BloomIntensity().Return(float32(0.5)).Maybe()
+		comp.EXPECT().BloomMipCount().Return(5).Maybe()
+
+		physics := physics_mocks.NewMockPhysics(suite.T())
+		physics.EXPECT().Snapshot().Return(map[string]any{"fixedDt": float32(0.01)}).Maybe()
+
+		fluidSys := fluid_mocks.NewMockFluid(suite.T())
+		fluidSys.EXPECT().Snapshot().Return(map[string]any{"maxParticles": 100}).Maybe()
+
+		fluidField := fluid_mocks.NewMockFluidField(suite.T())
+		fluidField.EXPECT().Snapshot().Return(map[string]any{"hasBathymetry": false}).Maybe()
+
+		rend := renderer_mocks.NewMockRenderer(suite.T())
+		rend.EXPECT().Snapshot().Return(map[string]any{"backend": "wgpu"}).Maybe()
+
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().Snapshot().Return(map[string]any{"fov": float32(1)}).Maybe()
+
+		s := &scene{
+			mu:                 &sync.RWMutex{},
+			lightHandler:       lighting,
+			gBufferHandler:     gbuf,
+			ssaoHandler:        ssaoH,
+			ssrHandler:         ssrH,
+			taaHandler:         taaH,
+			compositionHandler: comp,
+			physicsHandler:     physics,
+			fluidHandler:       fluidSys,
+			fluidFieldHandler:  fluidField,
+			r:                  rend,
+			cam:                cam,
+		}
+
+		snap := s.Snapshot()
+		suite.Equal([3]float32{0.1, 0.2, 0.3}, snap["ambientColor"])
+
+		lightingSnap := snap["lighting"].(map[string]any)
+		suite.Equal([3]float32{0.1, 0.2, 0.3}, lightingSnap["ambientColor"])
+		suite.Equal(32, lightingSnap["tileSize"])
+		suite.Equal(128, lightingSnap["maxLightsPerTile"])
+		suite.Equal(512, lightingSnap["maxGPULights"])
+
+		shadowSnap := lightingSnap["shadow"].(map[string]any)
+		suite.InDelta(float32(0.1), shadowSnap["near"].(float32), 1e-6)
+		suite.Equal(2048, shadowSnap["mapResolution"])
+		suite.Equal(uint32(16), shadowSnap["pcfSamples"])
+
+		contactSnap := lightingSnap["contactShadow"].(map[string]any)
+		suite.Equal(true, contactSnap["enabled"])
+		suite.Equal(16, contactSnap["stepCount"])
+
+		gbufferSnap := snap["gbuffer"].(map[string]any)
+		suite.Equal(1280, gbufferSnap["screenWidth"])
+		suite.Equal(720, gbufferSnap["screenHeight"])
+
+		ssaoSnap := snap["ssao"].(map[string]any)
+		suite.Equal(16, ssaoSnap["sampleCount"])
+		suite.Equal(32, ssaoSnap["maxSamples"])
+
+		ssrSnap := snap["ssr"].(map[string]any)
+		suite.Equal(64, ssrSnap["maxSteps"])
+		suite.InDelta(float32(50), ssrSnap["maxDistance"].(float32), 1e-6)
+
+		taaSnap := snap["taa"].(map[string]any)
+		suite.InDelta(float32(0.1), taaSnap["blendFactor"].(float32), 1e-6)
+		suite.Equal(false, taaSnap["rawHistoryOnly"])
+
+		compositionSnap := snap["composition"].(map[string]any)
+		suite.Equal(true, compositionSnap["toneMappingEnabled"])
+		suite.Equal(16, compositionSnap["luminanceWorkgroupSize"])
+
+		suite.Equal(map[string]any{"fixedDt": float32(0.01)}, snap["physics"])
+		suite.Equal(map[string]any{"maxParticles": 100}, snap["fluid"])
+		suite.Equal(map[string]any{"hasBathymetry": false}, snap["fluidField"])
+		suite.Equal(map[string]any{"backend": "wgpu"}, snap["renderer"])
+		suite.Equal(map[string]any{"fov": float32(1)}, snap["camera"])
+	})
+}
+
+func (suite *sceneSnapshotTest) TestSnapshotObjects() {
+	suite.Run("includes snapshots of non-nil objects from both registries", func() {
+		s := &scene{
+			mu:                &sync.RWMutex{},
+			registry:          map[uint64]game_object.GameObject{},
+			ephemeralRegistry: map[uint64]game_object.GameObject{},
+		}
+		s.registry[3] = game_object.NewGameObject(game_object.WithID(3), game_object.WithName("a"))
+		s.registry[1] = game_object.NewGameObject(game_object.WithID(1), game_object.WithName("c"))
+		s.ephemeralRegistry[2] = game_object.NewGameObject(game_object.WithID(2), game_object.WithName("b"))
+		s.registry[99] = nil
+		s.ephemeralRegistry[98] = nil
+
+		snap := s.Snapshot()
+		objects := snap["objects"].([]map[string]any)
+		suite.Len(objects, 3)
+		suite.Equal(uint64(1), objects[0]["id"])
+		suite.Equal("c", objects[0]["name"])
+		suite.Equal(uint64(2), objects[1]["id"])
+		suite.Equal("b", objects[1]["name"])
+		suite.Equal(uint64(3), objects[2]["id"])
+		suite.Equal("a", objects[2]["name"])
+	})
+}
+
+func (suite *sceneSnapshotTest) TestSnapshotLights() {
+	suite.Run("marks lights attached to game objects", func() {
+		l := light.NewLight(light.LightTypeDirectional)
+		l.SetID(9)
+
+		lighting := light_mocks.NewMockLightingHandler(suite.T())
+		lighting.EXPECT().AmbientColor().Return([3]float32{}).Maybe()
+		lighting.EXPECT().TileSize().Return(32).Maybe()
+		lighting.EXPECT().MaxLightsPerTile().Return(128).Maybe()
+		lighting.EXPECT().MaxGPULights().Return(512).Maybe()
+		lighting.EXPECT().ShadowHandler().Return(nil).Maybe()
+		lighting.EXPECT().ContactShadowHandler().Return(nil).Maybe()
+		lighting.EXPECT().Lights().Return([]light.Light{nil, l}).Maybe()
+
+		obj := game_object.NewGameObject(game_object.WithID(5), game_object.WithLight(l))
+		emptyObj := game_object.NewGameObject(game_object.WithID(6))
+
+		s := &scene{
+			mu:           &sync.RWMutex{},
+			registry:     map[uint64]game_object.GameObject{77: nil},
+			lightHandler: lighting,
+			lightObjects: []game_object.GameObject{nil, emptyObj, obj},
+		}
+
+		snap := s.Snapshot()
+		lights := snap["lights"].([]map[string]any)
+		suite.Len(lights, 1)
+		suite.Equal(uint64(5), lights[0]["attachedObjectID"])
+		suite.Equal(true, lights[0]["hasAttachedObject"])
+	})
+}
+
+func (suite *sceneSnapshotTest) TestMapPipelineConfigShaderType() {
+	suite.Run("vertex type maps to the vertex shader type", func() {
+		suite.Equal(shader.ShaderTypeVertex, mapPipelineConfigShaderType(pipelineconfig.ShaderTypeVertex))
+	})
+
+	suite.Run("fragment type maps to the fragment shader type", func() {
+		suite.Equal(shader.ShaderTypeFragment, mapPipelineConfigShaderType(pipelineconfig.ShaderTypeFragment))
+	})
+
+	suite.Run("compute type maps to the compute shader type", func() {
+		suite.Equal(shader.ShaderTypeCompute, mapPipelineConfigShaderType(pipelineconfig.ShaderTypeCompute))
+	})
+
+	suite.Run("unknown type falls back to the vertex shader type", func() {
+		suite.Equal(shader.ShaderTypeVertex, mapPipelineConfigShaderType(pipelineconfig.ShaderType("unknown")))
+	})
 }
 
 type sceneImplTest struct {
@@ -188,6 +554,12 @@ func (suite *sceneImplTest) TestBuildInjectionMap() {
 		suite.scene.buildInjectionMap()
 		suite.NotNil(suite.scene.injections)
 		suite.Equal("64u", suite.scene.injections["max_bones"])
+		suite.Equal("8u", suite.scene.injections["mesh_collider_desc_words"])
+		suite.Equal("8u", suite.scene.injections["bvh_node_words"])
+		suite.Equal("12u", suite.scene.injections["mesh_triangle_words"])
+		suite.Equal("12u", suite.scene.injections["mesh_vertex_skin_words"])
+		suite.Equal("1u", suite.scene.injections["flag_mesh_collider_static"])
+		suite.Equal("2u", suite.scene.injections["flag_mesh_collider_skinned"])
 		suite.Contains(suite.scene.injections, "tile_size")
 		suite.Contains(suite.scene.injections, "max_lights_per_tile")
 		suite.Contains(suite.scene.injections, "num_threads")
@@ -4309,10 +4681,11 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
+		phMock.EXPECT().CollisionStagingBuffer().Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("phys_key").Return(nil).Times(8)
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(2)
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(8)
@@ -4340,10 +4713,11 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
+		phMock.EXPECT().CollisionStagingBuffer().Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("phys_key").Return(mockPipe).Times(8)
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(2)
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(8)
@@ -4371,10 +4745,11 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(9)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
+		phMock.EXPECT().CollisionStagingBuffer().Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("phys_key").Return(nil).Times(9)
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(2)
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(9)
@@ -4506,11 +4881,12 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(true).Once()
 		phMock.EXPECT().StagingBuffer().Return(nil).Once()
+		phMock.EXPECT().CollisionStagingBuffer().Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("phys_key").Return(nil).Times(8)
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(2)
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(8)
@@ -4538,11 +4914,12 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(4).Once()
 		phMock.EXPECT().BodiesCount().Return(2).Once()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(6)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(true).Once()
 		phMock.EXPECT().StagingBuffer().Return(stagingBuf).Once()
+		phMock.EXPECT().CollisionStagingBuffer().Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("phys_key").Return(nil).Times(8)
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(2)
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(8)
@@ -4684,10 +5061,11 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().ParticleCount().Return(0).Once()
 		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().MaxGridCells().Return(8).Once()
-		phMock.EXPECT().Buffers().Return(bufBGP).Times(4)
+		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key43").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
+		phMock.EXPECT().CollisionStagingBuffer().Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("phys_key43").Return(mockPhysPipe).Times(8)
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(2)
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(8)
@@ -6337,6 +6715,78 @@ func (suite *sceneImplTest) TestWithPhysics() {
 		opt := WithPhysicsHandler(physics.NewPhysics())
 		opt(s)
 		suite.NotNil(s.physicsHandler)
+	})
+}
+
+func (suite *sceneImplTest) TestWithCollisionHandler() {
+	suite.Run("sets collisionHandler", func() {
+		s := &scene{mu: &sync.RWMutex{}}
+		handler := collision.NewCollision()
+		opt := WithCollisionHandler(handler)
+		opt(s)
+		suite.Equal(handler, s.collisionHandler)
+	})
+}
+
+func (suite *sceneImplTest) TestPrepareComputeCollisionHandler() {
+	suite.Run("calls collision handler prepare even with nil physics", func() {
+		prepareComputeCam(suite)
+		col := collision_mocks.NewMockCollision(suite.T())
+		suite.scene.collisionHandler = col
+		col.EXPECT().Prepare(mock.Anything).Return().Once()
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+	})
+
+	suite.Run("lookup closure resolves registered objects without locking", func() {
+		prepareComputeCam(suite)
+		obj := game_object.NewGameObject(game_object.WithID(42), game_object.WithName("bound"))
+		suite.scene.registry = map[uint64]game_object.GameObject{42: obj}
+		col := collision_mocks.NewMockCollision(suite.T())
+		suite.scene.collisionHandler = col
+		mu := suite.scene.mu
+		lockDone := make(chan struct{})
+		col.EXPECT().Prepare(mock.Anything).Run(func(lookup func(uint64) (collision.Transform, bool)) {
+			// PrepareCompute already holds s.mu.RLock(). Queue a writer and
+			// wait for it to block on Lock: with a writer pending, a lookup
+			// that re-acquires the read lock (as the locking s.Get would)
+			// blocks, so the lock-free closure must still return promptly.
+			lockAttempted := make(chan struct{})
+			go func() {
+				close(lockAttempted)
+				mu.Lock()
+				mu.Unlock()
+				close(lockDone)
+			}()
+			<-lockAttempted
+			time.Sleep(10 * time.Millisecond)
+
+			got := make(chan collision.Transform, 1)
+			foundCh := make(chan bool, 1)
+			go func() {
+				tf, found := lookup(42)
+				got <- tf
+				foundCh <- found
+			}()
+			select {
+			case tf := <-got:
+				pos, scale, rot, _ := obj.TransformData()
+				suite.Equal(pos, tf.Position)
+				suite.Equal(rot, tf.Rotation)
+				suite.Equal(scale, tf.Scale)
+				suite.True(<-foundCh)
+			case <-time.After(time.Second):
+				suite.Fail("lookup closure blocked while a writer was pending")
+			}
+
+			_, found := lookup(999)
+			suite.False(found)
+		}).Return().Once()
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+		select {
+		case <-lockDone:
+		case <-time.After(time.Second):
+			suite.Fail("pending writer goroutine did not complete")
+		}
 	})
 }
 
@@ -9182,6 +9632,8 @@ func (suite *sceneImplTest) TestInitPhysics() {
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGPMock).Maybe()
 		phMock.EXPECT().SetPipelineKey(mock.Anything, mock.Anything).Maybe()
 		phMock.EXPECT().SetStagingBuffer(mock.Anything).Maybe()
+		phMock.EXPECT().CollisionRecordCapacity().Return(65536).Maybe()
+		phMock.EXPECT().SetCollisionStagingBuffer(mock.Anything).Maybe()
 		buffersBGPMock.EXPECT().Buffer(mock.Anything).Return((*wgpu.Buffer)(nil)).Maybe()
 		stageBGPMock.EXPECT().SetBuffer(mock.Anything, mock.Anything).Maybe()
 		return
@@ -9219,7 +9671,7 @@ func (suite *sceneImplTest) TestInitPhysics() {
 		makeBase()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Maybe()
-		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return((*wgpu.Buffer)(nil)).Once()
+		suite.rendererMock.EXPECT().CreateBuffer(mock.Anything, mock.Anything, mock.Anything).Return((*wgpu.Buffer)(nil)).Twice()
 		suite.NotPanics(func() { suite.scene.initPhysics() })
 	})
 
@@ -11059,7 +11511,7 @@ func (suite *sceneImplTest) TestCreateAnimator() {
 		matMock := material_mocks.NewMockMaterial(suite.T())
 		matMock.EXPECT().BindGroupProvider().Return(nil).Once()
 		matMock.EXPECT().PipelineKey().Return("mat-key").Once()
-		matMock.EXPECT().PipelineOptions().Return(nil).Once()
+		matMock.EXPECT().PipelineConfig().Return(pipelineconfig.PipelineConfig{}).Once()
 		suite.rendererMock.EXPECT().Pipeline("mat-key").Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("mat-key").Return(nil).Once()
 		fs.EXPECT().Declarations().Return([]shader.Annotation{}).Once()
@@ -11075,7 +11527,7 @@ func (suite *sceneImplTest) TestCreateAnimator() {
 		startAnimator(suite.scene.createAnimator(mdl, cs, vs, fs))
 	})
 
-	suite.Run("material PipelineOptions non-empty non-PipelineBuilderOption items filtered", func() {
+	suite.Run("material PipelineConfig with typed cull mode override registers pipeline", func() {
 		mdl, cs, vs, fs := makeBase()
 		mdl.EXPECT().Skinned().Return(false).Maybe()
 		mdl.EXPECT().BoundingRadius().Return(float32(1.0)).Once()
@@ -11088,7 +11540,7 @@ func (suite *sceneImplTest) TestCreateAnimator() {
 		matMock := material_mocks.NewMockMaterial(suite.T())
 		matMock.EXPECT().BindGroupProvider().Return(nil).Once()
 		matMock.EXPECT().PipelineKey().Return("mat-key-opts").Once()
-		matMock.EXPECT().PipelineOptions().Return([]any{"not-a-pipeline-option"}).Once()
+		matMock.EXPECT().PipelineConfig().Return(pipelineconfig.NewPipelineConfig(pipelineconfig.WithCullMode(wgpu.CullModeBack))).Once()
 		suite.rendererMock.EXPECT().Pipeline("mat-key-opts").Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("mat-key-opts").Return(nil).Once()
 		fs.EXPECT().Declarations().Return([]shader.Annotation{}).Once()
@@ -11104,7 +11556,7 @@ func (suite *sceneImplTest) TestCreateAnimator() {
 		startAnimator(suite.scene.createAnimator(mdl, cs, vs, fs))
 	})
 
-	suite.Run("material PipelineOptions with valid PipelineBuilderOption is included", func() {
+	suite.Run("material PipelineConfig with typed depth write override registers pipeline", func() {
 		mdl, cs, vs, fs := makeBase()
 		mdl.EXPECT().Skinned().Return(false).Maybe()
 		mdl.EXPECT().BoundingRadius().Return(float32(1.0)).Once()
@@ -11117,8 +11569,7 @@ func (suite *sceneImplTest) TestCreateAnimator() {
 		matMock := material_mocks.NewMockMaterial(suite.T())
 		matMock.EXPECT().BindGroupProvider().Return(nil).Once()
 		matMock.EXPECT().PipelineKey().Return("mat-key-valid").Once()
-		realOpt := pipeline.WithVertexShader(vs)
-		matMock.EXPECT().PipelineOptions().Return([]any{realOpt}).Once()
+		matMock.EXPECT().PipelineConfig().Return(pipelineconfig.NewPipelineConfig(pipelineconfig.WithDepthWriteEnabled(false))).Once()
 		suite.rendererMock.EXPECT().Pipeline("mat-key-valid").Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("mat-key-valid").Return(nil).Once()
 		fs.EXPECT().Declarations().Return([]shader.Annotation{}).Once()
@@ -11208,7 +11659,7 @@ func (suite *sceneImplTest) TestCreateAnimator() {
 		matMock := material_mocks.NewMockMaterial(suite.T())
 		matMock.EXPECT().BindGroupProvider().Return(nil).Once()
 		matMock.EXPECT().PipelineKey().Return("mat-err").Once()
-		matMock.EXPECT().PipelineOptions().Return(nil).Once()
+		matMock.EXPECT().PipelineConfig().Return(pipelineconfig.PipelineConfig{}).Once()
 		suite.rendererMock.EXPECT().Pipeline("mat-err").Return(nil).Once()
 		mdl.EXPECT().RenderMaterials().Return([]material.Material{matMock}).Once()
 		cs.EXPECT().Declarations().Return([]shader.Annotation{}).Maybe()
@@ -11959,6 +12410,7 @@ func (suite *sceneImplTest) TestRegisterLifecycleHooks() {
 		phMock.EXPECT().Bgps().Return(map[string]bind_group_provider.BindGroupProvider{}).Maybe()
 		phMock.EXPECT().Buffers().Return(nil).Once()
 		phMock.EXPECT().StagingBuffer().Return(nil).Once()
+		phMock.EXPECT().CollisionStagingBuffer().Return(nil).Once()
 
 		s.animatorPool = map[model.Model][]animator.Animator{
 			model_mocks.NewMockModel(suite.T()): {animMock},
@@ -12114,6 +12566,7 @@ func (suite *sceneImplTest) TestReleasePhysicsResources() {
 		phMock.EXPECT().Buffers().Return(nil).Once()
 		phMock.EXPECT().StagingBuffer().Return(&wgpu.Buffer{}).Once()
 		phMock.EXPECT().SetStagingBuffer(mock.Anything).Once()
+		phMock.EXPECT().CollisionStagingBuffer().Return(nil).Once()
 
 		suite.scene.physicsHandler = phMock
 		suite.scene.physicsSyncGroup = make(map[int]bind_group_provider.BindGroupProvider)
@@ -13113,7 +13566,7 @@ func (suite *sceneImplTest) TestWorldAABBMissingBranches() {
 		modelMax := [3]float32{1, 1, 1}
 		pos := [3]float32{0, 0, 0}
 		scale := [3]float32{-2, -2, -2}
-		wMin, wMax := worldAABB(modelMin, modelMax, pos, scale)
+		wMin, wMax := common.TransformAABB(modelMin, modelMax, pos, scale)
 		suite.InDelta(float64(-2), float64(wMin[0]), 1e-6)
 		suite.InDelta(float64(2), float64(wMax[0]), 1e-6)
 		suite.InDelta(float64(-2), float64(wMin[1]), 1e-6)
@@ -13127,7 +13580,7 @@ func (suite *sceneImplTest) TestWorldAABBMissingBranches() {
 		modelMax := [3]float32{1, 1, 1}
 		pos := [3]float32{2, 3, 4}
 		scale := [3]float32{2, 2, 2}
-		wMin, wMax := worldAABB(modelMin, modelMax, pos, scale)
+		wMin, wMax := common.TransformAABB(modelMin, modelMax, pos, scale)
 		suite.InDelta(float64(0), float64(wMin[0]), 1e-6)
 		suite.InDelta(float64(4), float64(wMax[0]), 1e-6)
 		suite.InDelta(float64(1), float64(wMin[1]), 1e-6)
@@ -19681,6 +20134,7 @@ func (suite *sceneImplTest) TestPrepareComputeFluidCoupled() {
 		ph.EXPECT().PipelineKey(mock.Anything).Return("ph_key").Maybe()
 		ph.EXPECT().Bgp(mock.Anything).Return(stageBGP).Maybe()
 		ph.EXPECT().ConsumeReadbackRequest().Return(false).Maybe()
+		ph.EXPECT().CollisionStagingBuffer().Return(nil).Maybe()
 		suite.scene.physicsHandler = ph
 
 		dispatched := &[]renderer.ComputeDispatch{}
@@ -19702,7 +20156,7 @@ func (suite *sceneImplTest) TestPrepareComputeFluidCoupled() {
 		d := *dispatched
 		suite.True(containsDispatchKey(d, "fl_coupling"))
 		suite.True(containsDispatchKey(d, "fl_surface_mesh_finalize"))
-		suite.Len(*writes, 8)
+		suite.Len(*writes, 9)
 		suite.Equal(8, (*writes)[0].Binding)
 		suite.Equal(9, (*writes)[1].Binding)
 		suite.Equal(3, (*writes)[2].Binding)

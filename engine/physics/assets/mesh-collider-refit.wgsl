@@ -13,6 +13,11 @@
 //   @binding(0) storage, read_write — collider_data: array<u32> (packed collider buffer)
 //   @binding(1) uniform             — params: ColliderUpdateParams (collider id)
 
+//@oxy:inject MESH_COLLIDER_DESC_WORDS u32 mesh_collider_desc_words
+//@oxy:inject BVH_NODE_WORDS u32 bvh_node_words
+//@oxy:inject MESH_TRIANGLE_WORDS u32 mesh_triangle_words
+//@oxy:inject FLAG_MESH_COLLIDER_SKINNED u32 flag_mesh_collider_skinned
+
 struct ColliderUpdateParams {
     collider_id:    u32,
     bone_count:     u32,
@@ -25,20 +30,20 @@ struct ColliderUpdateParams {
 
 @compute @workgroup_size(1)
 fn main() {
-    let base = params.collider_id * 8u;
+    let base = params.collider_id * MESH_COLLIDER_DESC_WORDS;
     let node_start = collider_data[base + 0u];
     let node_count = collider_data[base + 1u];
     let tri_start = collider_data[base + 2u];
     let tri_count = collider_data[base + 3u];
     let flags = collider_data[base + 5u];
 
-    if ((flags & 2u) == 0u) { return; }
+    if ((flags & FLAG_MESH_COLLIDER_SKINNED) == 0u) { return; }
 
     var idx = node_count;
     while (idx > 0u) {
         idx -= 1u;
 
-        let node_word = node_start + idx * 8u;
+        let node_word = node_start + idx * BVH_NODE_WORDS;
 
         let child0 = collider_data[node_word + 3u];
         let child1 = collider_data[node_word + 7u];
@@ -49,13 +54,13 @@ fn main() {
         if ((child1 & 0x80000000u) != 0u) {
             let first_tri = child0;
             let leaf_count = child1 & 0x7FFFFFFFu;
-            let prev_tri_start = tri_start + tri_count * 12u;
+            let prev_tri_start = tri_start + tri_count * MESH_TRIANGLE_WORDS;
             var first = true;
             for (var ti = 0u; ti < leaf_count; ti++) {
                 let tri_index = first_tri + ti;
                 if (tri_index >= tri_count) { continue; }
-                let tri_word = tri_start + tri_index * 12u;
-                let prev_tri_word = prev_tri_start + tri_index * 12u;
+                let tri_word = tri_start + tri_index * MESH_TRIANGLE_WORDS;
+                let prev_tri_word = prev_tri_start + tri_index * MESH_TRIANGLE_WORDS;
                 for (var corner = 0u; corner < 3u; corner++) {
                     let v = vec3<f32>(
                         bitcast<f32>(collider_data[tri_word + corner * 3u + 0u]),
@@ -78,8 +83,8 @@ fn main() {
                 }
             }
         } else {
-            let child0_word = node_start + child0 * 8u;
-            let child1_word = node_start + child1 * 8u;
+            let child0_word = node_start + child0 * BVH_NODE_WORDS;
+            let child1_word = node_start + child1 * BVH_NODE_WORDS;
             let child0_min = vec3<f32>(
                 bitcast<f32>(collider_data[child0_word + 0u]),
                 bitcast<f32>(collider_data[child0_word + 1u]),

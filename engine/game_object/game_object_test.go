@@ -347,3 +347,53 @@ func (suite *gameObjectTest) TestSetScale() {
 		suite.obj.SetScale(2, 3, 4)
 	})
 }
+
+func (suite *gameObjectTest) TestSnapshot() {
+	suite.Run("includes identity flags and initial transforms", func() {
+		obj := game_object.NewGameObject(
+			game_object.WithID(7),
+			game_object.WithName("player"),
+			game_object.WithEnabled(true),
+			game_object.WithEphemeral(true),
+			game_object.WithContactShadowExcluded(true),
+			game_object.WithPosition(1, 2, 3),
+			game_object.WithScale(4, 5, 6),
+			game_object.WithRotation(7, 8, 9),
+			game_object.WithRotationSpeed(10, 11, 12),
+		)
+		snap := obj.Snapshot()
+		suite.Equal(uint64(7), snap["id"])
+		suite.Equal("player", snap["name"])
+		suite.Equal(true, snap["enabled"])
+		suite.Equal(true, snap["ephemeral"])
+		suite.Equal([3]float32{1, 2, 3}, snap["position"])
+		suite.Equal([3]float32{4, 5, 6}, snap["scale"])
+		suite.Equal([3]float32{7, 8, 9}, snap["rotation"])
+		suite.Equal([3]float32{10, 11, 12}, snap["rotationSpeed"])
+		suite.Equal(true, snap["contactShadowExcluded"])
+		suite.Equal([3]float32{1, 2, 3}, snap["initialPosition"])
+		suite.Equal([3]float32{4, 5, 6}, snap["initialScale"])
+		suite.Equal([3]float32{7, 8, 9}, snap["initialRotation"])
+		suite.Equal([3]float32{10, 11, 12}, snap["initialRotationSpeed"])
+		suite.Equal(false, snap["hasLight"])
+		suite.NotContains(snap, "model")
+		suite.NotContains(snap, "rigidBody")
+	})
+
+	suite.Run("includes nested model light and rigid body snapshots", func() {
+		suite.modelMock.EXPECT().Snapshot().Return(map[string]any{"name": "m"}).Once()
+		suite.lightMock.EXPECT().Snapshot().Return(map[string]any{"name": "l"}).Once()
+		suite.rigidBodyMock.EXPECT().Snapshot().Return(map[string]any{"position": [3]float32{}}).Once()
+
+		obj := game_object.NewGameObject(
+			game_object.WithModel(suite.modelMock),
+			game_object.WithLight(suite.lightMock),
+			game_object.WithRigidBody(suite.rigidBodyMock),
+		)
+		snap := obj.Snapshot()
+		suite.Equal(true, snap["hasLight"])
+		suite.Equal(map[string]any{"name": "m"}, snap["model"])
+		suite.Equal(map[string]any{"name": "l"}, snap["light"])
+		suite.Equal(map[string]any{"position": [3]float32{}}, snap["rigidBody"])
+	})
+}

@@ -479,3 +479,26 @@ func (g *GPUGridParams) Marshal() []byte {
 
 	return buf
 }
+
+// GPUContact is the GPU-aligned representation of a single particle-particle
+// contact record emitted by the collision-reaction shader for CPU-side
+// scripting events. It matches the WGSL physics_contact struct layout exactly
+// (48 bytes, std430 / WGSL aligned).
+type GPUContact struct {
+	BodyA  uint32     // offset  0: lower body index of the contacting pair
+	BodyB  uint32     // offset  4: higher body index of the contacting pair
+	Depth  float32    // offset  8: penetration depth (diameter - distance)
+	Pad    uint32     // offset 12: unused padding (std430 alignment)
+	Point  [3]float32 // offset 16: contact midpoint in world space
+	Pad2   float32    // offset 28: unused padding (vec3 → vec4 stride)
+	Normal [3]float32 // offset 32: contact normal (points from BodyB toward BodyA)
+	Pad3   float32    // offset 44: unused padding (vec3 → vec4 stride)
+}
+
+// Size returns the size of the GPUContact struct in bytes.
+//
+// Returns:
+//   - int: the struct size in bytes (48)
+func (g *GPUContact) Size() int {
+	return int(unsafe.Sizeof(*g))
+}

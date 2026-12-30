@@ -141,3 +141,39 @@ func (r *rigidBody) computeInverseInertiaTensor() {
 	}
 	r.inverseInertiaTensorBody = inv
 }
+
+// Snapshot returns a JSON-serializable editor view of this rigid body.
+// It exposes the body's world transform, velocities, physical coefficients,
+// state flags, and particle list; inverse inertia, pending forces/torques,
+// the delegate, the mutex, and runtime indices are excluded.
+//
+// Returns:
+//   - map[string]any: a JSON-ready map of the rigid body's editable fields
+func (r *rigidBody) Snapshot() map[string]any {
+	particles := make([]map[string]any, 0, len(r.particles))
+	for _, p := range r.particles {
+		particles = append(particles, map[string]any{
+			"localPosition": p.LocalPosition,
+			"surfaceNormal": p.SurfaceNormal,
+		})
+	}
+	return map[string]any{
+		"position":          r.position,
+		"quaternion":        r.quaternion,
+		"velocity":          r.velocity,
+		"angularVelocity":   r.angularVelocity,
+		"mass":              r.mass,
+		"inverseMass":       r.inverseMass,
+		"bounce":            r.bounce,
+		"friction":          r.friction,
+		"rollingResistance": r.rollingResistance,
+		"active":            r.active,
+		"static":            r.static,
+		"kinematic":         r.kinematic,
+		"particleRadius":    r.particleRadius,
+		"surfaceOnly":       r.surfaceOnly,
+		"meshCollider":      r.meshCollider,
+		"particles":         particles,
+		"particleCount":     len(r.particles),
+	}
+}

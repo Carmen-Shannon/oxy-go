@@ -692,12 +692,25 @@ type Renderer interface {
 
 	// CurrentFrameSlot returns the index of the frame slot currently being encoded (0 or 1).
 	CurrentFrameSlot() int
+
+	// Snapshot returns a JSON-ready map capturing the renderer's configuration —
+	// backend type, resolved present mode, MSAA sample count, software renderer
+	// forcing, GPU serialized profiling, and shader injections. The pipeline
+	// cache, backend GPU handles, and runtime frame state are intentionally
+	// excluded.
+	//
+	// Returns:
+	//   - map[string]any: the JSON-ready renderer snapshot map
+	Snapshot() map[string]any
 }
 
 var _ Renderer = &renderer{}
 
-func (r *renderer) Resize(width, height int)                            { r.backend.ConfigureSurface(width, height) }
-func (r *renderer) SetPresentMode(mode PresentMode)                     { r.backend.SetPresentMode(mode) }
+func (r *renderer) Resize(width, height int) { r.backend.ConfigureSurface(width, height) }
+func (r *renderer) SetPresentMode(mode PresentMode) {
+	r.presentMode = mode
+	r.backend.SetPresentMode(mode)
+}
 func (r *renderer) Pipelines() map[string]pipeline.Pipeline             { return r.pipelineCache }
 func (r *renderer) SetPipelines(pipelines map[string]pipeline.Pipeline) { r.pipelineCache = pipelines }
 func (r *renderer) BeginComputeFrame()                                  { r.backend.BeginComputeFrame() }

@@ -25,6 +25,12 @@ type Window interface {
 	//   - callback: function to call (or nil to disable)
 	SetUpdateCallback(callback func())
 
+	// SetCloseCallback sets the function called when a window close is requested.
+	//
+	// Parameters:
+	//   - callback: function to call (or nil to disable)
+	SetCloseCallback(callback func())
+
 	// SetResizeCallback sets the function called when the window is resized.
 	//
 	// Parameters:
@@ -102,6 +108,14 @@ type Window interface {
 	// Returns:
 	//   - int: height in pixels
 	Height() int
+
+	// Snapshot returns a JSON-ready map capturing the window's configuration and
+	// callback registration state. The platform backend, surface descriptor, and
+	// callback functions are intentionally excluded.
+	//
+	// Returns:
+	//   - map[string]any: the JSON-ready window snapshot map
+	Snapshot() map[string]any
 }
 
 var _ Window = &window{}
@@ -138,6 +152,10 @@ func (w *window) Height() int { return w.height }
 
 func (w *window) SetMiddleMouseDownCallback(callback func(x, y int32)) {
 	w.onMiddleMouseDown = callback
+}
+
+func (w *window) SetCloseCallback(callback func()) {
+	w.onClose = callback
 }
 
 func (w *window) ProcessMessages() {

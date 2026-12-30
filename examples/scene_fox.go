@@ -19,9 +19,8 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	bgp "github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
-	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipelineconfig"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/taa"
-	"github.com/Carmen-Shannon/oxy-go/engine/renderer/shader"
 	"github.com/Carmen-Shannon/oxy-go/engine/scene"
 	"github.com/Carmen-Shannon/oxy-go/engine/window"
 )
@@ -90,9 +89,11 @@ func main() {
 		material.WithName("tint"),
 		material.WithPipelineKey(foxModel.Name()+"_tint"),
 		material.WithPipelineOptions(
-			pipeline.WithFragmentShader(shader.NewShader("tint_frag", shader.ShaderTypeFragment, "examples/assets/shaders/tint-overlay-frag.wgsl", shader.WithInjections(injections))),
-			pipeline.WithBlendEnabled(true),
-			pipeline.WithBlendState(&wgpu.BlendState{
+			pipelineconfig.WithFragmentShader(pipelineconfig.NewShaderConfig(
+				"tint_frag", pipelineconfig.ShaderTypeFragment, "examples/assets/shaders/tint-overlay-frag.wgsl", injections,
+			)),
+			pipelineconfig.WithBlendEnabled(true),
+			pipelineconfig.WithBlendState(&wgpu.BlendState{
 				Color: wgpu.BlendComponent{
 					SrcFactor: wgpu.BlendFactorSrcAlpha,
 					DstFactor: wgpu.BlendFactorOneMinusSrcAlpha,
@@ -104,8 +105,8 @@ func main() {
 					Operation: wgpu.BlendOperationAdd,
 				},
 			}),
-			pipeline.WithDepthCompare(wgpu.CompareFunctionLessEqual),
-			pipeline.WithDepthWriteEnabled(false),
+			pipelineconfig.WithDepthCompare(wgpu.CompareFunctionLessEqual),
+			pipelineconfig.WithDepthWriteEnabled(false),
 		),
 	)
 
@@ -114,7 +115,9 @@ func main() {
 		material.WithName("rainbow"),
 		material.WithPipelineKey(foxModel.Name()+"_rainbow"),
 		material.WithPipelineOptions(
-			pipeline.WithFragmentShader(shader.NewShader("rainbow_frag", shader.ShaderTypeFragment, "examples/assets/shaders/skinned-rainbow-frag.wgsl", shader.WithInjections(injections))),
+			pipelineconfig.WithFragmentShader(pipelineconfig.NewShaderConfig(
+				"rainbow_frag", pipelineconfig.ShaderTypeFragment, "examples/assets/shaders/skinned-rainbow-frag.wgsl", injections,
+			)),
 		),
 	)
 
@@ -123,11 +126,15 @@ func main() {
 		material.WithName("overlay"),
 		material.WithPipelineKey(foxModel.Name()+"_overlay"),
 		material.WithPipelineOptions(
-			pipeline.WithVertexShader(shader.NewShader("outline_vert", shader.ShaderTypeVertex, "examples/assets/shaders/outline-vert.wgsl", shader.WithInjections(injections))),
-			pipeline.WithFragmentShader(shader.NewShader("overlay_frag", shader.ShaderTypeFragment, "examples/assets/shaders/overlay-frag.wgsl", shader.WithInjections(injections))),
-			pipeline.WithCullMode(wgpu.CullModeFront),
-			pipeline.WithDepthCompare(wgpu.CompareFunctionLessEqual),
-			pipeline.WithDepthWriteEnabled(false),
+			pipelineconfig.WithVertexShader(pipelineconfig.NewShaderConfig(
+				"outline_vert", pipelineconfig.ShaderTypeVertex, "examples/assets/shaders/outline-vert.wgsl", injections,
+			)),
+			pipelineconfig.WithFragmentShader(pipelineconfig.NewShaderConfig(
+				"overlay_frag", pipelineconfig.ShaderTypeFragment, "examples/assets/shaders/overlay-frag.wgsl", injections,
+			)),
+			pipelineconfig.WithCullMode(wgpu.CullModeFront),
+			pipelineconfig.WithDepthCompare(wgpu.CompareFunctionLessEqual),
+			pipelineconfig.WithDepthWriteEnabled(false),
 		),
 	)
 

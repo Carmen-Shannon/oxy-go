@@ -893,7 +893,7 @@ func (suite *gltfMeshExtractorImplTest) TestGltfWalkNode() {
 
 func (suite *gltfMeshExtractorImplTest) TestGltfQuatToMatrix() {
 	suite.Run("identity quaternion produces identity rotation matrix", func() {
-		m := gltfQuatToMatrix([4]float32{0, 0, 0, 1})
+		m := common.QuatToMat4([4]float32{0, 0, 0, 1})
 		suite.InDelta(float32(1), m[0], 1e-6)
 		suite.InDelta(float32(0), m[1], 1e-6)
 		suite.InDelta(float32(0), m[2], 1e-6)
@@ -907,7 +907,7 @@ func (suite *gltfMeshExtractorImplTest) TestGltfQuatToMatrix() {
 	})
 
 	suite.Run("180-degree rotation around Y: q=(0,1,0,0) produces correct matrix", func() {
-		m := gltfQuatToMatrix([4]float32{0, 1, 0, 0})
+		m := common.QuatToMat4([4]float32{0, 1, 0, 0})
 		suite.InDelta(float32(-1), m[0], 1e-6)
 		suite.InDelta(float32(1), m[5], 1e-6)
 		suite.InDelta(float32(-1), m[10], 1e-6)
@@ -970,7 +970,7 @@ func (suite *gltfMeshExtractorImplTest) TestGltfTransformPoint() {
 	suite.Run("identity matrix returns same point", func() {
 		m := identityMatrix()
 		p := [3]float32{1, 2, 3}
-		result := gltfTransformPoint(m, p)
+		result := common.TransformPoint(m[:], p)
 		suite.InDelta(float32(1), result[0], 1e-6)
 		suite.InDelta(float32(2), result[1], 1e-6)
 		suite.InDelta(float32(3), result[2], 1e-6)
@@ -980,7 +980,7 @@ func (suite *gltfMeshExtractorImplTest) TestGltfTransformPoint() {
 		m := identityMatrix()
 		m[12], m[13], m[14] = 5, 0, 0
 		p := [3]float32{0, 0, 0}
-		result := gltfTransformPoint(m, p)
+		result := common.TransformPoint(m[:], p)
 		suite.InDelta(float32(5), result[0], 1e-6)
 		suite.InDelta(float32(0), result[1], 1e-6)
 		suite.InDelta(float32(0), result[2], 1e-6)
