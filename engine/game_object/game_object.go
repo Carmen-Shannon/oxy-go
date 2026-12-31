@@ -202,7 +202,8 @@ type GameObject interface {
 	// Snapshot returns a JSON-serializable editor view of this GameObject.
 	// It exposes identity, enabled/ephemeral flags, contact-shadow exclusion,
 	// transform data (current and initial values), and snapshots of the attached
-	// model and light when present; GPU and animator internals are excluded.
+	// model, light, and rigid body when present; GPU and animator internals are
+	// excluded.
 	//
 	// Returns:
 	//   - map[string]any: a JSON-ready map of the object's editable fields
@@ -311,14 +312,6 @@ func (g *gameObject) SetScale(sx, sy, sz float32) {
 	g.animator.SetInstanceTransform(uint32(g.animatorInstanceID), pos, [3]float32{sx, sy, sz})
 }
 
-// Snapshot returns a JSON-serializable editor view of this GameObject.
-// It exposes identity, enabled/ephemeral flags, contact-shadow exclusion,
-// transform data (current and initial values), and snapshots of the attached
-// model, light, and rigid body when present; GPU and animator internals are
-// excluded.
-//
-// Returns:
-//   - map[string]any: a JSON-ready map of the object's editable fields
 func (g *gameObject) Snapshot() map[string]any {
 	pos, scale, rot, rotSpeed := g.TransformData()
 	snap := map[string]any{

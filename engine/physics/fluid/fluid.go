@@ -222,9 +222,10 @@ type Fluid interface {
 	SurfaceMeshProvider() bind_group_provider.BindGroupProvider
 
 	// Snapshot returns a JSON-serializable editor view of the fluid solver.
-	// It exposes the authored solver, source, collider, heightmap, and
-	// surface-wave configuration only; runtime GPU state (particles, grid,
-	// SDF, providers, staging, and pipelines) is excluded.
+	// It exposes the authored solver, source, collider, heightmap, surface-wave
+	// configuration, and the authored and effective scalar settings only; runtime
+	// GPU state (particles, grid, SDF, body-SDF, surface-provider, wave ping-pong
+	// buffers, the accumulator, staged state, providers, and pipelines) is excluded.
 	//
 	// Returns:
 	//   - map[string]any: a JSON-ready map of the fluid configuration
@@ -942,14 +943,6 @@ func (f *fluidImpl) SurfaceDrawEnabled() bool {
 	return f.surfaceDrawEnabled
 }
 
-// Snapshot returns a JSON-serializable editor view of this fluid system.
-// It exposes the authored/effective scalar settings, sources, heightmap,
-// static colliders, and surface-wave configuration only; runtime particle,
-// grid, SDF, body-SDF, surface-provider, wave ping-pong, accumulator, staged,
-// provider, and pipeline state are excluded.
-//
-// Returns:
-//   - map[string]any: a JSON-ready map of the fluid configuration
 func (f *fluidImpl) Snapshot() map[string]any {
 	sources := make([]map[string]any, 0, len(f.sources))
 	for _, src := range f.sources {

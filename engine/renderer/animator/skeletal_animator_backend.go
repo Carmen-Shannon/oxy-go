@@ -268,19 +268,6 @@ func (s *skeletalAnimatorBackendImpl) AddInstance() (uint32, error) {
 	return idx, nil
 }
 
-// TODO: experimental method for managing the Animator's instance size.
-// RemoveInstance removes the instance at the given index using a swap-remove strategy.
-// The last instance's animation data, playback state, and model matrix are copied into the
-// removed slot and instanceCount is decremented. Returns true if a swap was performed
-// (i.e. the removed index was not the last element), meaning the caller must update the
-// swapped GameObject's stored instance index to `index`. Returns false if no swap occurred.
-//
-// Parameters:
-//   - index: the instance index to remove
-//
-// Returns:
-//   - uint32: the old last index that was swapped into the removed slot (only meaningful when bool is true)
-//   - bool: true if the last instance was swapped into the removed slot
 func (s *skeletalAnimatorBackendImpl) RemoveInstance(index uint32) (uint32, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -959,14 +946,6 @@ func (s *skeletalAnimatorBackendImpl) InstanceTransform(index uint32) (pos, scal
 	return
 }
 
-// TODO: experimental method for managing the Animator's instance size.
-// Grow increases the maximum instance capacity to newMax, preserving all existing instance,
-// state, and model-matrix data. CPU-side slices are reallocated and copied, and the
-// needsRebuild flag is set. The scene's PrepareCompute pre-pass then rebuilds the GPU buffers
-// and calls ClearNeedsRebuild. No-op if newMax is less than or equal to the current maxInstances.
-//
-// Parameters:
-//   - newMax: the new maximum number of instances to support
 func (s *skeletalAnimatorBackendImpl) Grow(newMax uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1027,17 +1006,12 @@ func (s *skeletalAnimatorBackendImpl) Grow(newMax uint32) {
 	s.needsRebuild = true
 }
 
-// TODO: experimental method for managing the Animator's instance size.
-// NeedsRebuild reports whether a Grow has occurred that requires GPU buffer recreation.
 func (s *skeletalAnimatorBackendImpl) NeedsRebuild() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.needsRebuild
 }
 
-// TODO: experimental method for managing the Animator's instance size.
-// ClearNeedsRebuild resets the needsRebuild flag. The scene calls this after its
-// PrepareCompute pre-pass has rebuilt the GPU buffers via scene.rebuildAnimatorGPU.
 func (s *skeletalAnimatorBackendImpl) ClearNeedsRebuild() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

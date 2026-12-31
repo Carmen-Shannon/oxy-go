@@ -257,75 +257,30 @@ func (m *material) SetProvider(group int, provider bind_group_provider.BindGroup
 	m.providers[group] = provider
 }
 
-// SetBaseColor updates the albedo/diffuse RGBA color of the material.
-// The supplied array is copied, so later mutation of the caller's array
-// does not affect the material.
-//
-// Parameters:
-//   - color: the new base color as RGBA values
 func (m *material) SetBaseColor(color [4]float32) {
 	m.baseColor = color
 }
 
-// SetMetallic updates the metallic factor of the material.
-// The value is clamped to [0,1]; NaN is mapped to 0.
-//
-// Parameters:
-//   - metallic: the new metallic factor (0.0 = dielectric, 1.0 = metal)
 func (m *material) SetMetallic(metallic float32) {
 	m.metallic = clampUnit(metallic)
 }
 
-// SetRoughness updates the roughness factor of the material.
-// The value is clamped to [0,1]; NaN is mapped to 0.
-//
-// Parameters:
-//   - roughness: the new roughness factor (0.0 = smooth, 1.0 = rough)
 func (m *material) SetRoughness(roughness float32) {
 	m.roughness = clampUnit(roughness)
 }
 
-// SetAlphaCutoff updates the alpha discard threshold for the material.
-// The value is clamped to [0,1]; NaN is mapped to 0.
-//
-// Parameters:
-//   - cutoff: the new alpha cutoff threshold
 func (m *material) SetAlphaCutoff(cutoff float32) {
 	m.alphaCutoff = clampUnit(cutoff)
 }
 
-// SetDiffuseTexture replaces the diffuse/albedo texture reference. A nil texture
-// clears the slot so the scene falls back to its default diffuse texture.
-// Updating a texture only changes CPU-side material state; call
-// Scene.UpdateMaterialTextures to upload the new texture and rebuild the GPU
-// bindings.
-//
-// Parameters:
-//   - tex: the new diffuse texture, or nil to restore the fallback
 func (m *material) SetDiffuseTexture(tex *common.ImportedTexture) {
 	m.diffuseTexture = tex
 }
 
-// SetNormalTexture replaces the normal map texture reference. A nil texture
-// clears the slot so the scene falls back to its default normal texture.
-// Updating a texture only changes CPU-side material state; call
-// Scene.UpdateMaterialTextures to upload the new texture and rebuild the GPU
-// bindings.
-//
-// Parameters:
-//   - tex: the new normal texture, or nil to restore the fallback
 func (m *material) SetNormalTexture(tex *common.ImportedTexture) {
 	m.normalTexture = tex
 }
 
-// SetMetallicRoughnessTexture replaces the metallic-roughness texture reference.
-// A nil texture clears the slot so the scene falls back to its default
-// metallic-roughness texture. Updating a texture only changes CPU-side material
-// state; call Scene.UpdateMaterialTextures to upload the new texture and rebuild
-// the GPU bindings.
-//
-// Parameters:
-//   - tex: the new metallic-roughness texture, or nil to restore the fallback
 func (m *material) SetMetallicRoughnessTexture(tex *common.ImportedTexture) {
 	m.metallicRoughnessTexture = tex
 }
@@ -350,8 +305,6 @@ func clampUnit(v float32) float32 {
 	return v
 }
 
-// InitializeParamsTarget records the params uniform target and returns the full
-// initial GPUMaterialParams write for the material's current scalar properties.
 func (m *material) InitializeParamsTarget(provider bind_group_provider.BindGroupProvider, binding int) bind_group_provider.BufferWrite {
 	m.paramsProvider = provider
 	m.paramsBinding = binding
@@ -377,8 +330,6 @@ func (m *material) InitializeParamsTarget(provider bind_group_provider.BindGroup
 	}
 }
 
-// ParamsWrites stages the scalar surface and UseMRTexture writes for the recorded
-// params target, returning nil when no target has been recorded.
 func (m *material) ParamsWrites() []bind_group_provider.BufferWrite {
 	if m.paramsProvider == nil {
 		return nil
@@ -407,13 +358,6 @@ func (m *material) ParamsWrites() []bind_group_provider.BufferWrite {
 	}
 }
 
-// Snapshot returns a JSON-serializable editor view of this Material.
-// It exposes scalar surface properties, texture metadata, the pipeline key, and
-// the typed pipeline configuration; GPU resource references (bind groups) are
-// excluded.
-//
-// Returns:
-//   - map[string]any: a JSON-ready map of the material's editable fields
 func (m *material) Snapshot() map[string]any {
 	snapshot := map[string]any{
 		"name":                     m.Name(),

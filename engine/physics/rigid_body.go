@@ -255,12 +255,6 @@ func (r *rigidBody) ParticleRadius() float32              { return r.particleRad
 func (r *rigidBody) SurfaceOnly() bool                    { return r.surfaceOnly }
 func (r *rigidBody) SetVelocity(velocity [3]float32)      { r.velocity = velocity }
 
-// MeshCollider reports whether this rigid body opts into GPU mesh collider
-// collision using the model's exact BVH triangle mesh instead of voxelized
-// particles.
-//
-// Returns:
-//   - bool: true when the body uses a mesh collider, false otherwise.
 func (r *rigidBody) MeshCollider() bool                 { return r.meshCollider }
 func (r *rigidBody) SetMass(mass float32)               { r.mass = mass }
 func (r *rigidBody) SetInverseMass(inverseMass float32) { r.inverseMass = inverseMass }

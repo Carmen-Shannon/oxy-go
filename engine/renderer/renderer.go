@@ -645,7 +645,9 @@ type Renderer interface {
 	EndCompositionFrame()
 
 	// FlushFrame submits all accumulated per-frame command buffers to the GPU in a
-	// single queue submission and clears the pending slice.
+	// single queue submission, releases each command buffer, and clears the pending
+	// slice. It stores the returned SubmissionIndex for the current frame slot,
+	// advances the slot, and returns the index so callers can observe it.
 	FlushFrame() wgpu.SubmissionIndex
 
 	// WaitIdle blocks until all in-flight GPU work has completed.
@@ -688,9 +690,12 @@ type Renderer interface {
 	// a library-level bug in github.com/Carmen-Shannon/webgpu.
 	GPUTimings() map[string]float64
 
-	// SyncGPUTimestamps is retained for interface compatibility. It performs a frames-in-flight
-	// fence via Device.Poll; GPU timestamp readback via MapAsync is permanently disabled due to
-	// a library-level bug in github.com/Carmen-Shannon/webgpu.
+	// SyncGPUTimestamps is retained for interface compatibility. It waits for the prior
+	// occupant of the current frame slot to complete via a scoped Device.Poll targeted at
+	// that slot's SubmissionIndex. This avoids a full GPU drain while still ensuring the
+	// slot's resources are safe to reuse; it is a no-op when no submission has been
+	// recorded for the slot yet. GPU timestamp readback via MapAsync is permanently
+	// disabled due to a library-level bug in github.com/Carmen-Shannon/webgpu.
 	SyncGPUTimestamps()
 
 	// CurrentFrameSlot returns the index of the frame slot currently being encoded (0 or 1).

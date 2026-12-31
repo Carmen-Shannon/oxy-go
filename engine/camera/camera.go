@@ -303,13 +303,6 @@ func (c *camera) SetBindGroupProvider(provider bind_group_provider.BindGroupProv
 	c.bindGroupProvider = provider
 }
 
-// Snapshot returns a JSON-serializable editor view of this Camera.
-// It exposes perspective settings, the current position/target, and the
-// attached controller's orbit/pan parameters (or zero values when no
-// controller is attached).
-//
-// Returns:
-//   - map[string]any: a JSON-ready map of the camera's editable fields
 func (c *camera) Snapshot() map[string]any {
 	ux, uy, uz := c.Up()
 	position := [3]float32{}

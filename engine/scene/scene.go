@@ -164,15 +164,17 @@ type Scene interface {
 
 	// UpdateMaterial uploads a material's current scalar surface properties
 	// (base color, metallic, roughness, alpha cutoff) to its GPUMaterialParams
-	// uniform buffer. The material must have been initialized on a scene first.
-	// Panics are avoided; an error is returned when the material is nil, the scene
-	// has no renderer, or the material does not expose an initialized params target.
+	// uniform buffer. The material must have been initialized on this scene first
+	// (via AddGameObject or initMaterialGPU) so it exposes a params target. Scalar
+	// uniform updates do not change providers or pipelines, so the draw cache is
+	// left untouched. Panics are avoided; an error is returned instead.
 	//
 	// Parameters:
 	//   - mat: the material whose scalar surface properties to upload
 	//
 	// Returns:
-	//   - error: an error if the material cannot be updated
+	//   - error: an error if the material is nil, the scene has no renderer, or the
+	//     material does not expose an initialized params target
 	UpdateMaterial(mat material.Material) error
 
 	// UpdateMaterialTextures re-uploads the material's diffuse, normal, and
@@ -186,7 +188,8 @@ type Scene interface {
 	//   - mat: the material whose textures to replace
 	//
 	// Returns:
-	//   - error: an error if the material cannot be updated
+	//   - error: an error if the material is nil, the scene has no renderer, or the
+	//     material is not initialized on this scene
 	UpdateMaterialTextures(mat material.Material) error
 
 	// SyncFrameSlot switches all dual-slot GPU resources (BGPs and post-processing textures)
@@ -2369,18 +2372,6 @@ func (s *scene) RemoveGameObject(id uint64) {
 	}
 }
 
-// UpdateMaterial uploads a material's current scalar surface properties to its
-// GPUMaterialParams uniform buffer. The material must have been initialized on
-// this scene first (via AddGameObject or initMaterialGPU) so it exposes a params
-// target. Scalar uniform updates do not change providers or pipelines, so the
-// draw cache is left untouched.
-//
-// Parameters:
-//   - mat: the material whose scalar surface properties to upload
-//
-// Returns:
-//   - error: an error if the material is nil, the scene has no renderer, or the
-//     material does not expose an initialized params target
 func (s *scene) UpdateMaterial(mat material.Material) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2401,19 +2392,6 @@ func (s *scene) UpdateMaterial(mat material.Material) error {
 	return nil
 }
 
-// UpdateMaterialTextures re-uploads the material's diffuse, normal, and
-// metallic-roughness texture bindings (or their fallback textures when a
-// texture is nil), rebuilds the affected material bind groups in place, and
-// uploads the material's scalar params including UseMRTexture. The material
-// must have been initialized on this scene. Texture replacement is intended to
-// be called at a frame boundary, not from inside a JS callback.
-//
-// Parameters:
-//   - mat: the material whose textures to replace
-//
-// Returns:
-//   - error: an error if the material is nil, the scene has no renderer, or the
-//     material is not initialized on this scene
 func (s *scene) UpdateMaterialTextures(mat material.Material) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

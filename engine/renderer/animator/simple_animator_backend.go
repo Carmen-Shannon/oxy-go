@@ -279,10 +279,11 @@ type simpleAnimatorBackend interface {
 	ResetIndirectArgs(indexCount uint32, binding int)
 
 	// TODO: experimental method for managing the Animator's instance size.
-	// Grow increases the maximum instance capacity to newMax, preserving all existing instance data.
-	// CPU-side slices are reallocated and the needsRebuild flag is set. The scene's
-	// PrepareCompute pre-pass then rebuilds the GPU buffers and calls ClearNeedsRebuild.
-	// No-op if newMax is less than or equal to the current maxInstances.
+	// Grow increases the maximum instance capacity to newMax, preserving all existing
+	// instance data. The CPU-side instance slice is reallocated and copied, and the
+	// needsRebuild flag is set. The scene's PrepareCompute pre-pass then rebuilds
+	// the GPU buffers and calls ClearNeedsRebuild. No-op if newMax is less than or equal
+	// to the current maxInstances.
 	//
 	// Parameters:
 	//   - newMax: the new maximum number of instances to support
@@ -290,8 +291,10 @@ type simpleAnimatorBackend interface {
 
 	// TODO: experimental method for managing the Animator's instance size.
 	// RemoveInstance removes the instance at the given index using swap-remove.
-	// The last active instance is moved into the removed slot to keep the array dense.
-	// Returns the index that was swapped from and whether a swap occurred.
+	// The last active instance is moved into the removed slot to keep the array dense and
+	// instanceCount is decremented. When a swap occurs the caller must update the swapped
+	// GameObject's stored instance index to `index`. Returns false when no swap occurred
+	// (the removed index was the last instance, or it was out of range).
 	//
 	// Parameters:
 	//   - index: the index of the instance to remove
@@ -309,7 +312,8 @@ type simpleAnimatorBackend interface {
 	NeedsRebuild() bool
 
 	// TODO: experimental method for managing the Animator's instance size.
-	// ClearNeedsRebuild resets the rebuild flag after GPU buffers have been successfully recreated.
+	// ClearNeedsRebuild resets the rebuild flag after the scene's PrepareCompute pre-pass
+	// has rebuilt the GPU buffers via scene.rebuildAnimatorGPU.
 	ClearNeedsRebuild()
 }
 
@@ -376,20 +380,6 @@ func (s *simpleAnimatorBackendImpl) AddInstance() (uint32, error) {
 	return idx, nil
 }
 
-// TODO: experimental method for managing the Animator's instance size.
-// RemoveInstance removes the instance at the given index using a swap-remove strategy.
-// The last instance's data is copied into the removed slot and instanceCount is decremented.
-// Returns true if a swap was performed (i.e. the removed index was not the last element),
-// meaning the caller must update the swapped GameObject's stored instance index to `index`.
-// Returns false if no swap occurred (the removed instance was already the last one, or the
-// index was out of range).
-//
-// Parameters:
-//   - index: the instance index to remove
-//
-// Returns:
-//   - uint32: the old last index that was swapped into the removed slot (only meaningful when bool is true)
-//   - bool: true if the last instance was swapped into the removed slot
 func (s *simpleAnimatorBackendImpl) RemoveInstance(index uint32) (uint32, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -702,14 +692,6 @@ func (s *simpleAnimatorBackendImpl) Release() {
 	s.dirtyBitset = nil
 }
 
-// TODO: experimental method for managing the Animator's instance size.
-// Grow increases the maximum instance capacity to newMax, preserving all existing instance data.
-// CPU-side slices are reallocated and copied, and the needsRebuild flag is set. The scene's
-// PrepareCompute pre-pass then rebuilds the GPU buffers and calls ClearNeedsRebuild.
-// No-op if newMax is less than or equal to the current maxInstances.
-//
-// Parameters:
-//   - newMax: the new maximum number of instances to support
 func (s *simpleAnimatorBackendImpl) Grow(newMax uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -739,17 +721,12 @@ func (s *simpleAnimatorBackendImpl) Grow(newMax uint32) {
 	s.needsRebuild = true
 }
 
-// TODO: experimental method for managing the Animator's instance size.
-// NeedsRebuild reports whether a Grow has occurred that requires GPU buffer recreation.
 func (s *simpleAnimatorBackendImpl) NeedsRebuild() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.needsRebuild
 }
 
-// TODO: experimental method for managing the Animator's instance size.
-// ClearNeedsRebuild resets the needsRebuild flag. The scene calls this after its
-// PrepareCompute pre-pass has rebuilt the GPU buffers via scene.rebuildAnimatorGPU.
 func (s *simpleAnimatorBackendImpl) ClearNeedsRebuild() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

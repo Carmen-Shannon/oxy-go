@@ -279,13 +279,6 @@ func (l *light) SetSpotCone(innerDeg, outerDeg float32) {
 	l.outerCone = cosDeg(outerDeg)
 }
 
-// Snapshot returns a JSON-serializable editor view of this Light.
-// It exposes all editable light properties, including spot-cone angles in
-// both cosine and degree form, using plain value types suitable for JSON
-// marshaling.
-//
-// Returns:
-//   - map[string]any: a JSON-ready map of the light's editable fields
 func (l *light) Snapshot() map[string]any {
 	return map[string]any{
 		"id":               l.ID(),

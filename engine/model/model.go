@@ -411,12 +411,6 @@ func (m *model) GetAnimationIndex(name string) int {
 	return -1
 }
 
-// Snapshot returns a JSON-serializable editor view of this Model.
-// Procedurally constructed models additionally include semantic geometry under
-// the "geometry" key; models loaded from a source path omit geometry.
-//
-// Returns:
-//   - map[string]any: a JSON-ready map of the model's editable fields
 func (m *model) Snapshot() map[string]any {
 	materials := make([]map[string]any, 0, len(m.renderMaterials))
 	for _, mat := range m.renderMaterials {

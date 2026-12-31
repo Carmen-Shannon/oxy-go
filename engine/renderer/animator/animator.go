@@ -57,11 +57,11 @@ type Animator interface {
 	AddInstance() (uint32, error)
 
 	// TODO: experimental method for managing the Animator's instance size.
-	// Grow increases the maximum instance capacity to newMax, preserving all existing data.
-	// CPU-side slices are reallocated and the needsRebuild flag is set. The scene's
-	// PrepareCompute pre-pass then rebuilds the GPU buffers using the buffer size overrides
-	// from InitBindGroup and calls ClearNeedsRebuild.
-	// No-op if newMax is less than or equal to the current capacity.
+	// Grow increases the maximum instance capacity to newMax, preserving all existing
+	// instance data. The CPU-side instance slice is reallocated and copied, and the
+	// needsRebuild flag is set. The scene's PrepareCompute pre-pass then rebuilds
+	// the GPU buffers using the buffer size overrides from InitBindGroup and calls
+	// ClearNeedsRebuild. No-op if newMax is less than or equal to the current capacity.
 	//
 	// Parameters:
 	//   - newMax: the new maximum number of instances to support
@@ -69,7 +69,11 @@ type Animator interface {
 
 	// TODO: experimental method for managing the Animator's instance size.
 	// RemoveInstance removes the instance at the given index using a swap-remove strategy.
-	// Returns the old last index that was swapped and whether a swap occurred.
+	// The last instance's data (animation data, playback state, and model matrix for the
+	// skeletal backend) is copied into the removed slot and instanceCount is decremented.
+	// When a swap occurs the caller must update the swapped GameObject's stored instance
+	// index to `index`. Returns false when no swap occurred (the removed index was the
+	// last instance, or it was out of range).
 	//
 	// Parameters:
 	//   - index: the instance index to remove
@@ -89,7 +93,7 @@ type Animator interface {
 
 	// TODO: experimental method for managing the Animator's instance size.
 	// ClearNeedsRebuild resets the needsRebuild flag. The scene calls this after its
-	// PrepareCompute pre-pass has rebuilt the GPU buffers.
+	// PrepareCompute pre-pass has rebuilt the GPU buffers via scene.rebuildAnimatorGPU.
 	ClearNeedsRebuild()
 
 	// InstanceCount returns the current number of registered instances.
