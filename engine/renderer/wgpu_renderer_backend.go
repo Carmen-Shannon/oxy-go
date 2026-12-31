@@ -194,6 +194,8 @@ type wgpuRendererBackend interface {
 
 	// InitBindGroup is a high-level function that creates GPU buffers and a bind group based on a BindGroupProvider's layout entries.
 	// It handles creating the necessary GPU resources and storing them back on the provider for later use.
+	// Any previous bind-group handle on the provider is released and replaced; buffers, textures, samplers,
+	// and the bind group layout are retained.
 	//
 	// Parameters:
 	//   - provider: the BindGroupProvider describing the layout entries and storage for the bind group
@@ -1338,7 +1340,11 @@ func (b *wgpuRendererBackendImpl) InitBindGroup(provider bind_group_provider.Bin
 		Layout:  layout,
 		Entries: bindGroupEntries,
 	})
+	oldBindGroup := provider.BindGroup()
 	provider.SetBindGroup(bindGroup)
+	if oldBindGroup != nil && oldBindGroup != bindGroup {
+		oldBindGroup.Release()
+	}
 
 	return nil
 }

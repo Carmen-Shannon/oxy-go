@@ -21,10 +21,10 @@ import (
 // the actual implementation for either simple instanced animation or skeletal bone animation.
 //
 // Methods specific to a particular backend type will no-op when called on an Animator
-// using a different backend. The simple-only methods (SetInstanceTransform, SetInstanceRotation)
-// no-op on skeletal backends, and the skeletal-only methods (SetBoneCount, SetBone, AddClip,
-// PlayAnimation, BlendToAnimation, SetAnimationTime, SetAnimationSpeed, IsBlending,
-// BlendProgress, CancelBlend) no-op on simple backends.
+// using a different backend. The transform methods (SetInstanceTransform, SetInstanceRotation,
+// and SetInstanceData) are implemented by both backends, while the skeletal-only methods
+// (SetBoneCount, SetBone, AddClip, PlayAnimation, BlendToAnimation, SetAnimationTime,
+// SetAnimationSpeed, IsBlending, BlendProgress, CancelBlend) no-op on simple backends.
 type Animator interface {
 	common.Delegate[Animator]
 
@@ -58,8 +58,9 @@ type Animator interface {
 
 	// TODO: experimental method for managing the Animator's instance size.
 	// Grow increases the maximum instance capacity to newMax, preserving all existing data.
-	// CPU-side slices are reallocated and MinBindingSizes updated; the needsRebuild flag is
-	// set so the render thread recreates GPU buffers on the next frame.
+	// CPU-side slices are reallocated and the needsRebuild flag is set. The scene's
+	// PrepareCompute pre-pass then rebuilds the GPU buffers using the buffer size overrides
+	// from InitBindGroup and calls ClearNeedsRebuild.
 	// No-op if newMax is less than or equal to the current capacity.
 	//
 	// Parameters:
@@ -79,14 +80,16 @@ type Animator interface {
 	RemoveInstance(index uint32) (uint32, bool)
 
 	// TODO: experimental method for managing the Animator's instance size.
-	// NeedsRebuild reports whether GPU buffers need to be recreated after a Grow.
+	// NeedsRebuild reports whether a Grow has occurred that requires the scene's
+	// PrepareCompute pre-pass to recreate the GPU buffers.
 	//
 	// Returns:
 	//   - bool: true if a rebuild is pending
 	NeedsRebuild() bool
 
 	// TODO: experimental method for managing the Animator's instance size.
-	// ClearNeedsRebuild resets the needsRebuild flag.
+	// ClearNeedsRebuild resets the needsRebuild flag. The scene calls this after its
+	// PrepareCompute pre-pass has rebuilt the GPU buffers.
 	ClearNeedsRebuild()
 
 	// InstanceCount returns the current number of registered instances.
@@ -133,7 +136,9 @@ type Animator interface {
 	BackendType() AnimatorBackendType
 
 	// SetInstanceTransform sets the position and scale for a specific instance.
-	// No-op on skeletal backends.
+	// Simple backends store posXYZ and scaleXYZ in the instance data. Skeletal backends
+	// rebuild the instance model matrix from the position and scale (with zero rotation)
+	// and mark the model data dirty.
 	//
 	// Parameters:
 	//   - index: the instance index to update
@@ -142,7 +147,8 @@ type Animator interface {
 	SetInstanceTransform(index uint32, posXYZ, scaleXYZ [3]float32)
 
 	// SetInstanceRotation sets the rotation speed and current rotation for a specific instance.
-	// No-op on skeletal backends.
+	// Simple backends store both rotSpeedXYZ and rotXYZ in the instance data. Skeletal backends
+	// apply rotXYZ as an Euler rotation to the instance model matrix and ignore rotSpeedXYZ.
 	//
 	// Parameters:
 	//   - index: the instance index to update
@@ -152,8 +158,9 @@ type Animator interface {
 
 	// SetInstanceData sets all transform data for a specific instance in a single call,
 	// combining SetInstanceTransform and SetInstanceRotation to reduce mutex overhead.
-	// On skeletal backends, rotSpeedXYZ is ignored and a full model matrix is built from
-	// position, scale, and rotation.
+	// Simple backends store posXYZ, scaleXYZ, rotSpeedXYZ, and rotXYZ in the instance data.
+	// Skeletal backends store rotSpeedXYZ and rotXYZ for later retrieval via InstanceRotation
+	// and build the instance model matrix from position, scale, and rotation.
 	//
 	// Parameters:
 	//   - index: the instance index to update
@@ -187,7 +194,7 @@ type Animator interface {
 	//   - localRotation: the bone's local rotation quaternion as [4]float32 (x, y, z, w)
 	//   - localScale: the bone's local scale as [3]float32
 	//   - parentIndex: the parent bone index, or -1 for root bones
-	//   - binding: the bind group index for the bone buffer uniform in the compute shader, used for staging GPU writes
+	//   - binding: retained for interface compatibility; the full bone buffer write is staged by Flush
 	SetBone(index uint32, inverseBindMatrix [16]float32, localTranslation [3]float32, localRotation [4]float32, localScale [3]float32, parentIndex int32, binding int)
 
 	// AddClip adds an animation clip from pre-flattened channel and keyframe data.
@@ -217,12 +224,13 @@ type Animator interface {
 	PlayAnimation(instanceIndex, clipIndex uint32, loop bool)
 
 	// BlendToAnimation smoothly transitions an instance from its current animation to a new clip.
+	// A blendDuration of zero or less switches to the target clip immediately (no blending).
 	// No-op on simple backends.
 	//
 	// Parameters:
 	//   - instanceIndex: the instance to blend
 	//   - targetClipIndex: the clip to blend to
-	//   - blendDuration: the transition time in seconds
+	//   - blendDuration: the transition time in seconds; zero or negative switches instantly
 	BlendToAnimation(instanceIndex, targetClipIndex uint32, blendDuration float32)
 
 	// SetAnimationTime sets the playback position for an instance.
@@ -280,7 +288,7 @@ type Animator interface {
 	//
 	// Parameters:
 	//   - m: the Model to associate with this animator
-	//   - boneBinding: the binding index for the bone data buffer in the compute shader
+	//   - boneBinding: retained for interface compatibility; the bone binding used for staging is supplied to Flush
 	//   - packedBinding: the binding index for the packed animation data buffer in the compute shader
 	SetModel(m model.Model, boneBinding, packedBinding int)
 
@@ -381,7 +389,9 @@ type Animator interface {
 	InstanceTransform(index uint32) (pos, scale [3]float32)
 
 	// InstanceRotation returns the rotation speed and current rotation for a specific instance.
-	// Returns zeros on skeletal backends where rotation is bone-driven.
+	// Simple backends return the stored RotSpeed and Rot fields. Skeletal backends return the
+	// per-instance rotation speed and Euler rotation values stored by SetInstanceData and
+	// SetInstanceRotation.
 	//
 	// Parameters:
 	//   - index: the instance index to query

@@ -307,14 +307,16 @@ type Physics interface {
 	// queue. The first 4 bytes are the record count (u32 LE) and records start
 	// at byte offset 16, each 48 bytes in GPUContact layout. Invalid records are
 	// skipped, unordered pairs are deduped keeping the maximum depth, and the
-	// result is sorted by (ObjectA, ObjectB).
+	// result is sorted by (ObjectA, ObjectB). The pending queue is bounded and
+	// the oldest events are dropped once it reaches capacity.
 	//
 	// Parameters:
 	//   - data: the raw byte slice containing a 16-byte header followed by contact records
 	ProcessCollisionReadback(data []byte)
 
 	// TakeCollisionEvents drains and returns all pending collision events,
-	// clearing the internal queue.
+	// clearing the internal queue. The queue is bounded and the oldest events
+	// are dropped once it reaches capacity.
 	//
 	// Returns:
 	//   - []collision.CollisionEvent: the drained collision events, or nil if none are pending
@@ -483,6 +485,13 @@ func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
 
 	p.collisionMu.Lock()
 	p.pendingCollisions = append(p.pendingCollisions, events...)
+	if len(p.pendingCollisions) > defaultCollisionEventBufferSize {
+		// Bound the queue: keep the newest events and drop the oldest. This also
+		// handles a single frame whose events slice is larger than the cap.
+		keep := make([]collision.CollisionEvent, defaultCollisionEventBufferSize)
+		copy(keep, p.pendingCollisions[len(p.pendingCollisions)-defaultCollisionEventBufferSize:])
+		p.pendingCollisions = keep
+	}
 	p.collisionMu.Unlock()
 }
 
@@ -796,4 +805,30 @@ func (p *physicsImpl) PrepareStep(dt float32) (substeps int, globalsData []byte)
 	}
 
 	return substeps, globals.Marshal()
+}
+
+func (p *physicsImpl) Snapshot() map[string]any {
+	boundaries := make([][6]float32, 0, p.boundaryCount)
+	for i := 0; i < p.boundaryCount; i++ {
+		boundaries = append(boundaries, [6]float32{
+			p.boundaryPlanes[i][0], p.boundaryPlanes[i][1], p.boundaryPlanes[i][2], p.boundaryPlanes[i][3],
+			p.boundaryYRanges[i][0], p.boundaryYRanges[i][1],
+		})
+	}
+	return map[string]any{
+		"fixedDt":              p.fixedDt,
+		"maxSubsteps":          p.maxSubsteps,
+		"maxBodies":            p.maxBodies,
+		"maxParticles":         p.maxParticles,
+		"maxGridCells":         p.maxGridCells,
+		"maxMeshColliderWords": p.maxMeshColliderWords,
+		"maxMeshColliders":     p.maxMeshColliders,
+		"springCoeff":          p.springCoeff,
+		"dampingCoeff":         p.dampingCoeff,
+		"shearCoeff":           p.shearCoeff,
+		"gravity":              p.gravity,
+		"boundaryPlanes":       boundaries,
+		"slotsPerCell":         p.slotsPerCell,
+		"bodyIdxMask":          p.bodyIdxMask,
+	}
 }

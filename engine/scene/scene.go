@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 
@@ -591,6 +592,9 @@ func (s *scene) SetFluidHandler(fl fluid.Fluid) {
 
 func (s *scene) AddLight(l light.Light) {
 	if !s.lightHandler.Enabled() {
+		if s.r != nil {
+			s.r.WaitIdle()
+		}
 		s.initLighting(s.screenWidth, s.screenHeight)
 	}
 
@@ -2421,6 +2425,8 @@ func (s *scene) UpdateMaterialTextures(mat material.Material) error {
 		return fmt.Errorf("scene: cannot update material textures without a renderer")
 	}
 
+	s.r.WaitIdle()
+
 	return s.refreshMaterialTextures(mat)
 }
 
@@ -2526,6 +2532,13 @@ func (s *scene) SyncFrameSlot(slot int) {
 			group.refitBGP.SetSlot(slot)
 		}
 	}
+
+	for _, group := range s.boneParticleUpdateGroups {
+		if group == nil || group.bgp == nil {
+			continue
+		}
+		group.bgp.SetSlot(slot)
+	}
 }
 
 func (s *scene) PrepareCompute(deltaTime float32) {
@@ -2589,23 +2602,29 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 	// Phase 1 (parallel): fan out CPU-only prep work across goroutines.
 	// Phase 2 (serial): coalesce buffer writes and dispatch compute shaders.
 
-	// Pre-pass: serial RebuildGPU for animators that grew — requires GPU access.
-	for _, anim := range s.animatorPool {
-		for _, a := range anim {
-			state := a.Lifecycle().State()
-			if state != lifecycle.LifecycleStateRunning && state != lifecycle.LifecycleStatePaused {
-				continue
+	if s.r != nil {
+		var pending []animator.Animator
+		for _, anim := range s.animatorPool {
+			for _, a := range anim {
+				state := a.Lifecycle().State()
+				if state != lifecycle.LifecycleStateRunning && state != lifecycle.LifecycleStatePaused {
+					continue
+				}
+				if !a.NeedsRebuild() {
+					continue
+				}
+				pending = append(pending, a)
 			}
-			if a.InstanceCount() == 0 {
-				continue
+		}
+		if len(pending) > 0 {
+			s.r.WaitIdle()
+			for _, a := range pending {
+				if err := s.rebuildAnimatorGPU(a); err != nil {
+					panic(fmt.Sprintf("scene: failed to rebuild animator GPU resources: %v", err))
+				}
+				a.ClearNeedsRebuild()
 			}
-			// we don't currently have a RebuildGPU step and we shouldn't have one because we just want to ignore dead animators
-			// ideally we should remove the dead animator from the pool, but should that be done here or elsewhere?
-			// if a.NeedsRebuild() {
-			// 	if err := a.RebuildGPU(s.r.InitBindGroups); err != nil {
-			// 		continue
-			// 	}
-			// }
+			s.drawCacheDirty = true
 		}
 	}
 
@@ -2954,6 +2973,9 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 	// storage buffers across stages.
 	fl := s.fluidHandler
 	if fl != nil && !s.fluidInitialized {
+		if s.r != nil {
+			s.r.WaitIdle()
+		}
 		s.initFluid()
 	}
 	if fl != nil && s.fluidInitialized {
@@ -3310,10 +3332,11 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 				ph.ClearReadbackPending()
 			}
 
-			// Always-on collision events: decode the previous frame's contact
-			// readback into CollisionEvents. Only the emitted records are read
-			// back (not the full capacity) to avoid a large per-frame allocation.
-			if s.collisionReadbackPending {
+			// Opt-in collision-event readback: decode the previous frame's contact
+			// readback into CollisionEvents. When enabled, the full contact buffer
+			// is copied into staging each frame; only the emitted records are
+			// mapped back to avoid a large per-frame allocation.
+			if s.collisionEventsEnabled && s.collisionReadbackPending {
 				if staging := ph.CollisionStagingBuffer(); staging != nil {
 					header, err := s.r.ReadMappedBuffer(staging, 0, 16)
 					if err == nil && len(header) >= 4 {
@@ -3469,15 +3492,17 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 					}
 				}
 
-				// Always-on collision readback: copy the contact counter (16-byte
-				// header) and the record buffer into the collision staging buffer.
-				// The next frame maps the header first and then only the emitted
-				// records.
-				if staging := ph.CollisionStagingBuffer(); staging != nil {
-					recordBytes := uint64(ph.CollisionRecordCapacity()) * uint64((&physics.GPUContact{}).Size())
-					s.r.CopyBufferToBuffer(ph.Buffers().Buffer(9), staging, 0, 0, 16)
-					s.r.CopyBufferToBuffer(ph.Buffers().Buffer(10), staging, 0, 16, recordBytes)
-					s.collisionReadbackPending = true
+				// Opt-in collision-event readback: when enabled, copy the contact
+				// counter (16-byte header) and the full record buffer into the
+				// collision staging buffer. The next frame maps the header first
+				// and then only the emitted records.
+				if s.collisionEventsEnabled {
+					if staging := ph.CollisionStagingBuffer(); staging != nil {
+						recordBytes := uint64(ph.CollisionRecordCapacity()) * uint64((&physics.GPUContact{}).Size())
+						s.r.CopyBufferToBuffer(ph.Buffers().Buffer(9), staging, 0, 0, 16)
+						s.r.CopyBufferToBuffer(ph.Buffers().Buffer(10), staging, 0, 16, recordBytes)
+						s.collisionReadbackPending = true
+					}
 				}
 			} else if len(physWrites) > 0 {
 				// No substeps this frame (accumulator hasn't reached fixedDt yet),
@@ -3996,4 +4021,158 @@ func (s *scene) DrawCalls() error {
 	}
 
 	return nil
+}
+
+func (s *scene) GameObjects() []game_object.GameObject {
+	s.mu.RLock()
+	objs := make([]game_object.GameObject, 0, len(s.registry)+len(s.ephemeralRegistry))
+	for _, obj := range s.registry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	for _, obj := range s.ephemeralRegistry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	s.mu.RUnlock()
+
+	sort.Slice(objs, func(i, j int) bool {
+		return objs[i].ID() < objs[j].ID()
+	})
+	return objs
+}
+
+func (s *scene) Snapshot() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	injections := make(map[string]string, len(s.injections))
+	for k, v := range s.injections {
+		injections[k] = v
+	}
+
+	snap := map[string]any{
+		"name":              s.name,
+		"objects":           []map[string]any{},
+		"lights":            []map[string]any{},
+		"cullingDisabled":   s.cullingDisabled,
+		"lodEnabled":        s.lodEnabled,
+		"lod1Distance":      s.lod1Distance,
+		"lod2Distance":      s.lod2Distance,
+		"lodShadowBias":     s.lodShadowBias,
+		"computeWorkers":    s.computeWorkers,
+		"maxBonesGPU":       s.maxBonesGPU,
+		"screenSize":        [2]int{s.screenWidth, s.screenHeight},
+		"initialScreenSize": [2]int{s.initialScreenWidth, s.initialScreenHeight},
+		"shaderInjections":  injections,
+	}
+
+	ambient := [3]float32{}
+	if s.lightHandler != nil {
+		ambient = s.lightHandler.AmbientColor()
+	}
+	snap["ambientColor"] = ambient
+
+	if m := s.snapshotLighting(); m != nil {
+		snap["lighting"] = m
+	}
+	if m := s.snapshotGBuffer(); m != nil {
+		snap["gbuffer"] = m
+	}
+	if m := s.snapshotSSAO(); m != nil {
+		snap["ssao"] = m
+	}
+	if m := s.snapshotSSR(); m != nil {
+		snap["ssr"] = m
+	}
+	if m := s.snapshotTAA(); m != nil {
+		snap["taa"] = m
+	}
+	if m := s.snapshotComposition(); m != nil {
+		snap["composition"] = m
+	}
+	if s.physicsHandler != nil {
+		if sn, ok := s.physicsHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["physics"] = sn.Snapshot()
+		}
+	}
+	if s.collisionHandler != nil {
+		if sn, ok := s.collisionHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["collision"] = sn.Snapshot()
+		}
+	}
+	if s.fluidHandler != nil {
+		if sn, ok := s.fluidHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["fluid"] = sn.Snapshot()
+		}
+	}
+	if s.fluidFieldHandler != nil {
+		if sn, ok := s.fluidFieldHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["fluidField"] = sn.Snapshot()
+		}
+	}
+
+	if s.cam != nil {
+		snap["camera"] = s.cam.Snapshot()
+	}
+
+	if s.r != nil {
+		if sn, ok := s.r.(interface{ Snapshot() map[string]any }); ok {
+			snap["renderer"] = sn.Snapshot()
+		}
+	}
+
+	objs := make([]game_object.GameObject, 0, len(s.registry)+len(s.ephemeralRegistry))
+	for _, obj := range s.registry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	for _, obj := range s.ephemeralRegistry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	sort.Slice(objs, func(i, j int) bool {
+		return objs[i].ID() < objs[j].ID()
+	})
+
+	objects := make([]map[string]any, 0, len(objs))
+	for _, obj := range objs {
+		objects = append(objects, obj.Snapshot())
+	}
+	snap["objects"] = objects
+
+	attached := make(map[light.Light]uint64)
+	for _, obj := range s.lightObjects {
+		if obj == nil {
+			continue
+		}
+		if l := obj.Light(); l != nil {
+			attached[l] = obj.ID()
+		}
+	}
+
+	lights := make([]map[string]any, 0)
+	if s.lightHandler != nil {
+		for _, l := range s.lightHandler.Lights() {
+			if l == nil {
+				continue
+			}
+			ls := l.Snapshot()
+			id, hasAttached := attached[l]
+			ls["attachedObjectID"] = id
+			ls["hasAttachedObject"] = hasAttached
+			lights = append(lights, ls)
+		}
+	}
+	snap["lights"] = lights
+
+	return snap
 }

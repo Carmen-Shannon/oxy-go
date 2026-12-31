@@ -47,6 +47,7 @@ type boneParticleUpdateGroup struct {
 	particleCount uint32
 	boneCount     uint32
 	instanceIndex uint32
+	anim          animator.Animator
 }
 
 // meshColliderUpdateGroup tracks the GPU resources needed to skin and refit a
@@ -62,6 +63,7 @@ type meshColliderUpdateGroup struct {
 	instanceIndex uint32
 	triCount      uint32
 	nodeCount     uint32
+	anim          animator.Animator
 }
 
 // drawCacheKey uniquely identifies a cached bind group slice for one
@@ -194,6 +196,10 @@ type scene struct {
 	computeWorkers int // stored so we can log/inspect the configured count
 	maxBonesGPU    uint64
 
+	// collisionEventsEnabled enables per-frame collision-event readback from the
+	// physics contact buffer into CollisionEvents. Disabled by default.
+	collisionEventsEnabled bool
+
 	// instanceLookup provides O(1) reverse lookup from (Animator, instanceSlot) → objID.
 	// Maintained by Add/Remove so the swap-remove fixup in Remove avoids an O(N) registry scan.
 	instanceLookup map[animator.Animator]map[uint32]uint64
@@ -248,160 +254,6 @@ type materialGPUState struct {
 	providerName   string
 	fragmentShader shader.Shader
 	groups         []materialGroupGPUState
-}
-
-func (s *scene) GameObjects() []game_object.GameObject {
-	s.mu.RLock()
-	objs := make([]game_object.GameObject, 0, len(s.registry)+len(s.ephemeralRegistry))
-	for _, obj := range s.registry {
-		if obj == nil {
-			continue
-		}
-		objs = append(objs, obj)
-	}
-	for _, obj := range s.ephemeralRegistry {
-		if obj == nil {
-			continue
-		}
-		objs = append(objs, obj)
-	}
-	s.mu.RUnlock()
-
-	sort.Slice(objs, func(i, j int) bool {
-		return objs[i].ID() < objs[j].ID()
-	})
-	return objs
-}
-
-func (s *scene) Snapshot() map[string]any {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	injections := make(map[string]string, len(s.injections))
-	for k, v := range s.injections {
-		injections[k] = v
-	}
-
-	snap := map[string]any{
-		"name":              s.name,
-		"objects":           []map[string]any{},
-		"lights":            []map[string]any{},
-		"cullingDisabled":   s.cullingDisabled,
-		"lodEnabled":        s.lodEnabled,
-		"lod1Distance":      s.lod1Distance,
-		"lod2Distance":      s.lod2Distance,
-		"lodShadowBias":     s.lodShadowBias,
-		"computeWorkers":    s.computeWorkers,
-		"maxBonesGPU":       s.maxBonesGPU,
-		"screenSize":        [2]int{s.screenWidth, s.screenHeight},
-		"initialScreenSize": [2]int{s.initialScreenWidth, s.initialScreenHeight},
-		"shaderInjections":  injections,
-	}
-
-	ambient := [3]float32{}
-	if s.lightHandler != nil {
-		ambient = s.lightHandler.AmbientColor()
-	}
-	snap["ambientColor"] = ambient
-
-	if m := s.snapshotLighting(); m != nil {
-		snap["lighting"] = m
-	}
-	if m := s.snapshotGBuffer(); m != nil {
-		snap["gbuffer"] = m
-	}
-	if m := s.snapshotSSAO(); m != nil {
-		snap["ssao"] = m
-	}
-	if m := s.snapshotSSR(); m != nil {
-		snap["ssr"] = m
-	}
-	if m := s.snapshotTAA(); m != nil {
-		snap["taa"] = m
-	}
-	if m := s.snapshotComposition(); m != nil {
-		snap["composition"] = m
-	}
-	if s.physicsHandler != nil {
-		if sn, ok := s.physicsHandler.(interface{ Snapshot() map[string]any }); ok {
-			snap["physics"] = sn.Snapshot()
-		}
-	}
-	if s.collisionHandler != nil {
-		if sn, ok := s.collisionHandler.(interface{ Snapshot() map[string]any }); ok {
-			snap["collision"] = sn.Snapshot()
-		}
-	}
-	if s.fluidHandler != nil {
-		if sn, ok := s.fluidHandler.(interface{ Snapshot() map[string]any }); ok {
-			snap["fluid"] = sn.Snapshot()
-		}
-	}
-	if s.fluidFieldHandler != nil {
-		if sn, ok := s.fluidFieldHandler.(interface{ Snapshot() map[string]any }); ok {
-			snap["fluidField"] = sn.Snapshot()
-		}
-	}
-
-	if s.cam != nil {
-		snap["camera"] = s.cam.Snapshot()
-	}
-
-	if s.r != nil {
-		if sn, ok := s.r.(interface{ Snapshot() map[string]any }); ok {
-			snap["renderer"] = sn.Snapshot()
-		}
-	}
-
-	objs := make([]game_object.GameObject, 0, len(s.registry)+len(s.ephemeralRegistry))
-	for _, obj := range s.registry {
-		if obj == nil {
-			continue
-		}
-		objs = append(objs, obj)
-	}
-	for _, obj := range s.ephemeralRegistry {
-		if obj == nil {
-			continue
-		}
-		objs = append(objs, obj)
-	}
-	sort.Slice(objs, func(i, j int) bool {
-		return objs[i].ID() < objs[j].ID()
-	})
-
-	objects := make([]map[string]any, 0, len(objs))
-	for _, obj := range objs {
-		objects = append(objects, obj.Snapshot())
-	}
-	snap["objects"] = objects
-
-	attached := make(map[light.Light]uint64)
-	for _, obj := range s.lightObjects {
-		if obj == nil {
-			continue
-		}
-		if l := obj.Light(); l != nil {
-			attached[l] = obj.ID()
-		}
-	}
-
-	lights := make([]map[string]any, 0)
-	if s.lightHandler != nil {
-		for _, l := range s.lightHandler.Lights() {
-			if l == nil {
-				continue
-			}
-			ls := l.Snapshot()
-			id, hasAttached := attached[l]
-			ls["attachedObjectID"] = id
-			ls["hasAttachedObject"] = hasAttached
-			lights = append(lights, ls)
-		}
-	}
-	snap["lights"] = lights
-
-	return snap
 }
 
 // snapshotLighting returns the lighting subsystem snapshot, or nil when no
@@ -726,9 +578,6 @@ func (s *scene) transitionSceneChildren(target lifecycle.LifecycleState) error {
 
 	var errs []error
 	for _, a := range anims {
-		if a == nil {
-			continue
-		}
 		if err := transitionChildLifecycle(a.Lifecycle(), target); err != nil {
 			modelName := "<nil>"
 			if mdl := a.Model(); mdl != nil {
@@ -860,6 +709,9 @@ func (s *scene) releasePhysicsResources() {
 			group.bgp.SetBuffer(1, nil)
 			group.bgp.SetBuffer(2, nil)
 			group.bgp.SetBuffer(4, nil)
+			if slot == 1 {
+				group.bgp.SetBuffer(3, nil)
+			}
 		}
 		group.bgp.Release()
 	}
@@ -3469,11 +3321,14 @@ func (s *scene) initPhysics() {
 	stagingBuf := s.r.CreateBuffer("physics_staging", stagingSize, wgpu.BufferUsageMapRead|wgpu.BufferUsageCopyDst)
 	ph.SetStagingBuffer(stagingBuf)
 
-	// Create a staging buffer for always-on collision contact readback: a 16-byte
-	// header (record count) followed by capacity × 48-byte GPUContact records.
-	collisionStagingSize := 16 + uint64(ph.CollisionRecordCapacity())*uint64((&physics.GPUContact{}).Size())
-	collisionStagingBuf := s.r.CreateBuffer("physics_collision_staging", collisionStagingSize, wgpu.BufferUsageMapRead|wgpu.BufferUsageCopyDst)
-	ph.SetCollisionStagingBuffer(collisionStagingBuf)
+	// Create a staging buffer for collision contact readback when collision events
+	// are enabled via WithCollisionEvents: a 16-byte header (record count) followed
+	// by capacity × 48-byte GPUContact records.
+	if s.collisionEventsEnabled {
+		collisionStagingSize := 16 + uint64(ph.CollisionRecordCapacity())*uint64((&physics.GPUContact{}).Size())
+		collisionStagingBuf := s.r.CreateBuffer("physics_collision_staging", collisionStagingSize, wgpu.BufferUsageMapRead|wgpu.BufferUsageCopyDst)
+		ph.SetCollisionStagingBuffer(collisionStagingBuf)
+	}
 }
 
 // initFluid creates GPU buffers, bind groups, and compute pipelines for the
@@ -4213,6 +4068,71 @@ func (s *scene) initPhysicsSyncGroup(anim animator.Animator) int {
 	return int(groupID)
 }
 
+// refreshPhysicsSyncGroup re-points a physics sync bind group's AnimationData
+// bindings at the animator's rebuilt buffers while preserving its sync_map buffer.
+func (s *scene) refreshPhysicsSyncGroup(bgp bind_group_provider.BindGroupProvider, animCompute bind_group_provider.BindGroupProvider, slot int) error {
+	ph := s.physicsHandler
+	if ph == nil || s.physicsAnimBinding < 0 {
+		return fmt.Errorf("scene: physics handler or animator binding unavailable while refreshing physics sync group")
+	}
+	syncPipe := s.r.Pipeline(ph.PipelineKey("sync"))
+	if syncPipe == nil {
+		return fmt.Errorf("scene: sync pipeline not registered while refreshing physics sync group")
+	}
+	syncShader := syncPipe.Shader(shader.ShaderTypeCompute)
+	if syncShader == nil {
+		return fmt.Errorf("scene: sync shader not found while refreshing physics sync group")
+	}
+	syncDesc := syncShader.BindGroupLayoutDescriptor(0)
+	sizeOverrides := map[int]uint64{
+		1: uint64(ph.MaxBodies()) * 4,
+	}
+
+	// Preserve the per-group sync_map buffer (sentinel + per-body membership).
+	// It must survive the re-init so staged writes from physicsSyncWrites remain.
+	defer bgp.SetSlot(slot)
+	bgp.SetSlot(0)
+	syncMap := bgp.Buffer(1)
+	if syncMap == nil {
+		bgp.SetSlot(1)
+		syncMap = bgp.Buffer(1)
+	}
+	if syncMap == nil {
+		return fmt.Errorf("scene: missing sync_map buffer while refreshing physics sync group")
+	}
+
+	// Read the rebuilt AnimationData buffers for both frame slots.
+	animCompute.SetSlot(0)
+	anim0 := animCompute.Buffer(s.physicsAnimBinding)
+	animCompute.SetSlot(1)
+	anim1 := animCompute.Buffer(s.physicsAnimBinding)
+	animCompute.SetSlot(slot)
+	if anim0 == nil || anim1 == nil {
+		return fmt.Errorf("scene: missing animator AnimationData buffer while refreshing physics sync group")
+	}
+
+	bgp.SetSlot(0)
+	bgp.SetBuffer(0, ph.Buffers().Buffer(0))
+	bgp.SetBuffer(1, syncMap)
+	bgp.SetBuffer(2, anim0)
+	bgp.SetBuffer(3, ph.Buffers().Buffer(3))
+	if err := s.r.InitBindGroup(bgp, syncDesc, nil, sizeOverrides); err != nil {
+		return fmt.Errorf("scene: failed to refresh physics sync BGP slot 0: %v", err)
+	}
+
+	bgp.SetSlot(1)
+	bgp.SetBuffer(0, ph.Buffers().Buffer(0))
+	bgp.SetBuffer(1, syncMap)
+	bgp.SetBuffer(2, anim1)
+	bgp.SetBuffer(3, ph.Buffers().Buffer(3))
+	if err := s.r.InitBindGroup(bgp, syncDesc, nil, sizeOverrides); err != nil {
+		return fmt.Errorf("scene: failed to refresh physics sync BGP slot 1: %v", err)
+	}
+
+	bgp.SetSlot(slot)
+	return nil
+}
+
 // reinitCameraBGPForLitPipeline recreates the camera's bind group with merged
 // VERTEX|FRAGMENT visibility so it matches the lit render pipeline's layout.
 //
@@ -4335,12 +4255,6 @@ func (s *scene) createBoneParticleUpdateGroup(anim animator.Animator, bodyIndex 
 	// model_data lives at binding 6 in the skeletal-compute shader's BGP.
 	const modelDataBinding = 6
 
-	bgp.SetBuffer(0, ph.Buffers().Buffer(1))                                 // particles
-	bgp.SetBuffer(1, ph.Buffers().Buffer(0))                                 // bodies
-	bgp.SetBuffer(2, anim.ComputeBindGroupProvider().Buffer(scratchBinding)) // scratch_matrices
-	// Binding 3 (params uniform) is left unset so InitBindGroup creates a new buffer.
-	bgp.SetBuffer(4, anim.ComputeBindGroupProvider().Buffer(modelDataBinding)) // model_data
-
 	// Use the bone_update shader's layout descriptor to initialize the bind group.
 	boneUpdateKey := ph.PipelineKey("bone_update")
 	boneUpdatePipe := s.r.Pipeline(boneUpdateKey)
@@ -4350,9 +4264,43 @@ func (s *scene) createBoneParticleUpdateGroup(anim animator.Animator, bodyIndex 
 	boneUpdateShader := boneUpdatePipe.Shader(shader.ShaderTypeCompute)
 	boneUpdateDesc := boneUpdateShader.BindGroupLayoutDescriptor(0)
 
+	currentSlot := s.r.CurrentFrameSlot()
+	animCompute := anim.ComputeBindGroupProvider()
+
+	// Grab the animator buffers for both frame slots. scratch_matrices is shared
+	// across slots; model_data is per-slot.
+	animCompute.SetSlot(0)
+	scratch := animCompute.Buffer(scratchBinding)
+	model0 := animCompute.Buffer(modelDataBinding)
+	animCompute.SetSlot(1)
+	model1 := animCompute.Buffer(modelDataBinding)
+	animCompute.SetSlot(currentSlot)
+
+	// Initialize slot 0, letting InitBindGroup create the params uniform at binding 3.
+	bgp.SetSlot(0)
+	bgp.SetBuffer(0, ph.Buffers().Buffer(1)) // particles
+	bgp.SetBuffer(1, ph.Buffers().Buffer(0)) // bodies
+	bgp.SetBuffer(2, scratch)                // scratch_matrices
+	bgp.SetBuffer(4, model0)                 // model_data
 	if err := s.r.InitBindGroup(bgp, boneUpdateDesc, nil, nil); err != nil {
-		panic(fmt.Sprintf("scene: failed to init bone particle update BGP: %v", err))
+		panic(fmt.Sprintf("scene: failed to init bone particle update BGP slot 0: %v", err))
 	}
+	params := bgp.Buffer(3)
+
+	// Initialize slot 1 sharing the params uniform across both slots.
+	bgp.SetSlot(1)
+	bgp.SetBuffer(0, ph.Buffers().Buffer(1)) // particles
+	bgp.SetBuffer(1, ph.Buffers().Buffer(0)) // bodies
+	bgp.SetBuffer(2, scratch)                // scratch_matrices
+	bgp.SetBuffer(3, params)                 // shared params uniform
+	bgp.SetBuffer(4, model1)                 // model_data
+	if err := s.r.InitBindGroup(bgp, boneUpdateDesc, nil, nil); err != nil {
+		panic(fmt.Sprintf("scene: failed to init bone particle update BGP slot 1: %v", err))
+	}
+
+	// Restore active slots on the provider and animator.
+	bgp.SetSlot(currentSlot)
+	animCompute.SetSlot(currentSlot)
 
 	// Upload the initial params uniform; bytes 16..31 hold delta_time (f32) and
 	// three padding u32s that are updated per frame in PrepareCompute.
@@ -4372,7 +4320,74 @@ func (s *scene) createBoneParticleUpdateGroup(anim animator.Animator, bodyIndex 
 		particleCount: particleCount,
 		boneCount:     boneCount,
 		instanceIndex: instanceIndex,
+		anim:          anim,
 	})
+}
+
+// refreshBoneParticleUpdateGroup re-points a bone particle update bind group at the
+// animator's rebuilt scratch_matrices and model_data buffers while preserving its
+// params uniform.
+func (s *scene) refreshBoneParticleUpdateGroup(g *boneParticleUpdateGroup, animCompute bind_group_provider.BindGroupProvider, slot int) error {
+	ph := s.physicsHandler
+	if ph == nil {
+		return fmt.Errorf("scene: physics handler nil while refreshing bone particle update group")
+	}
+	boneUpdatePipe := s.r.Pipeline(ph.PipelineKey("bone_update"))
+	if boneUpdatePipe == nil {
+		return fmt.Errorf("scene: bone_update pipeline not registered while refreshing bone particle update group")
+	}
+	boneUpdateShader := boneUpdatePipe.Shader(shader.ShaderTypeCompute)
+	if boneUpdateShader == nil {
+		return fmt.Errorf("scene: bone_update shader not found while refreshing bone particle update group")
+	}
+	boneUpdateDesc := boneUpdateShader.BindGroupLayoutDescriptor(0)
+
+	animCompute.SetSlot(0)
+	scratch := animCompute.Buffer(5)
+	model0 := animCompute.Buffer(6)
+	animCompute.SetSlot(1)
+	model1 := animCompute.Buffer(6)
+	animCompute.SetSlot(slot)
+	if scratch == nil || model0 == nil || model1 == nil {
+		return fmt.Errorf("scene: missing animator buffers while refreshing bone particle update group")
+	}
+
+	// Preserve the shared params uniform so InitBindGroup never re-creates it.
+	defer g.bgp.SetSlot(slot)
+	g.bgp.SetSlot(0)
+	params := g.bgp.Buffer(3)
+	if params == nil {
+		g.bgp.SetSlot(1)
+		params = g.bgp.Buffer(3)
+	}
+	if params == nil {
+		return fmt.Errorf("scene: missing params uniform while refreshing bone particle update group")
+	}
+
+	g.bgp.SetSlot(0)
+	g.bgp.SetBuffer(0, ph.Buffers().Buffer(1)) // particles
+	g.bgp.SetBuffer(1, ph.Buffers().Buffer(0)) // bodies
+	g.bgp.SetBuffer(2, scratch)                // scratch_matrices
+	g.bgp.SetBuffer(3, params)                 // shared params uniform
+	g.bgp.SetBuffer(4, model0)                 // model_data
+	if err := s.r.InitBindGroup(g.bgp, boneUpdateDesc, nil, nil); err != nil {
+		return fmt.Errorf("scene: failed to refresh bone particle update BGP slot 0: %v", err)
+	}
+
+	g.bgp.SetSlot(1)
+	g.bgp.SetBuffer(0, ph.Buffers().Buffer(1)) // particles
+	g.bgp.SetBuffer(1, ph.Buffers().Buffer(0)) // bodies
+	g.bgp.SetBuffer(2, scratch)                // scratch_matrices
+	g.bgp.SetBuffer(3, params)                 // shared params uniform
+	g.bgp.SetBuffer(4, model1)                 // model_data
+	if err := s.r.InitBindGroup(g.bgp, boneUpdateDesc, nil, nil); err != nil {
+		return fmt.Errorf("scene: failed to refresh bone particle update BGP slot 1: %v", err)
+	}
+
+	g.bgp.SetSlot(slot)
+	animCompute.SetSlot(slot)
+
+	return nil
 }
 
 // createMeshColliderUpdateGroup sets up per-skinned-collider bind group providers
@@ -4507,7 +4522,76 @@ func (s *scene) createMeshColliderUpdateGroup(anim animator.Animator, colliderID
 		instanceIndex: instanceIndex,
 		triCount:      triangles,
 		nodeCount:     nodes,
+		anim:          anim,
 	})
+}
+
+// refreshMeshColliderUpdateGroup re-points a mesh collider skin bind group at the
+// animator's rebuilt scratch_matrices, model_data, and bone_data buffers while
+// preserving its params uniform.
+func (s *scene) refreshMeshColliderUpdateGroup(g *meshColliderUpdateGroup, animCompute bind_group_provider.BindGroupProvider, slot int) error {
+	ph := s.physicsHandler
+	if ph == nil {
+		return fmt.Errorf("scene: physics handler nil while refreshing mesh collider update group")
+	}
+	skinPipe := s.r.Pipeline(ph.PipelineKey("collider_skin"))
+	if skinPipe == nil {
+		return fmt.Errorf("scene: collider_skin pipeline not registered while refreshing mesh collider update group")
+	}
+	skinShader := skinPipe.Shader(shader.ShaderTypeCompute)
+	if skinShader == nil {
+		return fmt.Errorf("scene: collider_skin shader not found while refreshing mesh collider update group")
+	}
+	skinDesc := skinShader.BindGroupLayoutDescriptor(0)
+
+	animCompute.SetSlot(0)
+	scratch := animCompute.Buffer(5)
+	model0 := animCompute.Buffer(6)
+	bone0 := animCompute.Buffer(2)
+	animCompute.SetSlot(1)
+	model1 := animCompute.Buffer(6)
+	bone1 := animCompute.Buffer(2)
+	animCompute.SetSlot(slot)
+	if scratch == nil || model0 == nil || bone0 == nil || model1 == nil || bone1 == nil {
+		return fmt.Errorf("scene: missing animator buffers while refreshing mesh collider update group")
+	}
+
+	// Preserve the shared params uniform across both slots.
+	defer g.skinBGP.SetSlot(slot)
+	g.skinBGP.SetSlot(0)
+	params := g.skinBGP.Buffer(1)
+	if params == nil {
+		g.skinBGP.SetSlot(1)
+		params = g.skinBGP.Buffer(1)
+	}
+	if params == nil {
+		return fmt.Errorf("scene: missing params uniform while refreshing mesh collider update group")
+	}
+
+	collider := ph.Buffers().Buffer(8)
+
+	g.skinBGP.SetSlot(0)
+	g.skinBGP.SetBuffer(0, collider)
+	g.skinBGP.SetBuffer(1, params)
+	g.skinBGP.SetBuffer(2, scratch)
+	g.skinBGP.SetBuffer(3, model0)
+	g.skinBGP.SetBuffer(4, bone0)
+	if err := s.r.InitBindGroup(g.skinBGP, skinDesc, nil, nil); err != nil {
+		return fmt.Errorf("scene: failed to refresh mesh collider skin BGP slot 0: %v", err)
+	}
+
+	g.skinBGP.SetSlot(1)
+	g.skinBGP.SetBuffer(0, collider)
+	g.skinBGP.SetBuffer(1, params)
+	g.skinBGP.SetBuffer(2, scratch)
+	g.skinBGP.SetBuffer(3, model1)
+	g.skinBGP.SetBuffer(4, bone1)
+	if err := s.r.InitBindGroup(g.skinBGP, skinDesc, nil, nil); err != nil {
+		return fmt.Errorf("scene: failed to refresh mesh collider skin BGP slot 1: %v", err)
+	}
+
+	g.skinBGP.SetSlot(slot)
+	return nil
 }
 
 // initMaterialGPU creates GPU resources (textures, samplers, bind group) for a single Material
@@ -4833,7 +4917,6 @@ func (s *scene) refreshMaterialTextures(mat material.Material) error {
 		// replaced before mutating the provider.
 		textureStaging := make(map[int]common.TextureStagingData)
 		samplerStaging := make(map[int]common.SamplerStagingData)
-		oldBindGroup := group.provider.BindGroup()
 		oldTextureViews := make(map[int]*wgpu.TextureView)
 		oldSamplers := make(map[int]*wgpu.Sampler)
 
@@ -4892,10 +4975,10 @@ func (s *scene) refreshMaterialTextures(mat material.Material) error {
 			return fmt.Errorf("scene: failed to rebuild material bind group %d for material %q: %w", group.groupIdx, mat.Name(), err)
 		}
 
-		// The replacement bind group is now live on the provider. Release the
-		// replaced resources in dependency order: bind group, then texture
+		// The replacement bind group is now live on the provider; InitBindGroup
+		// released the replaced bind group handle. Release the replaced texture
 		// views, then samplers.
-		releaseMaterialGPUResources(oldBindGroup, oldTextureViews, oldSamplers)
+		releaseMaterialGPUResources(oldTextureViews, oldSamplers)
 	}
 
 	// Upload scalar params plus the UseMRTexture flag. The partial writes update
@@ -4941,19 +5024,14 @@ func fallbackTextureStaging(role shader.AnnotationArg, mat material.Material) co
 }
 
 // releaseMaterialGPUResources releases the replaced material GPU resources in
-// dependency order: bind group first, then texture views, then samplers. Each
-// handle is released at most once, so duplicate pointers across bindings are
-// skipped.
+// dependency order: texture views first, then samplers. The replaced bind group
+// handle is released by InitBindGroup, so it is not released here. Each handle
+// is released at most once, so duplicate pointers across bindings are skipped.
 //
 // Parameters:
-//   - bindGroup: the replaced bind group, or nil
 //   - textureViews: the replaced texture views keyed by binding
 //   - samplers: the replaced samplers keyed by binding
-func releaseMaterialGPUResources(bindGroup *wgpu.BindGroup, textureViews map[int]*wgpu.TextureView, samplers map[int]*wgpu.Sampler) {
-	if bindGroup != nil {
-		bindGroup.Release()
-	}
-
+func releaseMaterialGPUResources(textureViews map[int]*wgpu.TextureView, samplers map[int]*wgpu.Sampler) {
 	releasedViews := make(map[*wgpu.TextureView]struct{}, len(textureViews))
 	for _, view := range textureViews {
 		if view == nil {
@@ -5055,8 +5133,6 @@ func (s *scene) initAnimatorGPU(anim animator.Animator, computeShader, vertexSha
 		panic("scene: cannot init animator GPU resources without a Model")
 	}
 
-	backendType := anim.BackendType()
-
 	// Init mesh provider GPU resources if not already done (e.g. hand-built models
 	// skip this, while loader-produced models will already have VertexBuffer set).
 	if meshBGP := mdl.MeshProvider(); meshBGP != nil && meshBGP.VertexBuffer() == nil {
@@ -5079,262 +5155,9 @@ func (s *scene) initAnimatorGPU(anim animator.Animator, computeShader, vertexSha
 		}
 	}
 
-	// Identify the compute group from the compute shader's declarations.
-	// The animation data binding (simple or skeletal) identifies the correct group.
-	computeGroup := 0
-	for _, decl := range computeShader.Declarations() {
-		if decl.Type != shader.AnnotationTypeBindingGroup || decl.Group == nil {
-			continue
-		}
-		typeArg := string(decl.Args[2])
-		if stripped, ok := strings.CutPrefix(typeArg, "array<"); ok {
-			typeArg = strings.TrimSuffix(stripped, ">")
-		}
-		switch shader.AnnotationArg(typeArg) {
-		case shader.AnnotationArgAnimationData, shader.AnnotationArgSkeletalAnimationData:
-			computeGroup = *decl.Group
-		}
-	}
-
-	// Identify the output group in the vertex shader (contains the instance buffer
-	// that the compute shader's output feeds into).
-	// For static models this is an @oxy:group with AnnotationArgInstanceData.
-	// For skinned models this is an @oxy:provider with AnnotationArgAnimator (raw vec4 buffer).
-	outputGroup := 0
-	outputInstanceBinding := 0
-	for _, decl := range vertexShader.Declarations() {
-		if decl.Group == nil {
-			continue
-		}
-		switch decl.Type {
-		case shader.AnnotationTypeBindingGroup:
-			typeArg := string(decl.Args[2])
-			if stripped, ok := strings.CutPrefix(typeArg, "array<"); ok {
-				typeArg = strings.TrimSuffix(stripped, ">")
-			}
-			if shader.AnnotationArg(typeArg) == shader.AnnotationArgInstanceData {
-				outputGroup = *decl.Group
-				if decl.Binding != nil {
-					outputInstanceBinding = *decl.Binding
-				}
-			}
-		case shader.AnnotationTypeProvider:
-			if decl.Args[0] == shader.AnnotationArgAnimator {
-				outputGroup = *decl.Group
-				// Provider identifies the group; the raw instance binding is always 0.
-				outputInstanceBinding = 0
-			}
-		}
-	}
-
-	// Derive the per-instance output size from the vertex shader's instance buffer.
-	// The compute shader's output buffer and the vertex shader's instance buffer are
-	// backed by the same physical GPU buffer, so the per-instance stride must match.
-	outputDesc := vertexShader.BindGroupLayoutDescriptor(outputGroup)
-	perInstanceOutputSize := uint64((&animator.GPUInstanceData{}).Size())
-	for _, entry := range outputDesc.Entries {
-		if int(entry.Binding) == outputInstanceBinding && entry.Buffer.MinBindingSize > 0 {
-			perInstanceOutputSize = entry.Buffer.MinBindingSize
-			break
-		}
-	}
-
-	// For skeletal animators the output stride is NOT the array element size (vec4 = 16 bytes)
-	// but the full per-instance payload: 1 model matrix + 1 flag vec4 + MAX_BONES bone matrices.
-	// The WGSL parser returns the element stride for runtime-sized arrays (array<vec4<f32>> → 16),
-	// which must be scaled up to the actual per-instance stride that both the compute and vertex
-	// shaders use (5 vec4 for model+flags, then 4 vec4 per bone matrix).
-	if backendType == animator.BackendTypeSkeletal {
-		perInstanceOutputSize = 80 + s.maxBonesGPU*64
-	}
-
-	// Compute skeletal-specific sizing context (bone count, packed buffer size).
-	var boneCount uint64
-	var packedBufferSize uint64
-	if backendType == animator.BackendTypeSkeletal && mdl.Skinned() && mdl.Skeleton() != nil {
-		boneCount = uint64(len(mdl.Skeleton().Bones))
-
-		// Compute packed animation buffer size from model data.
-		// Packed layout: [clips × 4 u32] [channels × 8 u32] [keyframes × 16 u32]
-		totalClips := 0
-		totalChannels := 0
-		totalKeyframes := 0
-		for _, clip := range mdl.Animations() {
-			totalClips++
-			for _, ch := range clip.Channels {
-				totalChannels++
-				totalKeyframes += len(ch.PositionKeys) + len(ch.RotationKeys) + len(ch.ScaleKeys)
-			}
-		}
-		totalU32s := totalClips*4 + totalChannels*8 + totalKeyframes*16
-		packedBufferSize = uint64(totalU32s) * 4
-		if packedBufferSize < 4 {
-			packedBufferSize = 4
-		}
-	}
-
-	// Build buffer size and usage overrides for the compute group.
-	// Simple animators: all storage buffers are per-instance (maxInst × element stride).
-	// Skeletal animators: bone and packed data are shared (not per-instance), scratch needs
-	// extra capacity for blending (2 slots per instance × boneCount matrices).
-	maxInst := uint64(anim.MaxInstances())
-	computeDesc := computeShader.BindGroupLayoutDescriptor(computeGroup)
-	computeSizeOverrides := make(map[int]uint64)
-	computeUsageOverrides := make(map[int]wgpu.BufferUsage)
-
-	// Build a binding→type map from the compute shader's declarations for typed bindings.
-	computeBindingTypes := make(map[int]shader.AnnotationArg)
-	animationDataBinding := -1
-	for _, decl := range computeShader.Declarations() {
-		if decl.Type != shader.AnnotationTypeBindingGroup || decl.Binding == nil {
-			continue
-		}
-		typeArg := string(decl.Args[2])
-		if stripped, ok := strings.CutPrefix(typeArg, "array<"); ok {
-			typeArg = strings.TrimSuffix(stripped, ">")
-		}
-		typedArg := shader.AnnotationArg(typeArg)
-		computeBindingTypes[*decl.Binding] = typedArg
-		if typedArg == shader.AnnotationArgAnimationData {
-			animationDataBinding = *decl.Binding
-		}
-	}
-
-	// Resolve raw bindings from provider declarations for output, packed, and scratch buffers.
-	rawOutputBinding, rawPackedBinding, rawScratchBinding := -1, -1, -1
-	for _, decl := range computeShader.Declarations() {
-		if decl.Type != shader.AnnotationTypeProvider || decl.Binding == nil {
-			continue
-		}
-		switch decl.Args[0] {
-		case shader.AnnotationArgAnimatorOutput:
-			rawOutputBinding = *decl.Binding
-		case shader.AnnotationArgAnimatorPacked:
-			rawPackedBinding = *decl.Binding
-		case shader.AnnotationArgAnimatorScratch:
-			rawScratchBinding = *decl.Binding
-		}
-	}
-
-	computeOutputBinding := -1
-	for _, entry := range computeDesc.Entries {
-		binding := int(entry.Binding)
-
-		// Check annotated bindings first.
-		if typeArg, ok := computeBindingTypes[binding]; ok {
-			switch typeArg {
-			case shader.AnnotationArgIndirectArgs:
-				// Indirect args buffer needs the Indirect usage flag for DrawIndexedIndirect.
-				computeUsageOverrides[binding] = wgpu.BufferUsageIndirect
-			case shader.AnnotationArgBoneInfo:
-				// Shared bone info buffer: one entry per bone, not per-instance.
-				if entry.Buffer.MinBindingSize > 0 {
-					computeSizeOverrides[binding] = boneCount * entry.Buffer.MinBindingSize
-				}
-			case shader.AnnotationArgModelData:
-				// Per-instance model matrices from CPU.
-				if entry.Buffer.MinBindingSize > 0 {
-					computeSizeOverrides[binding] = maxInst * entry.Buffer.MinBindingSize
-				}
-			case shader.AnnotationArgAnimationGlobals, shader.AnnotationArgGlobalData:
-				// Uniform buffer — fixed size from the parser, no override needed.
-			default:
-				// Per-instance storage buffers (animation data, skeletal animation data, etc.).
-				if (entry.Buffer.Type == wgpu.BufferBindingTypeStorage || entry.Buffer.Type == wgpu.BufferBindingTypeReadOnlyStorage) &&
-					entry.Buffer.MinBindingSize > 0 {
-					computeSizeOverrides[binding] = maxInst * entry.Buffer.MinBindingSize
-				}
-			}
-			continue
-		}
-
-		// Handle raw (un-annotated) bindings by resolved var name.
-		switch binding {
-		case rawOutputBinding:
-			// Output buffer stores per-instance data that the vertex shader reads.
-			computeSizeOverrides[binding] = maxInst * perInstanceOutputSize
-			computeOutputBinding = binding
-		case rawPackedBinding:
-			// Packed animation data buffer: clips, channels, keyframes packed as u32 array.
-			computeSizeOverrides[binding] = packedBufferSize
-		case rawScratchBinding:
-			// Scratch bone matrix workspace: 2 slots per instance (for blending) × boneCount × mat4x4.
-			computeSizeOverrides[binding] = maxInst * boneCount * 2 * 64
-		}
-	}
-
-	if err := s.r.InitBindGroup(anim.ComputeBindGroupProvider(), computeDesc, computeUsageOverrides, computeSizeOverrides); err != nil {
-		panic(fmt.Sprintf("scene: failed to init compute BGP for model %q: %v", mdl.Name(), err))
-	}
-
-	// Share the compute output buffer with the vertex shader's output BGP.
-	// The compute shader writes per-instance data into the output buffer through the compute BGP,
-	// and the vertex shader reads it from instance_buffer through the output BGP.
-	// These must reference the same physical GPU buffer.
-	if computeOutputBinding >= 0 {
-		if sharedBuf := anim.ComputeBindGroupProvider().Buffer(computeOutputBinding); sharedBuf != nil {
-			anim.OutputBindGroupProvider().SetBuffer(outputInstanceBinding, sharedBuf)
-		}
-	}
-
-	// Build buffer size overrides for the output group (vertex shader instance buffer).
-	// The shared buffer is already set on the output BGP for the instance binding,
-	// so InitBindGroup will reuse it rather than creating a new buffer.
-	outputSizeOverrides := make(map[int]uint64)
-	for _, entry := range outputDesc.Entries {
-		if int(entry.Binding) == outputInstanceBinding &&
-			(entry.Buffer.Type == wgpu.BufferBindingTypeStorage || entry.Buffer.Type == wgpu.BufferBindingTypeReadOnlyStorage) &&
-			entry.Buffer.MinBindingSize > 0 {
-			outputSizeOverrides[int(entry.Binding)] = maxInst * perInstanceOutputSize
-		}
-	}
-
-	if err := s.r.InitBindGroup(anim.OutputBindGroupProvider(), outputDesc, nil, outputSizeOverrides); err != nil {
-		panic(fmt.Sprintf("scene: failed to init output BGP for model %q: %v", mdl.Name(), err))
-	}
-
-	// Slot-1 init for compute BGP and output BGP.
-	// CPU-written bindings get fresh slot-1 buffers; GPU-only bindings share slot-0 physical buffers.
-	computeProvider := anim.ComputeBindGroupProvider()
-	outputProvider := anim.OutputBindGroupProvider()
-
-	var slot0OutputBuf, slot0PackedBuf, slot0ScratchBuf *wgpu.Buffer
-	if computeOutputBinding >= 0 {
-		slot0OutputBuf = computeProvider.Buffer(computeOutputBinding)
-	}
-	if rawPackedBinding >= 0 {
-		slot0PackedBuf = computeProvider.Buffer(rawPackedBinding)
-	}
-	if rawScratchBinding >= 0 {
-		slot0ScratchBuf = computeProvider.Buffer(rawScratchBinding)
-	}
-
-	computeProvider.SetSlot(1)
-	if slot0OutputBuf != nil {
-		computeProvider.SetBuffer(computeOutputBinding, slot0OutputBuf)
-	}
-	if slot0PackedBuf != nil {
-		computeProvider.SetBuffer(rawPackedBinding, slot0PackedBuf)
-	}
-	if slot0ScratchBuf != nil {
-		computeProvider.SetBuffer(rawScratchBinding, slot0ScratchBuf)
-	}
-	if err := s.r.InitBindGroup(computeProvider, computeDesc, computeUsageOverrides, computeSizeOverrides); err != nil {
-		panic(fmt.Sprintf("scene: failed to init compute BGP slot 1 for model %q: %v", mdl.Name(), err))
-	}
-	computeProvider.SetSlot(0)
-
-	if slot0OutputBuf != nil {
-		outputProvider.SetSlot(1)
-		outputProvider.SetBuffer(outputInstanceBinding, slot0OutputBuf)
-		if err := s.r.InitBindGroup(outputProvider, outputDesc, nil, outputSizeOverrides); err != nil {
-			panic(fmt.Sprintf("scene: failed to init output BGP slot 1 for model %q: %v", mdl.Name(), err))
-		}
-		outputProvider.SetSlot(0)
-	}
-
-	if backendType == animator.BackendTypeSimple && animationDataBinding >= 0 {
-		s.initSimpleShadowAnimationProvider(anim, animationDataBinding)
+	plan := s.animatorBindGroupPlan(anim, computeShader, vertexShader)
+	if err := s.initAnimatorBindGroups(anim, plan); err != nil {
+		panic(err.Error())
 	}
 
 	// Init Hi-Z bind group for the animator (both slots).
@@ -5507,6 +5330,442 @@ func (s *scene) initAnimatorGPU(anim animator.Animator, computeShader, vertexSha
 		}
 	}
 
+}
+
+// animatorBindGroupPlan captures the capacity-dependent bind group descriptors and
+// buffer size/usage overrides for an animator, derived from its shaders without
+// performing any GPU work. rebuildAnimatorGPU reuses it to identify the
+// capacity-scaled bindings that must be reallocated after Grow.
+type animatorBindGroupPlan struct {
+	backendType           animator.AnimatorBackendType
+	computeDesc           wgpu.BindGroupLayoutDescriptor
+	outputDesc            wgpu.BindGroupLayoutDescriptor
+	computeUsageOverrides map[int]wgpu.BufferUsage
+	computeSizeOverrides  map[int]uint64
+	outputSizeOverrides   map[int]uint64
+	computeOutputBinding  int
+	rawPackedBinding      int
+	rawScratchBinding     int
+	rawOutputBinding      int
+	animationDataBinding  int
+	outputInstanceBinding int
+	capacityBindings      []int
+}
+
+// animatorBindGroupPlan computes the bind group layout and buffer size overrides for
+// an animator from its compute and vertex shaders.
+//
+// It performs no GPU calls; all buffer allocation happens in initAnimatorBindGroups.
+//
+// Parameters:
+//   - anim: the Animator whose shaders are inspected
+//   - computeShader: the animator's compute shader
+//   - vertexShader: the animator's render vertex shader
+//
+// Returns:
+//   - animatorBindGroupPlan: the computed bind group plan
+func (s *scene) animatorBindGroupPlan(anim animator.Animator, computeShader, vertexShader shader.Shader) animatorBindGroupPlan {
+	var plan animatorBindGroupPlan
+	mdl := anim.Model()
+	plan.backendType = anim.BackendType()
+
+	// Identify the compute group from the compute shader's declarations.
+	// The animation data binding (simple or skeletal) identifies the correct group.
+	computeGroup := 0
+	for _, decl := range computeShader.Declarations() {
+		if decl.Type != shader.AnnotationTypeBindingGroup || decl.Group == nil {
+			continue
+		}
+		typeArg := string(decl.Args[2])
+		if stripped, ok := strings.CutPrefix(typeArg, "array<"); ok {
+			typeArg = strings.TrimSuffix(stripped, ">")
+		}
+		switch shader.AnnotationArg(typeArg) {
+		case shader.AnnotationArgAnimationData, shader.AnnotationArgSkeletalAnimationData:
+			computeGroup = *decl.Group
+		}
+	}
+
+	// Identify the output group in the vertex shader (contains the instance buffer
+	// that the compute shader's output feeds into).
+	// For static models this is an @oxy:group with AnnotationArgInstanceData.
+	// For skinned models this is an @oxy:provider with AnnotationArgAnimator (raw vec4 buffer).
+	outputGroup := 0
+	outputInstanceBinding := 0
+	for _, decl := range vertexShader.Declarations() {
+		if decl.Group == nil {
+			continue
+		}
+		switch decl.Type {
+		case shader.AnnotationTypeBindingGroup:
+			typeArg := string(decl.Args[2])
+			if stripped, ok := strings.CutPrefix(typeArg, "array<"); ok {
+				typeArg = strings.TrimSuffix(stripped, ">")
+			}
+			if shader.AnnotationArg(typeArg) == shader.AnnotationArgInstanceData {
+				outputGroup = *decl.Group
+				if decl.Binding != nil {
+					outputInstanceBinding = *decl.Binding
+				}
+			}
+		case shader.AnnotationTypeProvider:
+			if decl.Args[0] == shader.AnnotationArgAnimator {
+				outputGroup = *decl.Group
+				// Provider identifies the group; the raw instance binding is always 0.
+				outputInstanceBinding = 0
+			}
+		}
+	}
+
+	// Derive the per-instance output size from the vertex shader's instance buffer.
+	// The compute shader's output buffer and the vertex shader's instance buffer are
+	// backed by the same physical GPU buffer, so the per-instance stride must match.
+	outputDesc := vertexShader.BindGroupLayoutDescriptor(outputGroup)
+	perInstanceOutputSize := uint64((&animator.GPUInstanceData{}).Size())
+	for _, entry := range outputDesc.Entries {
+		if int(entry.Binding) == outputInstanceBinding && entry.Buffer.MinBindingSize > 0 {
+			perInstanceOutputSize = entry.Buffer.MinBindingSize
+			break
+		}
+	}
+
+	// For skeletal animators the output stride is NOT the array element size (vec4 = 16 bytes)
+	// but the full per-instance payload: 1 model matrix + 1 flag vec4 + MAX_BONES bone matrices.
+	// The WGSL parser returns the element stride for runtime-sized arrays (array<vec4<f32>> → 16),
+	// which must be scaled up to the actual per-instance stride that both the compute and vertex
+	// shaders use (5 vec4 for model+flags, then 4 vec4 per bone matrix).
+	if anim.BackendType() == animator.BackendTypeSkeletal {
+		perInstanceOutputSize = 80 + s.maxBonesGPU*64
+	}
+
+	// Compute skeletal-specific sizing context (bone count, packed buffer size).
+	var boneCount uint64
+	var packedBufferSize uint64
+	if anim.BackendType() == animator.BackendTypeSkeletal && mdl.Skinned() && mdl.Skeleton() != nil {
+		boneCount = uint64(len(mdl.Skeleton().Bones))
+
+		// Compute packed animation buffer size from model data.
+		// Packed layout: [clips × 4 u32] [channels × 8 u32] [keyframes × 16 u32]
+		totalClips := 0
+		totalChannels := 0
+		totalKeyframes := 0
+		for _, clip := range mdl.Animations() {
+			totalClips++
+			for _, ch := range clip.Channels {
+				totalChannels++
+				totalKeyframes += len(ch.PositionKeys) + len(ch.RotationKeys) + len(ch.ScaleKeys)
+			}
+		}
+		totalU32s := totalClips*4 + totalChannels*8 + totalKeyframes*16
+		packedBufferSize = uint64(totalU32s) * 4
+		if packedBufferSize < 4 {
+			packedBufferSize = 4
+		}
+	}
+
+	// Build buffer size and usage overrides for the compute group.
+	// Simple animators: all storage buffers are per-instance (maxInst × element stride).
+	// Skeletal animators: bone and packed data are shared (not per-instance), scratch needs
+	// extra capacity for blending (2 slots per instance × boneCount matrices).
+	maxInst := uint64(anim.MaxInstances())
+	computeDesc := computeShader.BindGroupLayoutDescriptor(computeGroup)
+	computeSizeOverrides := make(map[int]uint64)
+	computeUsageOverrides := make(map[int]wgpu.BufferUsage)
+
+	// Build a binding→type map from the compute shader's declarations for typed bindings.
+	computeBindingTypes := make(map[int]shader.AnnotationArg)
+	animationDataBinding := -1
+	for _, decl := range computeShader.Declarations() {
+		if decl.Type != shader.AnnotationTypeBindingGroup || decl.Binding == nil {
+			continue
+		}
+		typeArg := string(decl.Args[2])
+		if stripped, ok := strings.CutPrefix(typeArg, "array<"); ok {
+			typeArg = strings.TrimSuffix(stripped, ">")
+		}
+		typedArg := shader.AnnotationArg(typeArg)
+		computeBindingTypes[*decl.Binding] = typedArg
+		if typedArg == shader.AnnotationArgAnimationData {
+			animationDataBinding = *decl.Binding
+		}
+	}
+
+	// Resolve raw bindings from provider declarations for output, packed, and scratch buffers.
+	rawOutputBinding, rawPackedBinding, rawScratchBinding := -1, -1, -1
+	for _, decl := range computeShader.Declarations() {
+		if decl.Type != shader.AnnotationTypeProvider || decl.Binding == nil {
+			continue
+		}
+		switch decl.Args[0] {
+		case shader.AnnotationArgAnimatorOutput:
+			rawOutputBinding = *decl.Binding
+		case shader.AnnotationArgAnimatorPacked:
+			rawPackedBinding = *decl.Binding
+		case shader.AnnotationArgAnimatorScratch:
+			rawScratchBinding = *decl.Binding
+		}
+	}
+
+	computeOutputBinding := -1
+	for _, entry := range computeDesc.Entries {
+		binding := int(entry.Binding)
+
+		// Check annotated bindings first.
+		if typeArg, ok := computeBindingTypes[binding]; ok {
+			switch typeArg {
+			case shader.AnnotationArgIndirectArgs:
+				// Indirect args buffer needs the Indirect usage flag for DrawIndexedIndirect.
+				computeUsageOverrides[binding] = wgpu.BufferUsageIndirect
+			case shader.AnnotationArgBoneInfo:
+				// Shared bone info buffer: one entry per bone, not per-instance.
+				if entry.Buffer.MinBindingSize > 0 {
+					computeSizeOverrides[binding] = boneCount * entry.Buffer.MinBindingSize
+				}
+			case shader.AnnotationArgModelData:
+				// Per-instance model matrices from CPU.
+				if entry.Buffer.MinBindingSize > 0 {
+					computeSizeOverrides[binding] = maxInst * entry.Buffer.MinBindingSize
+					plan.capacityBindings = append(plan.capacityBindings, binding)
+				}
+			case shader.AnnotationArgAnimationGlobals, shader.AnnotationArgGlobalData:
+				// Uniform buffer — fixed size from the parser, no override needed.
+			default:
+				// Per-instance storage buffers (animation data, skeletal animation data, etc.).
+				if (entry.Buffer.Type == wgpu.BufferBindingTypeStorage || entry.Buffer.Type == wgpu.BufferBindingTypeReadOnlyStorage) &&
+					entry.Buffer.MinBindingSize > 0 {
+					computeSizeOverrides[binding] = maxInst * entry.Buffer.MinBindingSize
+					plan.capacityBindings = append(plan.capacityBindings, binding)
+				}
+			}
+			continue
+		}
+
+		// Handle raw (un-annotated) bindings by resolved var name.
+		switch binding {
+		case rawOutputBinding:
+			// Output buffer stores per-instance data that the vertex shader reads.
+			computeSizeOverrides[binding] = maxInst * perInstanceOutputSize
+			computeOutputBinding = binding
+			plan.capacityBindings = append(plan.capacityBindings, binding)
+		case rawPackedBinding:
+			// Packed animation data buffer: clips, channels, keyframes packed as u32 array.
+			computeSizeOverrides[binding] = packedBufferSize
+		case rawScratchBinding:
+			// Scratch bone matrix workspace: 2 slots per instance (for blending) × boneCount × mat4x4.
+			computeSizeOverrides[binding] = maxInst * boneCount * 2 * 64
+			plan.capacityBindings = append(plan.capacityBindings, binding)
+		}
+	}
+
+	// Build buffer size overrides for the output group (vertex shader instance buffer).
+	// The shared buffer is already set on the output BGP for the instance binding,
+	// so InitBindGroup will reuse it rather than creating a new buffer.
+	outputSizeOverrides := make(map[int]uint64)
+	for _, entry := range outputDesc.Entries {
+		if int(entry.Binding) == outputInstanceBinding &&
+			(entry.Buffer.Type == wgpu.BufferBindingTypeStorage || entry.Buffer.Type == wgpu.BufferBindingTypeReadOnlyStorage) &&
+			entry.Buffer.MinBindingSize > 0 {
+			outputSizeOverrides[int(entry.Binding)] = maxInst * perInstanceOutputSize
+		}
+	}
+
+	plan.computeDesc = computeDesc
+	plan.outputDesc = outputDesc
+	plan.computeUsageOverrides = computeUsageOverrides
+	plan.computeSizeOverrides = computeSizeOverrides
+	plan.outputSizeOverrides = outputSizeOverrides
+	plan.computeOutputBinding = computeOutputBinding
+	plan.rawPackedBinding = rawPackedBinding
+	plan.rawScratchBinding = rawScratchBinding
+	plan.rawOutputBinding = rawOutputBinding
+	plan.animationDataBinding = animationDataBinding
+	plan.outputInstanceBinding = outputInstanceBinding
+
+	return plan
+}
+
+// initAnimatorBindGroups allocates the compute and output bind groups (slots 0 and 1)
+// for an animator using a previously computed plan.
+//
+// Parameters:
+//   - anim: the Animator whose bind groups are initialized
+//   - plan: the bind group plan produced by animatorBindGroupPlan
+//
+// Returns:
+//   - error: error if one occurs
+func (s *scene) initAnimatorBindGroups(anim animator.Animator, plan animatorBindGroupPlan) error {
+	mdl := anim.Model()
+
+	anim.ComputeBindGroupProvider().SetSlot(0)
+	anim.OutputBindGroupProvider().SetSlot(0)
+
+	if err := s.r.InitBindGroup(anim.ComputeBindGroupProvider(), plan.computeDesc, plan.computeUsageOverrides, plan.computeSizeOverrides); err != nil {
+		return fmt.Errorf("scene: failed to init compute BGP for model %q: %v", mdl.Name(), err)
+	}
+
+	// Share the compute output buffer with the vertex shader's output BGP.
+	// The compute shader writes per-instance data into the output buffer through the compute BGP,
+	// and the vertex shader reads it from instance_buffer through the output BGP.
+	// These must reference the same physical GPU buffer.
+	if plan.computeOutputBinding >= 0 {
+		if sharedBuf := anim.ComputeBindGroupProvider().Buffer(plan.computeOutputBinding); sharedBuf != nil {
+			anim.OutputBindGroupProvider().SetBuffer(plan.outputInstanceBinding, sharedBuf)
+		}
+	}
+
+	if err := s.r.InitBindGroup(anim.OutputBindGroupProvider(), plan.outputDesc, nil, plan.outputSizeOverrides); err != nil {
+		return fmt.Errorf("scene: failed to init output BGP for model %q: %v", mdl.Name(), err)
+	}
+
+	// Slot-1 init for compute BGP and output BGP.
+	// CPU-written bindings get fresh slot-1 buffers; GPU-only bindings share slot-0 physical buffers.
+	computeProvider := anim.ComputeBindGroupProvider()
+	outputProvider := anim.OutputBindGroupProvider()
+
+	var slot0OutputBuf, slot0PackedBuf, slot0ScratchBuf *wgpu.Buffer
+	if plan.computeOutputBinding >= 0 {
+		slot0OutputBuf = computeProvider.Buffer(plan.computeOutputBinding)
+	}
+	if plan.rawPackedBinding >= 0 {
+		slot0PackedBuf = computeProvider.Buffer(plan.rawPackedBinding)
+	}
+	if plan.rawScratchBinding >= 0 {
+		slot0ScratchBuf = computeProvider.Buffer(plan.rawScratchBinding)
+	}
+
+	computeProvider.SetSlot(1)
+	if slot0OutputBuf != nil {
+		computeProvider.SetBuffer(plan.computeOutputBinding, slot0OutputBuf)
+	}
+	if slot0PackedBuf != nil {
+		computeProvider.SetBuffer(plan.rawPackedBinding, slot0PackedBuf)
+	}
+	if slot0ScratchBuf != nil {
+		computeProvider.SetBuffer(plan.rawScratchBinding, slot0ScratchBuf)
+	}
+	if err := s.r.InitBindGroup(computeProvider, plan.computeDesc, plan.computeUsageOverrides, plan.computeSizeOverrides); err != nil {
+		return fmt.Errorf("scene: failed to init compute BGP slot 1 for model %q: %v", mdl.Name(), err)
+	}
+	computeProvider.SetSlot(0)
+
+	if slot0OutputBuf != nil {
+		outputProvider.SetSlot(1)
+		outputProvider.SetBuffer(plan.outputInstanceBinding, slot0OutputBuf)
+		if err := s.r.InitBindGroup(outputProvider, plan.outputDesc, nil, plan.outputSizeOverrides); err != nil {
+			return fmt.Errorf("scene: failed to init output BGP slot 1 for model %q: %v", mdl.Name(), err)
+		}
+		outputProvider.SetSlot(0)
+	}
+
+	if plan.backendType == animator.BackendTypeSimple && plan.animationDataBinding >= 0 {
+		s.initSimpleShadowAnimationProvider(anim, plan.animationDataBinding)
+	}
+
+	return nil
+}
+
+// rebuildAnimatorGPU reallocates the capacity-scaled GPU buffers for an animator
+// after Grow increased MaxInstances. It nils only the capacity-scaled bindings so
+// shared (packed, bone info, indirect, uniform) buffers survive, then re-runs the
+// bind group initialization for both slots.
+//
+// Parameters:
+//   - anim: the Animator whose GPU buffers are rebuilt
+//
+// Returns:
+//   - error: error if one occurs
+func (s *scene) rebuildAnimatorGPU(anim animator.Animator) error {
+	mdl := anim.Model()
+	if mdl == nil {
+		return fmt.Errorf("scene: cannot rebuild animator GPU resources without a Model")
+	}
+
+	cp := s.r.Pipeline(mdl.ComputePipelineKey())
+	rp := s.r.Pipeline(mdl.Name())
+	if cp == nil || rp == nil {
+		return fmt.Errorf("scene: missing pipeline while rebuilding animator GPU resources for model %q", mdl.Name())
+	}
+
+	computeShader := cp.Shader(shader.ShaderTypeCompute)
+	vertexShader := rp.Shader(shader.ShaderTypeVertex)
+	if computeShader == nil || vertexShader == nil {
+		return fmt.Errorf("scene: missing shader while rebuilding animator GPU resources for model %q", mdl.Name())
+	}
+
+	plan := s.animatorBindGroupPlan(anim, computeShader, vertexShader)
+
+	slot := s.r.CurrentFrameSlot()
+	computeProvider := anim.ComputeBindGroupProvider()
+	outputProvider := anim.OutputBindGroupProvider()
+	if computeProvider == nil || outputProvider == nil {
+		return fmt.Errorf("scene: missing bind group provider while rebuilding animator GPU resources for model %q", mdl.Name())
+	}
+
+	for idx := 0; idx < 2; idx++ {
+		computeProvider.SetSlot(idx)
+		for _, b := range plan.capacityBindings {
+			computeProvider.SetBuffer(b, nil)
+		}
+		outputProvider.SetSlot(idx)
+		outputProvider.SetBuffer(plan.outputInstanceBinding, nil)
+	}
+
+	if err := s.initAnimatorBindGroups(anim, plan); err != nil {
+		return err
+	}
+
+	computeProvider.SetSlot(slot)
+	outputProvider.SetSlot(slot)
+	if h := anim.HiZBindGroupProvider(); h != nil {
+		h.SetSlot(slot)
+	}
+	if sp := s.shadowAnimationProviders[anim]; sp != nil {
+		sp.SetSlot(slot)
+	}
+
+	if err := s.refreshAnimatorDerivedGroups(anim); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// refreshAnimatorDerivedGroups re-points scene-owned bind groups that captured the
+// animator's capacity-scaled buffers at the buffers produced by initAnimatorBindGroups.
+func (s *scene) refreshAnimatorDerivedGroups(anim animator.Animator) error {
+	if anim == nil {
+		return nil
+	}
+	animCompute := anim.ComputeBindGroupProvider()
+	if animCompute == nil {
+		return fmt.Errorf("scene: animator compute bind group provider is nil while refreshing derived groups")
+	}
+	slot := s.r.CurrentFrameSlot()
+	if sgIdx, ok := s.physicsSyncAnimMap[anim]; ok {
+		if bgp := s.physicsSyncGroup[sgIdx]; bgp != nil {
+			if err := s.refreshPhysicsSyncGroup(bgp, animCompute, slot); err != nil {
+				return err
+			}
+		}
+	}
+	for _, g := range s.boneParticleUpdateGroups {
+		if g == nil || g.bgp == nil || g.anim != anim {
+			continue
+		}
+		if err := s.refreshBoneParticleUpdateGroup(g, animCompute, slot); err != nil {
+			return err
+		}
+	}
+	for _, g := range s.meshColliderUpdateGroups {
+		if g == nil || g.skinBGP == nil || g.anim != anim {
+			continue
+		}
+		if err := s.refreshMeshColliderUpdateGroup(g, animCompute, slot); err != nil {
+			return err
+		}
+	}
+	animCompute.SetSlot(slot)
+	return nil
 }
 
 // mapPipelineConfigShaderType maps a typed pipeline configuration shader type to

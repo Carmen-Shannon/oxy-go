@@ -14,6 +14,7 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/shader"
+	"github.com/Carmen-Shannon/webgpu/wgpu"
 )
 
 type physicsTest struct {
@@ -211,6 +212,26 @@ func (suite *physicsTest) TestSetStagingBuffer() {
 	suite.Run("nil stays nil after SetStagingBuffer(nil)", func() {
 		suite.p.SetStagingBuffer(nil)
 		suite.Nil(suite.p.StagingBuffer())
+	})
+}
+
+func (suite *physicsTest) TestCollisionStagingBuffer() {
+	suite.Run("nil initially", func() {
+		suite.Nil(suite.p.CollisionStagingBuffer())
+	})
+}
+
+func (suite *physicsTest) TestSetCollisionStagingBuffer() {
+	suite.Run("set then get returns the buffer", func() {
+		buf := &wgpu.Buffer{}
+		suite.p.SetCollisionStagingBuffer(buf)
+		suite.Equal(buf, suite.p.CollisionStagingBuffer())
+	})
+
+	suite.Run("set nil clears", func() {
+		suite.p.SetCollisionStagingBuffer(&wgpu.Buffer{})
+		suite.p.SetCollisionStagingBuffer(nil)
+		suite.Nil(suite.p.CollisionStagingBuffer())
 	})
 }
 
@@ -980,6 +1001,53 @@ func (suite *physicsTest) TestProcessCollisionReadback() {
 	})
 }
 
+func (suite *physicsTest) TestProcessCollisionReadbackDropsOldest() {
+	suite.Run("queue bounded to cap keeps newest events and drops oldest", func() {
+		const bodyCount = 46
+		for i := 0; i < bodyCount; i++ {
+			suite.p.RegisterBody(uint64(i+1), [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		}
+
+		const cap = 1024
+		records := make([]physics.GPUContact, 0, cap+1)
+		for a := 0; a < bodyCount; a++ {
+			for b := a + 1; b < bodyCount; b++ {
+				records = append(records, physics.GPUContact{
+					BodyA:  uint32(a),
+					BodyB:  uint32(b),
+					Depth:  0.1,
+					Point:  [3]float32{1, 1, 1},
+					Normal: [3]float32{0, 0, 1},
+				})
+				if len(records) > cap {
+					break
+				}
+			}
+			if len(records) > cap {
+				break
+			}
+		}
+		suite.Len(records, cap+1)
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+
+		events := suite.p.TakeCollisionEvents()
+		suite.Len(events, cap)
+		suite.Equal(uint64(1), events[0].ObjectA)
+		suite.Equal(uint64(3), events[0].ObjectB)
+
+		droppedPairPresent := false
+		for _, ev := range events {
+			if ev.ObjectA == 1 && ev.ObjectB == 2 {
+				droppedPairPresent = true
+			}
+		}
+		suite.False(droppedPairPresent)
+
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+}
+
 func (suite *physicsTest) TestProcessCollisionReadbackInvalidInput() {
 	suite.Run("empty data produces no events", func() {
 		suite.NotPanics(func() { suite.p.ProcessCollisionReadback(nil) })
@@ -1019,6 +1087,35 @@ func (suite *physicsTest) TestProcessCollisionReadbackInvalidInput() {
 		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
 		records := []physics.GPUContact{
 			{BodyA: 0, BodyB: 42, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("header count zero produces no events", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.NotPanics(func() { suite.p.ProcessCollisionReadback(make([]byte, 16)) })
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("header count exceeding capacity clamps to capacity", func() {
+		p := physics.NewPhysics(physics.WithCollisionRecordCapacity(1))
+		p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		data := makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+			{BodyA: 0, BodyB: 1, Depth: 0.25, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		})
+		suite.NotPanics(func() { p.ProcessCollisionReadback(data) })
+		suite.Len(p.TakeCollisionEvents(), 1)
+	})
+
+	suite.Run("slot with object ID zero is skipped", func() {
+		suite.p.RegisterBody(0, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		records := []physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
 		}
 		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
 		suite.Nil(suite.p.TakeCollisionEvents())

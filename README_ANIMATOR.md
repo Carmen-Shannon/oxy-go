@@ -63,13 +63,15 @@ Creates a new Animator with the specified backend. The backend is instantiated f
 
 | Method                                 | Description                                                                                       |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `AddInstance() (uint32, error)`        | Registers a new instance. Auto-grows capacity if full. Returns the instance index.                |
+| `AddInstance() (uint32, error)`        | Registers a new instance. Auto-grows capacity if full (sets `needsRebuild`; the rebuild takes effect on the scene's next `PrepareCompute`). Returns the instance index. |
 | `RemoveInstance(index) (uint32, bool)` | Swap-removes an instance. Returns the swapped index and whether a swap occurred. _(Experimental)_ |
 | `InstanceCount() uint32`               | Number of active instances.                                                                       |
 | `MaxInstances() uint32`                | Current capacity.                                                                                 |
-| `Grow(newMax)`                         | Increases capacity, preserving existing data. Sets `needsRebuild`. _(Experimental)_               |
-| `NeedsRebuild() bool`                  | Whether GPU buffers need recreation after a `Grow`. _(Experimental)_                              |
-| `ClearNeedsRebuild()`                  | Resets the rebuild flag after GPU resources are recreated. _(Experimental)_                       |
+| `Grow(newMax)`                         | Increases capacity, preserving existing data. Sets `needsRebuild`; the grow takes effect on the scene's next `PrepareCompute` pre-pass, not immediately. _(Experimental)_ |
+| `NeedsRebuild() bool`                  | Whether `Grow` (or `AddInstance` auto-grow) set the flag that makes the scene's `PrepareCompute` pre-pass rebuild GPU bind groups. _(Experimental)_ |
+| `ClearNeedsRebuild()`                  | Resets the rebuild flag after the scene's `PrepareCompute` pre-pass has rebuilt GPU bind groups (`scene.rebuildAnimatorGPU`). _(Experimental)_ |
+
+`Grow` and `AddInstance` auto-grow take effect at runtime on the next `PrepareCompute`, not immediately: when `needsRebuild` is set, the scene's `PrepareCompute` pre-pass calls `WaitIdle()`, rebuilds the animator's GPU bind groups via `scene.rebuildAnimatorGPU` (reallocating only the capacity-scaled buffers and refreshing the derived physics-sync, bone-particle, and mesh-collider bind groups), then calls `ClearNeedsRebuild()`.
 
 ### Transform (Simple Backend)
 
@@ -90,10 +92,10 @@ These methods no-op on simple backends:
 | Method                                                                                                                                | Description                                                 |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
 | `SetBoneCount(count)`                                                                                                                 | Allocates the bone slice. Must be called before `SetBone`.  |
-| `SetBone(index, inverseBindMatrix, localTranslation, localRotation, localScale, parentIndex, binding)`                                | Sets bone data at the given skeleton index.                 |
+| `SetBone(index, inverseBindMatrix, localTranslation, localRotation, localScale, parentIndex, binding)`                                | Sets bone data at the given skeleton index. The `binding` parameter is retained for interface compatibility and ignored; the full bone buffer write is staged by `Flush`. |
 | `AddClip(duration, ticksPerSecond, channels, keyframeTimes, keyframeTranslations, keyframeRotations, keyframeScales, binding) uint32` | Adds a flattened animation clip. Returns the clip index.    |
 | `PlayAnimation(instanceIndex, clipIndex, loop)`                                                                                       | Starts playback of a clip on an instance.                   |
-| `BlendToAnimation(instanceIndex, targetClipIndex, blendDuration)`                                                                     | Smoothly transitions to a new clip over the given duration. |
+| `BlendToAnimation(instanceIndex, targetClipIndex, blendDuration)`                                                                     | Smoothly transitions to a new clip over `blendDuration`; a duration ≤ 0 switches to the target clip immediately (no blending). |
 | `SetAnimationTime(instanceIndex, time)`                                                                                               | Sets the playback position.                                 |
 | `SetAnimationSpeed(instanceIndex, speed)`                                                                                             | Sets the speed multiplier (1.0 = normal).                   |
 | `IsBlending(instanceIndex) bool`                                                                                                      | Whether an instance is currently blending.                  |

@@ -11,6 +11,11 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 )
 
+// defaultCollisionEventBufferSize bounds the pendingCollisions queue. When a
+// frame's collision events would grow the queue beyond this size, the oldest
+// events are dropped to keep memory usage bounded.
+const defaultCollisionEventBufferSize = 1024
+
 // physicsImpl is the implementation of the Physics interface. It manages GPU-side
 // rigid body simulation state including body/particle registration, fixed-timestep
 // accumulation, staged buffer writes, and asynchronous GPU readback.
@@ -70,39 +75,6 @@ type physicsImpl struct {
 	pendingCollisions []collision.CollisionEvent
 
 	lc lifecycle.Lifecycle
-}
-
-// Snapshot returns a JSON-serializable editor view of this physics system.
-// It exposes the authored scalar settings, gravity, and boundary planes only;
-// GPU buffers, runtime staging/readback state, body slots, and lifecycle state
-// are excluded.
-//
-// Returns:
-//   - map[string]any: a JSON-ready map of the physics configuration
-func (p *physicsImpl) Snapshot() map[string]any {
-	boundaries := make([][6]float32, 0, p.boundaryCount)
-	for i := 0; i < p.boundaryCount; i++ {
-		boundaries = append(boundaries, [6]float32{
-			p.boundaryPlanes[i][0], p.boundaryPlanes[i][1], p.boundaryPlanes[i][2], p.boundaryPlanes[i][3],
-			p.boundaryYRanges[i][0], p.boundaryYRanges[i][1],
-		})
-	}
-	return map[string]any{
-		"fixedDt":              p.fixedDt,
-		"maxSubsteps":          p.maxSubsteps,
-		"maxBodies":            p.maxBodies,
-		"maxParticles":         p.maxParticles,
-		"maxGridCells":         p.maxGridCells,
-		"maxMeshColliderWords": p.maxMeshColliderWords,
-		"maxMeshColliders":     p.maxMeshColliders,
-		"springCoeff":          p.springCoeff,
-		"dampingCoeff":         p.dampingCoeff,
-		"shearCoeff":           p.shearCoeff,
-		"gravity":              p.gravity,
-		"boundaryPlanes":       boundaries,
-		"slotsPerCell":         p.slotsPerCell,
-		"bodyIdxMask":          p.bodyIdxMask,
-	}
 }
 
 // slotObjectID resolves a GPU body slot index to its registered object ID.

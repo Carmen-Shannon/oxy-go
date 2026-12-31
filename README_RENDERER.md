@@ -102,7 +102,7 @@ The `Renderer` interface embeds `common.Delegate[Renderer]`, exposing `SetDelega
 | Method                                                                                 | Description                                                            |
 | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `InitMeshBuffers(provider, vertexData, indexData, indexCount) error`                   | Creates GPU vertex/index buffers and stores them on the provider.      |
-| `InitBindGroup(provider, descriptor, bufferUsageOverrides, bufferSizeOverrides) error` | Creates a bind group with its layout, buffers, textures, and samplers. |
+| `InitBindGroup(provider, descriptor, bufferUsageOverrides, bufferSizeOverrides) error` | Creates a bind group with its layout, buffers, textures, and samplers. Releases and replaces any previous bind-group handle on the provider; buffers, texture views, samplers, and the bind group layout are retained. |
 | `InitTextureView(provider, bindingKey, stagingData) error`                             | Uploads texture pixel data and creates a texture view.                 |
 | `InitSampler(provider, bindingKey, samplerStagingData) error`                          | Creates a GPU sampler with the given parameters.                       |
 

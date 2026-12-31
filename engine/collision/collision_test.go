@@ -42,6 +42,28 @@ func (suite *collisionTest) TestSphereSphere() {
 		suite.assertVec3([3]float32{0.5, 0, 0}, events[0].Point)
 	})
 
+	suite.Run("concentric spheres resolve a deterministic normal and point", func() {
+		c := collision.NewCollision()
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeSphere),
+			collision.WithPosition(0, 0, 0),
+			collision.WithRadius(1),
+		)
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeSphere),
+			collision.WithPosition(0, 0, 0),
+			collision.WithRadius(1),
+		)
+
+		c.Prepare(nil)
+		events := c.TakeOverlapEvents()
+
+		suite.Len(events, 1)
+		suite.InDelta(float32(2), events[0].Depth, 1e-6)
+		suite.assertVec3([3]float32{1, 0, 0}, events[0].Normal)
+		suite.assertVec3([3]float32{0, 0, 0}, events[0].Point)
+	})
+
 	suite.Run("tangent spheres produce no overlap event", func() {
 		c := collision.NewCollision()
 		c.AddBoundingShape(
@@ -143,6 +165,48 @@ func (suite *collisionTest) TestSphereBox() {
 		suite.Nil(c.TakeOverlapEvents())
 	})
 
+	suite.Run("sphere inside box resolves shallowest axis and flips sign on the negative side", func() {
+		c := collision.NewCollision()
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeSphere),
+			collision.WithPosition(0, -0.75, 0),
+			collision.WithRadius(0.5),
+		)
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeBox),
+			collision.WithPosition(0, 0, 0),
+			collision.WithHalfExtents(1, 1, 1),
+		)
+
+		c.Prepare(nil)
+		events := c.TakeOverlapEvents()
+
+		suite.Len(events, 1)
+		suite.InDelta(float32(0.75), events[0].Depth, 1e-6)
+		suite.assertVec3([3]float32{0, 1, 0}, events[0].Normal)
+	})
+
+	suite.Run("sphere inside box resolves shallowest axis on the positive z side", func() {
+		c := collision.NewCollision()
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeSphere),
+			collision.WithPosition(0, 0, 0.75),
+			collision.WithRadius(0.5),
+		)
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeBox),
+			collision.WithPosition(0, 0, 0),
+			collision.WithHalfExtents(1, 1, 1),
+		)
+
+		c.Prepare(nil)
+		events := c.TakeOverlapEvents()
+
+		suite.Len(events, 1)
+		suite.InDelta(float32(0.75), events[0].Depth, 1e-6)
+		suite.assertVec3([3]float32{0, 0, -1}, events[0].Normal)
+	})
+
 	suite.Run("separated sphere and box produce no overlap event", func() {
 		c := collision.NewCollision()
 		c.AddBoundingShape(
@@ -184,6 +248,46 @@ func (suite *collisionTest) TestBoxBox() {
 		suite.InDelta(float32(1), events[0].Depth, 1e-6)
 		suite.assertVec3([3]float32{1, 0, 0}, events[0].Normal)
 		suite.assertVec3([3]float32{0.5, 0, 0}, events[0].Point)
+	})
+
+	suite.Run("aabbs overlap but obb sat rejects rotated box", func() {
+		c := collision.NewCollision()
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeBox),
+			collision.WithPosition(0, 0, 0),
+			collision.WithHalfExtents(1, 1, 1),
+		)
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeBox),
+			collision.WithPosition(3, 0, 0),
+			collision.WithRotation(0, 0, math.Pi/4),
+			collision.WithHalfExtents(3, 0.5, 0.5),
+		)
+
+		c.Prepare(nil)
+		suite.Nil(c.TakeOverlapEvents())
+	})
+
+	suite.Run("overlap on the negative side negates the axis", func() {
+		c := collision.NewCollision()
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeBox),
+			collision.WithPosition(0, 0, 0),
+			collision.WithHalfExtents(1, 1, 1),
+		)
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeBox),
+			collision.WithPosition(-1, 0, 0),
+			collision.WithHalfExtents(1, 1, 1),
+		)
+
+		c.Prepare(nil)
+		events := c.TakeOverlapEvents()
+
+		suite.Len(events, 1)
+		suite.InDelta(float32(1), events[0].Depth, 1e-6)
+		suite.assertVec3([3]float32{-1, 0, 0}, events[0].Normal)
+		suite.assertVec3([3]float32{-0.5, 0, 0}, events[0].Point)
 	})
 
 	suite.Run("rotated box against axis aligned box produces an overlap event", func() {

@@ -190,3 +190,29 @@ func (f *fluidFieldImpl) RenderIndexCount() int  { return f.renderCellsX * f.ren
 func (f *fluidFieldImpl) MeshProvider() bind_group_provider.BindGroupProvider {
 	return f.meshProvider
 }
+
+func (f *fluidFieldImpl) Snapshot() map[string]any {
+	return map[string]any{
+		"minX":              f.minX,
+		"minZ":              f.minZ,
+		"maxX":              f.maxX,
+		"maxZ":              f.maxZ,
+		"cellsX":            f.cellsX,
+		"cellsZ":            f.cellsZ,
+		"renderCellsX":      f.renderCellsX,
+		"renderCellsZ":      f.renderCellsZ,
+		"cellSizeX":         f.cellSizeX,
+		"cellSizeZ":         f.cellSizeZ,
+		"renderNodesX":      f.renderNodesX,
+		"renderNodesZ":      f.renderNodesZ,
+		"bedHeight":         f.bedHeight,
+		"initialLevel":      f.initialLevel,
+		"surfaceColor":      f.surfaceColor,
+		"gravity":           f.gravity,
+		"damping":           f.damping,
+		"wetThreshold":      f.wetThreshold,
+		"shoreFadeDepth":    f.shoreFadeDepth,
+		"hasBathymetry":     f.bathymetry != nil,
+		"hasInitialSurface": f.initialSurface != nil,
+	}
+}

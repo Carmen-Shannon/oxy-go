@@ -7,6 +7,7 @@ package renderer
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
@@ -124,6 +125,8 @@ type Renderer interface {
 	// InitBindGroup creates GPU buffers and a bind group from a layout descriptor and stores them
 	// on the given BindGroupProvider. Textures and samplers must be initialized via InitTextureView
 	// and InitSampler before calling this method. Buffer usage and size can be overridden per binding.
+	// Any previous bind-group handle on the provider is released and replaced; buffers, textures,
+	// samplers, and the bind group layout are retained.
 	//
 	// Parameters:
 	//   - provider: the BindGroupProvider to store the created bind group on
@@ -1106,4 +1109,18 @@ func (r *renderer) CompositionDrawCall(pipelineKey string, bindGroups []bind_gro
 
 func (r *renderer) SetRenderTargetFormat(format wgpu.TextureFormat) {
 	r.backend.SetRenderTargetFormat(format)
+}
+
+func (r *renderer) Snapshot() map[string]any {
+	injections := make(map[string]string, len(r.injections))
+	maps.Copy(injections, r.injections)
+
+	return map[string]any{
+		"backend":                backendTypeString(r.backendType),
+		"presentMode":            presentModeString(r.presentMode),
+		"msaaSampleCount":        uint32(r.msaa),
+		"forceSoftwareRenderer":  r.forceFallbackAdapter,
+		"gpuSerializedProfiling": r.gpuSerializedProfiling,
+		"shaderInjections":       injections,
+	}
 }

@@ -2,6 +2,7 @@ package animator
 
 import (
 	"encoding/binary"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -516,6 +517,53 @@ func (suite *animatorImplTest) TestBlendToAnimation() {
 	})
 }
 
+func (suite *animatorImplTest) TestBlendToAnimationInstantSwitch() {
+	suite.Run("instant switch with zero duration updates clip index and leaves blending state", func() {
+		suite.skeletal.AddInstance()
+		backend := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.BlendToAnimation(0, 1, 0)
+		suite.False(suite.skeletal.IsBlending(0))
+		suite.InDelta(0.0, float64(suite.skeletal.BlendProgress(0)), 1e-6)
+		suite.Equal(uint32(1), backend.instanceStateData[0].clipIndex)
+		suite.InDelta(0.0, float64(backend.instanceStateData[0].time), 1e-6)
+		suite.False(math.IsNaN(float64(backend.instanceStateData[0].time)))
+	})
+
+	suite.Run("PrepareFrame with zero delta after instant switch produces no NaN weights", func() {
+		suite.skeletal.AddInstance()
+		backend := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.BlendToAnimation(0, 1, 0)
+		suite.skeletal.PrepareFrame(0, 2)
+		data := backend.instanceData[0]
+		suite.Equal(uint32(1), data.AnimationIndex)
+		suite.InDelta(0.0, float64(data.AnimationTime), 1e-6)
+		suite.InDelta(0.0, float64(data.BlendWeight), 1e-6)
+		suite.False(math.IsNaN(float64(data.BlendWeight)))
+		suite.Equal(uint32(0), data.SecondaryAnimIndex)
+		suite.InDelta(0.0, float64(data.SecondaryAnimTime), 1e-6)
+	})
+
+	suite.Run("negative duration behaves like an instant switch", func() {
+		suite.skeletal.AddInstance()
+		backend := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.BlendToAnimation(0, 2, -1)
+		suite.False(suite.skeletal.IsBlending(0))
+		suite.InDelta(0.0, float64(suite.skeletal.BlendProgress(0)), 1e-6)
+		suite.Equal(uint32(2), backend.instanceStateData[0].clipIndex)
+		suite.False(backend.instanceStateData[0].blending)
+	})
+
+	suite.Run("playback speed is preserved across an instant switch", func() {
+		suite.skeletal.AddInstance()
+		backend := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.PlayAnimation(0, 0, true)
+		suite.skeletal.SetAnimationSpeed(0, 2.5)
+		suite.skeletal.BlendToAnimation(0, 1, 0)
+		suite.InDelta(2.5, float64(backend.instanceStateData[0].speed), 1e-6)
+		suite.Equal(uint32(1), backend.instanceStateData[0].clipIndex)
+	})
+}
+
 // --- Blend resolves after PrepareFrame ---
 
 func (suite *animatorImplTest) TestBlendResolvesAfterFrame() {
@@ -923,6 +971,30 @@ func (suite *animatorImplTest) TestEnqueueDirtyDedup() {
 		// After flush the staged writes carry the update — just verify no panic and instance data is correct
 		pos, _ := suite.simple.InstanceTransform(0)
 		suite.Equal([3]float32{2, 0, 0}, pos)
+	})
+}
+
+func (suite *animatorImplTest) TestEnqueueDirtyCountdownReset() {
+	suite.Run("mutation after the first flush restarts the countdown and clears on the third flush", func() {
+		suite.simple.AddInstance()
+		suite.simple.SetInstanceTransform(0, [3]float32{1, 0, 0}, [3]float32{1, 1, 1})
+		b := suite.simple.(*animator).backend.(*simpleAnimatorBackendImpl)
+
+		suite.simple.Flush(0, 0, 0)
+		suite.Equal(1, b.flushCountdown)
+
+		suite.simple.SetInstanceTransform(0, [3]float32{2, 0, 0}, [3]float32{2, 2, 2})
+		suite.Equal(2, b.flushCountdown)
+		suite.Len(b.dirtyIndices, 1)
+		suite.Equal(uint32(0), b.dirtyIndices[0])
+
+		suite.simple.Flush(0, 0, 0)
+		suite.Equal(1, b.flushCountdown)
+		suite.NotEmpty(b.dirtyIndices)
+
+		suite.simple.Flush(0, 0, 0)
+		suite.Equal(0, b.flushCountdown)
+		suite.Empty(b.dirtyIndices)
 	})
 }
 

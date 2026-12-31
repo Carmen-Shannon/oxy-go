@@ -219,6 +219,18 @@ func WithCollisionHandler(handler collision.Collision) SceneBuilderOption {
 	}
 }
 
+// WithCollisionEvents enables per-frame collision-event readback from the
+// physics contact buffer into CollisionEvents. Disabled by default so scenes
+// that never drain collision events avoid the full-buffer copy and GPU map.
+//
+// Returns:
+//   - SceneBuilderOption: option function to apply
+func WithCollisionEvents() SceneBuilderOption {
+	return func(s *scene) {
+		s.collisionEventsEnabled = true
+	}
+}
+
 // WithFluidHandler attaches a fluid handler to the scene, wiring its Phase 1
 // PBF compute stages into PrepareCompute. GPU resources are initialized lazily
 // on the first PrepareCompute after the handler is attached; Phase 1 is

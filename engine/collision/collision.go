@@ -184,14 +184,14 @@ func (c *collisionImpl) Prepare(lookup func(uint64) (Transform, bool)) {
 			sx := float32(math.Abs(float64(tf.Scale[0])))
 			sy := float32(math.Abs(float64(tf.Scale[1])))
 			sz := float32(math.Abs(float64(tf.Scale[2])))
-			vs.centre = tf.Position
+			vs.center = tf.Position
 			vs.basis = common.RotationBasis(tf.Rotation[0], tf.Rotation[1], tf.Rotation[2])
 			vs.extents[0] = vs.HalfExtents[0] * sx
 			vs.extents[1] = vs.HalfExtents[1] * sy
 			vs.extents[2] = vs.HalfExtents[2] * sz
 			vs.radius = vs.Radius * max(sx, max(sy, sz))
 		} else {
-			vs.centre = vs.Position
+			vs.center = vs.Position
 			vs.basis = common.RotationBasis(vs.Rotation[0], vs.Rotation[1], vs.Rotation[2])
 			vs.extents = vs.HalfExtents
 			vs.radius = vs.Radius
@@ -224,12 +224,6 @@ func (c *collisionImpl) Prepare(lookup func(uint64) (Transform, bool)) {
 		}
 		return events[i].BoundingShapeB < events[j].BoundingShapeB
 	})
-	for i := range events {
-		if events[i].BoundingShapeA > events[i].BoundingShapeB {
-			events[i].BoundingShapeA, events[i].BoundingShapeB = events[i].BoundingShapeB, events[i].BoundingShapeA
-			events[i].Normal = common.Negate3(events[i].Normal)
-		}
-	}
 
 	c.mu.Lock()
 	if len(events) == 0 {

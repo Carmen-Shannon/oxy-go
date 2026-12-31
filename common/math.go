@@ -396,9 +396,8 @@ func RotationBasis(rx, ry, rz float32) [3][3]float32 {
 // EulerToQuaternion converts XYZ Euler angles (in radians) to a unit quaternion
 // stored as [x, y, z, w].
 //
-// This function composes Rz·Ry·Rx (rotations applied around Z, then Y, then X),
-// which differs from the Y*X*Z convention used by [RotationBasis] and
-// [BuildModelMatrix].
+// This function composes Ry·Rx·Rz (rotations applied around Y, then X, then Z),
+// matching the convention used by [RotationBasis] and [BuildModelMatrix].
 //
 // Parameters:
 //   - euler: rotation angles as [3]float32 in XYZ order (radians)
@@ -414,10 +413,10 @@ func EulerToQuaternion(euler [3]float32) [4]float32 {
 	sz := float32(math.Sin(float64(euler[2] * 0.5)))
 
 	return [4]float32{
-		sx*cy*cz - cx*sy*sz,
-		cx*sy*cz + sx*cy*sz,
-		cx*cy*sz - sx*sy*cz,
-		cx*cy*cz + sx*sy*sz,
+		cy*sx*cz + sy*cx*sz,
+		sy*cx*cz - cy*sx*sz,
+		cy*cx*sz - sy*sx*cz,
+		cy*cx*cz + sy*sx*sz,
 	}
 }
 

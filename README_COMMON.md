@@ -125,7 +125,7 @@ All matrix operations use **column-major** layout (OpenGL/WebGPU convention). Ma
 | Function              | Description                                                                                                                                                     |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `RotationBasis()`     | Builds the orthonormal rotation basis `[3][3]float32` from Euler angles (radians) using the same Y×X×Z convention as `BuildModelMatrix` (derived from its columns); basis row `i` is the world direction of local axis `i`. |
-| `EulerToQuaternion()` | Converts XYZ Euler angles (radians) to a unit quaternion `[4]float32` stored `[x, y, z, w]`, composed as Rz·Ry·Rx — differs from `RotationBasis` / `BuildModelMatrix`. |
+| `EulerToQuaternion()` | Converts XYZ Euler angles (radians) to a unit quaternion `[4]float32` stored `[x, y, z, w]`, composed as Ry·Rx·Rz — matching `RotationBasis` / `BuildModelMatrix`. |
 | `QuatToMat4()`        | Converts an `[x, y, z, w]` quaternion to a column-major 4×4 rotation matrix                                                                                     |
 | `Mat3ToQuat()`        | Converts a row-major 3×3 rotation matrix (`[9]float32`) to a normalized `[x, y, z, w]` quaternion                                                               |
 | `Add3()`              | Component-wise sum of two `[3]float32` vectors.                                                                                                                 |

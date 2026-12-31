@@ -280,8 +280,8 @@ type simpleAnimatorBackend interface {
 
 	// TODO: experimental method for managing the Animator's instance size.
 	// Grow increases the maximum instance capacity to newMax, preserving all existing instance data.
-	// CPU-side slices are reallocated and MinBindingSizes on layout entries are updated.
-	// Sets the needsRebuild flag so the render thread recreates GPU buffers on the next frame.
+	// CPU-side slices are reallocated and the needsRebuild flag is set. The scene's
+	// PrepareCompute pre-pass then rebuilds the GPU buffers and calls ClearNeedsRebuild.
 	// No-op if newMax is less than or equal to the current maxInstances.
 	//
 	// Parameters:
@@ -704,8 +704,8 @@ func (s *simpleAnimatorBackendImpl) Release() {
 
 // TODO: experimental method for managing the Animator's instance size.
 // Grow increases the maximum instance capacity to newMax, preserving all existing instance data.
-// CPU-side slices are reallocated and copied, MinBindingSizes on layout entries are updated,
-// and the needsRebuild flag is set so the render thread recreates GPU buffers on the next frame.
+// CPU-side slices are reallocated and copied, and the needsRebuild flag is set. The scene's
+// PrepareCompute pre-pass then rebuilds the GPU buffers and calls ClearNeedsRebuild.
 // No-op if newMax is less than or equal to the current maxInstances.
 //
 // Parameters:
@@ -748,8 +748,8 @@ func (s *simpleAnimatorBackendImpl) NeedsRebuild() bool {
 }
 
 // TODO: experimental method for managing the Animator's instance size.
-// ClearNeedsRebuild resets the needsRebuild flag. This is typically called after a
-// successful RebuildGPU, but is also available for manual control.
+// ClearNeedsRebuild resets the needsRebuild flag. The scene calls this after its
+// PrepareCompute pre-pass has rebuilt the GPU buffers via scene.rebuildAnimatorGPU.
 func (s *simpleAnimatorBackendImpl) ClearNeedsRebuild() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

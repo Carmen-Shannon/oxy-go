@@ -301,3 +301,32 @@ func (r *rigidBody) ApplyTorque(torque [3]float32) {
 	r.pendingTorque[2] += torque[2]
 	r.mu.Unlock()
 }
+
+func (r *rigidBody) Snapshot() map[string]any {
+	particles := make([]map[string]any, 0, len(r.particles))
+	for _, p := range r.particles {
+		particles = append(particles, map[string]any{
+			"localPosition": p.LocalPosition,
+			"surfaceNormal": p.SurfaceNormal,
+		})
+	}
+	return map[string]any{
+		"position":          r.position,
+		"quaternion":        r.quaternion,
+		"velocity":          r.velocity,
+		"angularVelocity":   r.angularVelocity,
+		"mass":              r.mass,
+		"inverseMass":       r.inverseMass,
+		"bounce":            r.bounce,
+		"friction":          r.friction,
+		"rollingResistance": r.rollingResistance,
+		"active":            r.active,
+		"static":            r.static,
+		"kinematic":         r.kinematic,
+		"particleRadius":    r.particleRadius,
+		"surfaceOnly":       r.surfaceOnly,
+		"meshCollider":      r.meshCollider,
+		"particles":         particles,
+		"particleCount":     len(r.particles),
+	}
+}

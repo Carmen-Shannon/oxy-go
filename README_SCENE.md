@@ -61,6 +61,7 @@ The `NewScene` constructor accepts variadic `SceneBuilderOption` functions:
 | `WithTAAHandler(handler taa.Handler)`                | Sets the `taa.Handler` for temporal anti-aliasing.                                                         |
 | `WithPhysicsHandler(handler physics.Physics)`        | Attaches the `physics.Physics` handler to the scene.                                                       |
 | `WithCollisionHandler(handler collision.Collision)`  | Attaches the optional CPU bounding-shape handler (opt-in; the scene's handler stays `nil` unless this option is provided). |
+| `WithCollisionEvents()`                               | Enables per-frame GPU collision-event readback from the physics contact buffer into the physics handler's event queue and allocates the collision staging buffer (opt-in; disabled by default — no staging buffer is allocated). |
 | `WithFluidHandler(handler fluid.Fluid)`              | Attaches the `fluid.Fluid` handler for particle-based (PBF) fluid simulation.                              |
 | `WithFluidFieldHandler(handler fluid.FluidField)`    | Attaches the `fluid.FluidField` handler for far-field shallow-water simulation.                            |
 | `WithScreenSize(width, height)`                      | Sets the initial screen dimensions for light culling tile calculations and shadow map setup.               |

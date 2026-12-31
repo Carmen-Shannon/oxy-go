@@ -113,7 +113,7 @@ type skeletalAnimatorBackend interface {
 	//   - localRotation: the local rotation quaternion as [4]float32 (x, y, z, w)
 	//   - localScale: the local scale of the bone as [3]float32
 	//   - parentIndex: the index of the parent bone, or -1 for root bones
-	//  - binding: the bind group index for the bone buffer uniform in the compute shader, used for staging GPU writes
+	//  - binding: retained for interface compatibility; the full bone buffer write is staged by Flush
 	SetBone(index uint32, inverseBindMatrix [16]float32, localTranslation [3]float32, localRotation [4]float32, localScale [3]float32, parentIndex int32, binding int)
 
 	// SetBoneCount sets the total number of bones in the skeleton.
@@ -609,12 +609,7 @@ func (s *skeletalAnimatorBackendImpl) SetBoneCount(count uint32) {
 	s.boneDirty = true
 	s.boneFlushRemaining = 2
 
-	// Reallocate bone staging buffers to match new boneCount
-	boneBytes := int(count) * (&GPUBoneInfo{}).Size()
-	if boneBytes < 1 {
-		boneBytes = 1
-	}
-	s.stagingBones = make([]byte, boneBytes)
+	s.initStagingPool()
 }
 
 func (s *skeletalAnimatorBackendImpl) SetBone(index uint32, inverseBindMatrix [16]float32, localTranslation [3]float32, localRotation [4]float32, localScale [3]float32, parentIndex int32, binding int) {
@@ -632,17 +627,6 @@ func (s *skeletalAnimatorBackendImpl) SetBone(index uint32, inverseBindMatrix [1
 	}
 	s.boneDirty = true
 	s.boneFlushRemaining = 2
-
-	// Stage full bone buffer write
-	raw := common.SliceToBytes(s.bones)
-	snapshot := make([]byte, len(raw))
-	copy(snapshot, raw)
-	s.stagedWriteData = append(s.stagedWriteData, bind_group_provider.BufferWrite{
-		Provider: s.computeProvider,
-		Binding:  binding,
-		Offset:   0,
-		Data:     snapshot,
-	})
 }
 
 func (s *skeletalAnimatorBackendImpl) AddClip(duration, ticksPerSecond float32, channels []uint32, keyframeTimes []float32, keyframeTranslations [][3]float32, keyframeRotations [][4]float32, keyframeScales [][3]float32, binding int) uint32 {
@@ -777,6 +761,14 @@ func (s *skeletalAnimatorBackendImpl) BlendToAnimation(instanceIndex, targetClip
 		return
 	}
 	state := &s.instanceStateData[instanceIndex]
+	if blendDuration <= 0 {
+		// Instant switch: play the target clip immediately, preserving state.loop.
+		state.clipIndex = targetClipIndex
+		state.time = 0
+		state.blending = false
+		state.blendElapsed = 0
+		return
+	}
 	state.blending = true
 	state.blendFrom = state.clipIndex
 	state.blendFromTime = state.time
@@ -969,10 +961,9 @@ func (s *skeletalAnimatorBackendImpl) InstanceTransform(index uint32) (pos, scal
 
 // TODO: experimental method for managing the Animator's instance size.
 // Grow increases the maximum instance capacity to newMax, preserving all existing instance,
-// state, and model-matrix data. CPU-side slices are reallocated and copied, MinBindingSizes on
-// compute and output layout entries are updated, and the needsRebuild flag is set so the render
-// thread recreates GPU buffers on the next frame. No-op if newMax is less than or equal to the
-// current maxInstances.
+// state, and model-matrix data. CPU-side slices are reallocated and copied, and the
+// needsRebuild flag is set. The scene's PrepareCompute pre-pass then rebuilds the GPU buffers
+// and calls ClearNeedsRebuild. No-op if newMax is less than or equal to the current maxInstances.
 //
 // Parameters:
 //   - newMax: the new maximum number of instances to support
@@ -1045,8 +1036,8 @@ func (s *skeletalAnimatorBackendImpl) NeedsRebuild() bool {
 }
 
 // TODO: experimental method for managing the Animator's instance size.
-// ClearNeedsRebuild resets the needsRebuild flag. This is typically called after a
-// successful RebuildGPU, but is also available for manual control.
+// ClearNeedsRebuild resets the needsRebuild flag. The scene calls this after its
+// PrepareCompute pre-pass has rebuilt the GPU buffers via scene.rebuildAnimatorGPU.
 func (s *skeletalAnimatorBackendImpl) ClearNeedsRebuild() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -32,22 +32,6 @@ type renderer struct {
 	gpuSerializedProfiling bool
 }
 
-func (r *renderer) Snapshot() map[string]any {
-	injections := make(map[string]string, len(r.injections))
-	for k, v := range r.injections {
-		injections[k] = v
-	}
-
-	return map[string]any{
-		"backend":                backendTypeString(r.backendType),
-		"presentMode":            presentModeString(r.presentMode),
-		"msaaSampleCount":        uint32(r.msaa),
-		"forceSoftwareRenderer":  r.forceFallbackAdapter,
-		"gpuSerializedProfiling": r.gpuSerializedProfiling,
-		"shaderInjections":       injections,
-	}
-}
-
 // presentModeString returns the stable string name for a PresentMode.
 //
 // Parameters:

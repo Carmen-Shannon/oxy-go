@@ -169,3 +169,30 @@ func (w *window) ProcessMessages() {
 		runtime.Gosched()
 	}
 }
+
+func (w *window) Snapshot() map[string]any {
+	callbacks := map[string]bool{
+		"hasUpdateCallback":          w.onUpdate != nil,
+		"hasResizeCallback":          w.onResize != nil,
+		"hasScrollCallback":          w.onScroll != nil,
+		"hasKeyDownCallback":         w.onKeyDown != nil,
+		"hasKeyUpCallback":           w.onKeyUp != nil,
+		"hasMiddleMouseDownCallback": w.onMiddleMouseDown != nil,
+		"hasMiddleMouseUpCallback":   w.onMiddleMouseUp != nil,
+		"hasMouseMoveCallback":       w.onMouseMove != nil,
+		"hasCloseCallback":           w.onClose != nil,
+	}
+
+	return map[string]any{
+		"title":         w.title,
+		"width":         w.width,
+		"height":        w.height,
+		"initialWidth":  w.initialWidth,
+		"initialHeight": w.initialHeight,
+		"minWidth":      w.minWidth,
+		"minHeight":     w.minHeight,
+		"maxWidth":      w.maxWidth,
+		"maxHeight":     w.maxHeight,
+		"callbacks":     callbacks,
+	}
+}

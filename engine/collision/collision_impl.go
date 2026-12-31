@@ -34,7 +34,7 @@ type collisionImpl struct {
 type boundingShapeState struct {
 	BoundingShape
 
-	centre    [3]float32    // world-space centre of the resolved shape
+	center    [3]float32    // world-space center of the resolved shape
 	basis     [3][3]float32 // world-space images of the local X, Y and Z axes
 	extents   [3]float32    // world-scaled half extents (box shapes only)
 	radius    float32       // world-scaled radius (sphere shapes only)
@@ -52,8 +52,8 @@ func worldAABB(v *boundingShapeState) [6]float32 {
 	if v.Shape == ShapeTypeSphere {
 		r := v.radius
 		return [6]float32{
-			v.centre[0] - r, v.centre[1] - r, v.centre[2] - r,
-			v.centre[0] + r, v.centre[1] + r, v.centre[2] + r,
+			v.center[0] - r, v.center[1] - r, v.center[2] - r,
+			v.center[0] + r, v.center[1] + r, v.center[2] + r,
 		}
 	}
 	var e [3]float32
@@ -63,8 +63,8 @@ func worldAABB(v *boundingShapeState) [6]float32 {
 			float32(math.Abs(float64(v.basis[2][axis])))*v.extents[2]
 	}
 	return [6]float32{
-		v.centre[0] - e[0], v.centre[1] - e[1], v.centre[2] - e[2],
-		v.centre[0] + e[0], v.centre[1] + e[1], v.centre[2] + e[2],
+		v.center[0] - e[0], v.center[1] - e[1], v.center[2] - e[2],
+		v.center[0] + e[0], v.center[1] + e[1], v.center[2] + e[2],
 	}
 }
 
@@ -141,7 +141,7 @@ func overlapPair(a, b *boundingShapeState) (OverlapEvent, bool) {
 //   - OverlapEvent: the overlap event when the spheres overlap
 //   - bool: true when the spheres overlap
 func sphereSphereOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
-	delta := common.Sub3(b.centre, a.centre)
+	delta := common.Sub3(b.center, a.center)
 	distSq := common.Dot3(delta, delta)
 	rSum := a.radius + b.radius
 	if distSq >= rSum*rSum {
@@ -151,16 +151,16 @@ func sphereSphereOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
 	ev := OverlapEvent{BoundingShapeA: a.ID, BoundingShapeB: b.ID, Depth: rSum - dist}
 	if dist < overlapEpsilon {
 		ev.Normal = [3]float32{1, 0, 0}
-		ev.Point = a.centre
+		ev.Point = a.center
 	} else {
 		ev.Normal = common.Normalize3(delta)
-		ev.Point = common.Add3(a.centre, common.Scale3(ev.Normal, a.radius-ev.Depth*0.5))
+		ev.Point = common.Add3(a.center, common.Scale3(ev.Normal, a.radius-ev.Depth*0.5))
 	}
 	return ev, true
 }
 
 // sphereBoxOverlap tests a sphere shape a against a box shape b by transforming
-// the sphere centre into the box frame and clamping it to the box extents. The
+// the sphere center into the box frame and clamping it to the box extents. The
 // returned normal points from a toward b.
 //
 // Parameters:
@@ -171,7 +171,7 @@ func sphereSphereOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
 //   - OverlapEvent: the overlap event when the sphere and box overlap
 //   - bool: true when the sphere and box overlap
 func sphereBoxOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
-	delta := common.Sub3(a.centre, b.centre)
+	delta := common.Sub3(a.center, b.center)
 	local := [3]float32{common.Dot3(b.basis[0], delta), common.Dot3(b.basis[1], delta), common.Dot3(b.basis[2], delta)}
 
 	clamped := local
@@ -184,11 +184,11 @@ func sphereBoxOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
 		}
 	}
 
-	closest := common.Add3(b.centre, common.Add3(
+	closest := common.Add3(b.center, common.Add3(
 		common.Scale3(b.basis[0], clamped[0]),
 		common.Add3(common.Scale3(b.basis[1], clamped[1]), common.Scale3(b.basis[2], clamped[2])),
 	))
-	dir := common.Sub3(a.centre, closest) // from box (b) toward sphere (a)
+	dir := common.Sub3(a.center, closest) // from box (b) toward sphere (a)
 	distSq := common.Dot3(dir, dir)
 	if distSq >= a.radius*a.radius {
 		return OverlapEvent{}, false
@@ -197,7 +197,7 @@ func sphereBoxOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
 	ev := OverlapEvent{BoundingShapeA: a.ID, BoundingShapeB: b.ID}
 	dist := float32(math.Sqrt(float64(distSq)))
 	if dist < overlapEpsilon {
-		// Sphere centre lies on or inside the box: push out along the shallowest
+		// Sphere center lies on or inside the box: push out along the shallowest
 		// axis. The normal points from the sphere toward the box interior (a
 		// toward b), so -Normal is the direction the sphere moves to exit.
 		axis := 0
@@ -219,7 +219,7 @@ func sphereBoxOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
 
 	ev.Depth = a.radius - dist
 	ev.Normal = common.Negate3(common.Normalize3(dir)) // points from sphere (a) toward box (b)
-	ev.Point = common.Add3(a.centre, common.Scale3(ev.Normal, a.radius-ev.Depth*0.5))
+	ev.Point = common.Add3(a.center, common.Scale3(ev.Normal, a.radius-ev.Depth*0.5))
 	return ev, true
 }
 
@@ -235,7 +235,7 @@ func sphereBoxOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
 //   - OverlapEvent: the overlap event when the boxes overlap
 //   - bool: true when the boxes overlap
 func boxBoxOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
-	delta := common.Sub3(b.centre, a.centre)
+	delta := common.Sub3(b.center, a.center)
 
 	axes := [15][3]float32{}
 	n := 0
@@ -291,12 +291,12 @@ func boxBoxOverlap(a, b *boundingShapeState) (OverlapEvent, bool) {
 	// penetration axis.
 	ra := boxProjection(a, bestAxis)
 	rb := boxProjection(b, bestAxis)
-	ca := common.Dot3(a.centre, bestAxis)
-	cb := common.Dot3(b.centre, bestAxis)
+	ca := common.Dot3(a.center, bestAxis)
+	cb := common.Dot3(b.center, bestAxis)
 	lo := max(ca-ra, cb-rb)
 	hi := min(ca+ra, cb+rb)
 	mid := (lo + hi) * 0.5
-	ev.Point = common.Add3(a.centre, common.Scale3(bestAxis, mid-ca))
+	ev.Point = common.Add3(a.center, common.Scale3(bestAxis, mid-ca))
 	return ev, true
 }
 
