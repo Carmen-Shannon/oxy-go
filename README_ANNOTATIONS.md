@@ -173,7 +173,7 @@ Replaces the annotation line with a WGSL `const` declaration whose value is supp
 
 **Behavior:** The annotation line is replaced with `const <const_name>: <wgsl_type> = <value>;`. No `Annotation` declaration entry is produced — `@oxy:inject` is purely a source substitution.
 
-**Valid injection keys:** `max_bones`, `max_ssao_samples`, `tile_size`, `max_lights_per_tile`, `num_threads`, `slots_per_cell`, `flag_active`, `flag_static`, `flag_kinematic`, `empty_sentinel`, `body_idx_mask`, `mesh_collider_desc_words`, `bvh_node_words`, `mesh_triangle_words`, `mesh_vertex_skin_words`, `flag_mesh_collider_static`, `flag_mesh_collider_skinned`, `pcf_samples`, `pcf_samples_spot`, `light_type_directional`, `light_type_point`, `light_type_spot`, `luminance_workgroup_size`
+**Valid injection keys:** `max_bones`, `max_ssao_samples`, `tile_size`, `max_lights_per_tile`, `num_threads`, `slots_per_cell`, `flag_active`, `flag_static`, `flag_kinematic`, `empty_sentinel`, `body_idx_mask`, `mesh_collider_desc_words`, `bvh_node_words`, `mesh_triangle_words`, `mesh_vertex_skin_words`, `flag_mesh_collider_static`, `flag_mesh_collider_skinned`, `mesh_collider_owner_shift`, `pcf_samples`, `pcf_samples_spot`, `light_type_directional`, `light_type_point`, `light_type_spot`, `luminance_workgroup_size`
 
 **Example:**
 

@@ -183,6 +183,28 @@ func WithBlendState(blendState *wgpu.BlendState) PipelineBuilderOption {
 	}
 }
 
+// WithBindGroupLayoutOverride overrides the bind group layout descriptor used for
+// the given group index when the render pipeline is created, replacing the layout
+// merged from the vertex and fragment shader declarations. Use when the pipeline
+// binds a shared bind group whose actual layout must match exactly (for example a
+// scene-owned camera bind group whose visibility differs from what the shaders'
+// merged declarations would produce).
+//
+// Parameters:
+//   - group: the bind group index to override
+//   - desc: the bind group layout descriptor to use for that group
+//
+// Returns:
+//   - PipelineBuilderOption: a function that records the layout override
+func WithBindGroupLayoutOverride(group int, desc wgpu.BindGroupLayoutDescriptor) PipelineBuilderOption {
+	return func(p *pipeline) {
+		if p.bindGroupLayoutOverrides == nil {
+			p.bindGroupLayoutOverrides = make(map[int]wgpu.BindGroupLayoutDescriptor)
+		}
+		p.bindGroupLayoutOverrides[group] = desc
+	}
+}
+
 // NewPipeline is the entry point to create a new Pipeline interface. A PipelineType must be specified and provided upon creation.
 //
 // Parameters:

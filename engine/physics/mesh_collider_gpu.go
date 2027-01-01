@@ -8,9 +8,12 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 )
 
-func (p *physicsImpl) RegisterMeshCollider(mdl model.Model, modelMatrix [16]float32) (int, error) {
+func (p *physicsImpl) RegisterMeshCollider(mdl model.Model, modelMatrix [16]float32, ownerBodyIndex int) (int, error) {
 	if mdl == nil {
 		return 0, errors.New("physics: cannot register a mesh collider from a nil model")
+	}
+	if ownerBodyIndex < 0 {
+		return 0, errors.New("physics: mesh collider owner body index must be non-negative")
 	}
 	if p.meshColliderCount >= p.maxMeshColliders {
 		return 0, errors.New("physics: mesh collider capacity exceeded")
@@ -20,6 +23,7 @@ func (p *physicsImpl) RegisterMeshCollider(mdl model.Model, modelMatrix [16]floa
 	if err != nil {
 		return 0, err
 	}
+	c.ownerBodyIndex = ownerBodyIndex
 
 	id := p.meshColliderCount
 	var desc [MeshColliderDescWords]uint32
@@ -62,6 +66,7 @@ func (p *physicsImpl) RegisterMeshCollider(mdl model.Model, modelMatrix [16]floa
 	p.colliderWordOffset += len(words)
 	p.meshColliderTriCounts = append(p.meshColliderTriCounts, uint32(len(c.bvh.order)))
 	p.meshColliderNodeCounts = append(p.meshColliderNodeCounts, uint32(len(c.bvh.nodes)))
+	p.meshColliderOwners = append(p.meshColliderOwners, ownerBodyIndex)
 	return id, nil
 }
 

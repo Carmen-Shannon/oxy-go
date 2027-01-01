@@ -40,4 +40,10 @@ type pipeline struct {
 	frontFace           wgpu.FrontFace
 	writeMask           wgpu.ColorWriteMask
 	blendState          *wgpu.BlendState
+
+	// bindGroupLayoutOverrides maps a bind group index to an explicit bind group
+	// layout descriptor that replaces the merged vertex/fragment declarations when
+	// the render pipeline is created. Used for shared bind groups whose actual
+	// layout must match exactly (for example a scene-owned camera bind group).
+	bindGroupLayoutOverrides map[int]wgpu.BindGroupLayoutDescriptor
 }

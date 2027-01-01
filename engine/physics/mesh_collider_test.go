@@ -153,6 +153,15 @@ func (suite *meshColliderTest) TestPackStaticCollider() {
 		suite.Equal(uint32(0), words[18])
 		suite.Equal(uint32(0), words[19])
 	})
+
+	suite.Run("owner body index is packed into the flags high bits", func() {
+		c := meshColliderStaticFixture()
+		c.ownerBodyIndex = 3
+		desc, _, err := c.packStaticCollider(128)
+		suite.NoError(err)
+		suite.Equal(uint32(3), desc[5]>>8)
+		suite.Equal(uint32(MeshColliderFlagStatic), desc[5]&3)
+	})
 }
 
 func (suite *meshColliderTest) TestPackSkinnedCollider() {
@@ -224,6 +233,15 @@ func (suite *meshColliderTest) TestPackSkinnedCollider() {
 		suite.Equal(uint32(32), desc[6])
 		suite.Equal(uint32(3), desc[7])
 		suite.Equal(71, len(words))
+	})
+
+	suite.Run("owner body index is packed into the flags high bits", func() {
+		c := meshColliderSkinnedFixture()
+		c.ownerBodyIndex = 3
+		desc, _, err := c.packSkinnedCollider(0)
+		suite.NoError(err)
+		suite.Equal(uint32(3), desc[5]>>8)
+		suite.Equal(uint32(MeshColliderFlagSkinned), desc[5]&3)
 	})
 }
 

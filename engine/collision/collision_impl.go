@@ -2,6 +2,7 @@ package collision
 
 import (
 	"math"
+	"sort"
 	"sync"
 
 	"github.com/Carmen-Shannon/oxy-go/common"
@@ -23,9 +24,21 @@ type collisionImpl struct {
 	nextID         uint64
 	pending        []OverlapEvent
 
+	// overlapHandlers are the edge-triggered overlap notification subscribers.
+	overlapHandlers []*overlapHandler
+
+	// prevPairs tracks the previous Prepare call's overlapping pairs keyed by the
+	// normalized (min, max) bounding-shape ID pair, holding the event data used
+	// for exit notifications.
+	prevPairs map[[2]uint64]OverlapEvent
+
 	// scratch is a reusable buffer holding a snapshot copy of the registered
 	// shapes while Prepare resolves world transforms and computes overlaps.
 	scratch []boundingShapeState
+
+	// resolved holds the previous Prepare call's resolved scratch buffer, swapped
+	// in for debug readers to sample without aliasing the in-flight scratch.
+	resolved []boundingShapeState
 }
 
 // boundingShapeState is a registered bounding shape plus the per-frame world-space
@@ -39,6 +52,119 @@ type boundingShapeState struct {
 	extents   [3]float32    // world-scaled half extents (box shapes only)
 	radius    float32       // world-scaled radius (sphere shapes only)
 	worldAABB [6]float32    // minX, minY, minZ, maxX, maxY, maxZ
+}
+
+// overlapHandler wraps a subscribed edge-triggered overlap callback so that
+// subscribers can be removed by pointer identity.
+type overlapHandler struct {
+	fn func(OverlapNotification)
+}
+
+// composeLocalMatrix builds the shape's local T*R matrix from its Position and
+// Rotation (unit scale).
+func composeLocalMatrix(v *boundingShapeState) [16]float32 {
+	var m [16]float32
+	common.BuildModelMatrix(m[:], v.Position[0], v.Position[1], v.Position[2], v.Rotation[0], v.Rotation[1], v.Rotation[2], 1, 1, 1)
+	return m
+}
+
+// normalizedBasis extracts the normalized world-space axes (basis[i] = world
+// direction of local axis i) and per-axis scale lengths from a column-major
+// matrix. Returns false when any column is degenerate (< overlapEpsilon long).
+func normalizedBasis(m [16]float32) (basis [3][3]float32, scale [3]float32, ok bool) {
+	for i := 0; i < 3; i++ {
+		col := [3]float32{m[i*4], m[i*4+1], m[i*4+2]}
+		length := float32(math.Sqrt(float64(col[0]*col[0] + col[1]*col[1] + col[2]*col[2])))
+		if length < overlapEpsilon {
+			return basis, scale, false
+		}
+		scale[i] = length
+		basis[i] = [3]float32{col[0] / length, col[1] / length, col[2] / length}
+	}
+	return basis, scale, true
+}
+
+// resolveFromWorldMatrix writes the resolved world center, basis, extents
+// (HalfExtents scaled per axis) and radius (Radius scaled by the largest axis
+// scale) from a column-major world matrix. Returns false for a degenerate matrix.
+func resolveFromWorldMatrix(v *boundingShapeState, m [16]float32) bool {
+	basis, scale, ok := normalizedBasis(m)
+	if !ok {
+		return false
+	}
+	v.center = [3]float32{m[12], m[13], m[14]}
+	v.basis = basis
+	v.extents[0] = v.HalfExtents[0] * scale[0]
+	v.extents[1] = v.HalfExtents[1] * scale[1]
+	v.extents[2] = v.HalfExtents[2] * scale[2]
+	v.radius = v.Radius * max(scale[0], max(scale[1], scale[2]))
+	return true
+}
+
+// buildEdgeNotifications builds the sorted edge-triggered overlap notification
+// list from the previous and current pair maps. Exits come first, then enters,
+// each group sorted ascending by the normalized (min, max) pair key.
+//
+// Parameters:
+//   - prev: the previous frame's overlapping pairs
+//   - current: the current frame's overlapping pairs
+//
+// Returns:
+//   - []OverlapNotification: the edge notifications in exit-then-enter order
+func buildEdgeNotifications(prev, current map[[2]uint64]OverlapEvent) []OverlapNotification {
+	notifications := make([]OverlapNotification, 0, len(prev)+len(current))
+
+	exits := make([][2]uint64, 0, len(prev))
+	for key := range prev {
+		if _, ok := current[key]; !ok {
+			exits = append(exits, key)
+		}
+	}
+	sort.Slice(exits, func(i, j int) bool {
+		if exits[i][0] != exits[j][0] {
+			return exits[i][0] < exits[j][0]
+		}
+		return exits[i][1] < exits[j][1]
+	})
+	for _, key := range exits {
+		notifications = append(notifications, OverlapNotification{Event: prev[key], Phase: EventPhaseExit})
+	}
+
+	enters := make([][2]uint64, 0, len(current))
+	for key := range current {
+		if _, ok := prev[key]; !ok {
+			enters = append(enters, key)
+		}
+	}
+	sort.Slice(enters, func(i, j int) bool {
+		if enters[i][0] != enters[j][0] {
+			return enters[i][0] < enters[j][0]
+		}
+		return enters[i][1] < enters[j][1]
+	})
+	for _, key := range enters {
+		notifications = append(notifications, OverlapNotification{Event: current[key], Phase: EventPhaseEnter})
+	}
+
+	return notifications
+}
+
+// dispatchOverlapNotifications snapshots the registered overlap handler
+// pointers per notification under the read lock, then invokes each handler
+// without holding the collision lock.
+//
+// Parameters:
+//   - notifications: the edge notifications to deliver
+func (c *collisionImpl) dispatchOverlapNotifications(notifications []OverlapNotification) {
+	for _, notification := range notifications {
+		c.mu.RLock()
+		handlers := make([]*overlapHandler, len(c.overlapHandlers))
+		copy(handlers, c.overlapHandlers)
+		c.mu.RUnlock()
+		for _, h := range handlers {
+			h.fn(notification)
+		}
+	}
 }
 
 // worldAABB computes the world-space axis-aligned bounding box of a resolved shape.

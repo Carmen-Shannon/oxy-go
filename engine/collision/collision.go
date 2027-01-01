@@ -12,8 +12,8 @@
 package collision
 
 import (
-	"math"
 	"sort"
+	"sync"
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 )
@@ -64,16 +64,32 @@ type Collision interface {
 	BoundingShapes() []BoundingShape
 
 	// Prepare resolves bound transforms and computes this frame's overlap pairs.
-	// Shapes bound to an object resolve that object's current transform via
-	// lookup; unbound shapes use their stored fields. Shapes whose lookup
-	// reports false are skipped. The computed events replace any events pending
-	// from the previous frame. When Prepare is called while the scene's object
-	// registry lock is already held, lookup must not acquire that lock again;
-	// pass a lock-free accessor to avoid a recursive read-lock deadlock.
+	// Shapes bound to an object resolve that object's transform via lookup and
+	// compose the shape's local Position/Rotation; shapes bound to a bone resolve
+	// the bone's world matrix via boneLookup and compose the shape's local
+	// Position/Rotation in the bone frame. Shapes whose lookup reports false are
+	// skipped. The computed events replace any events pending from the previous
+	// frame. When Prepare is called while the scene's object registry lock is
+	// already held, neither lookup may acquire that lock again; pass lock-free
+	// accessors to avoid a recursive read-lock deadlock.
 	//
 	// Parameters:
 	//   - lookup: resolves an object ID to its current Transform, or false
-	Prepare(lookup func(uint64) (Transform, bool))
+	//   - boneLookup: optional resolver for bone-bound shapes; nil skips bone-attached shapes
+	Prepare(lookup func(uint64) (Transform, bool), boneLookup BoneLookup)
+
+	// OnOverlapEvent subscribes a handler to edge-triggered overlap
+	// notifications. The handler runs synchronously on the calling goroutine and
+	// is invoked only for Enter/Exit transitions detected during Prepare. No
+	// internal collision lock is held while the handler runs, and the returned
+	// cleanup is idempotent and safe to call from inside a handler.
+	//
+	// Parameters:
+	//   - handler: the callback invoked for each OverlapNotification
+	//
+	// Returns:
+	//   - func(): a cleanup that unsubscribes the handler exactly once
+	OnOverlapEvent(handler func(OverlapNotification)) (unsubscribe func())
 
 	// TakeOverlapEvents returns this frame's pending overlap events and clears
 	// the queue. Returns nil when no events are pending.
@@ -97,7 +113,7 @@ func (c *collisionImpl) AddBoundingShape(options ...BoundingShapeOption) uint64 
 
 	id := c.nextID
 	c.nextID++
-	vs := &boundingShapeState{BoundingShape: BoundingShape{ID: id, Enabled: true}}
+	vs := &boundingShapeState{BoundingShape: BoundingShape{ID: id, Enabled: true, BoneIndex: -1}}
 	for _, opt := range options {
 		opt(vs)
 	}
@@ -157,7 +173,7 @@ func (c *collisionImpl) BoundingShapes() []BoundingShape {
 	return out
 }
 
-func (c *collisionImpl) Prepare(lookup func(uint64) (Transform, bool)) {
+func (c *collisionImpl) Prepare(lookup func(uint64) (Transform, bool), boneLookup BoneLookup) {
 	c.mu.RLock()
 	n := len(c.boundingShapes)
 	if cap(c.scratch) < n {
@@ -175,22 +191,48 @@ func (c *collisionImpl) Prepare(lookup func(uint64) (Transform, bool)) {
 		if !vs.Enabled {
 			continue
 		}
-		if vs.GameObjectID != 0 {
+		switch {
+		case vs.GameObjectID != 0 && vs.BoneIndex >= 0:
+			if lookup == nil || boneLookup == nil {
+				vs.Enabled = false
+				continue
+			}
+			if _, ok := lookup(vs.GameObjectID); !ok {
+				vs.Enabled = false
+				continue
+			}
+			bm, ok := boneLookup(vs.GameObjectID, vs.BoneIndex)
+			if !ok {
+				vs.Enabled = false
+				continue
+			}
+			local := composeLocalMatrix(vs)
+			var combined [16]float32
+			common.Mul4(combined[:], bm[:], local[:])
+			if !resolveFromWorldMatrix(vs, combined) {
+				vs.Enabled = false
+				continue
+			}
+		case vs.GameObjectID != 0:
 			tf, ok := lookup(vs.GameObjectID)
 			if !ok {
 				vs.Enabled = false
 				continue
 			}
-			sx := float32(math.Abs(float64(tf.Scale[0])))
-			sy := float32(math.Abs(float64(tf.Scale[1])))
-			sz := float32(math.Abs(float64(tf.Scale[2])))
-			vs.center = tf.Position
-			vs.basis = common.RotationBasis(tf.Rotation[0], tf.Rotation[1], tf.Rotation[2])
-			vs.extents[0] = vs.HalfExtents[0] * sx
-			vs.extents[1] = vs.HalfExtents[1] * sy
-			vs.extents[2] = vs.HalfExtents[2] * sz
-			vs.radius = vs.Radius * max(sx, max(sy, sz))
-		} else {
+			var parent [16]float32
+			common.BuildModelMatrix(parent[:], tf.Position[0], tf.Position[1], tf.Position[2], tf.Rotation[0], tf.Rotation[1], tf.Rotation[2], tf.Scale[0], tf.Scale[1], tf.Scale[2])
+			local := composeLocalMatrix(vs)
+			var combined [16]float32
+			common.Mul4(combined[:], parent[:], local[:])
+			if !resolveFromWorldMatrix(vs, combined) {
+				vs.Enabled = false
+				continue
+			}
+		default:
+			if vs.BoneIndex >= 0 {
+				vs.Enabled = false
+				continue
+			}
 			vs.center = vs.Position
 			vs.basis = common.RotationBasis(vs.Rotation[0], vs.Rotation[1], vs.Rotation[2])
 			vs.extents = vs.HalfExtents
@@ -225,13 +267,52 @@ func (c *collisionImpl) Prepare(lookup func(uint64) (Transform, bool)) {
 		return events[i].BoundingShapeB < events[j].BoundingShapeB
 	})
 
+	current := make(map[[2]uint64]OverlapEvent, len(events))
+	for _, ev := range events {
+		a, b := ev.BoundingShapeA, ev.BoundingShapeB
+		if a > b {
+			a, b = b, a
+		}
+		current[[2]uint64{a, b}] = ev
+	}
+
 	c.mu.Lock()
+	prev := c.prevPairs
+	c.prevPairs = current
+	c.resolved, c.scratch = c.scratch, c.resolved
+	hasHandlers := len(c.overlapHandlers) > 0
 	if len(events) == 0 {
 		c.pending = nil
 	} else {
 		c.pending = events
 	}
 	c.mu.Unlock()
+
+	if hasHandlers {
+		notifications := buildEdgeNotifications(prev, current)
+		c.dispatchOverlapNotifications(notifications)
+	}
+}
+
+func (c *collisionImpl) OnOverlapEvent(handler func(OverlapNotification)) func() {
+	c.mu.Lock()
+	h := &overlapHandler{fn: handler}
+	c.overlapHandlers = append(c.overlapHandlers, h)
+	c.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			for i, registered := range c.overlapHandlers {
+				if registered == h {
+					c.overlapHandlers = append(c.overlapHandlers[:i], c.overlapHandlers[i+1:]...)
+					break
+				}
+			}
+			c.mu.Unlock()
+		})
+	}
 }
 
 func (c *collisionImpl) TakeOverlapEvents() []OverlapEvent {

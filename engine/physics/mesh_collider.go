@@ -32,6 +32,12 @@ const (
 	MeshVertexSkinWords = 12
 )
 
+// MeshColliderOwnerShift is the bit position of the owning body slot inside
+// the mesh collider descriptor's flags word. Injected into
+// collision-reaction.wgsl as MESH_COLLIDER_OWNER_SHIFT (injection key
+// mesh_collider_owner_shift).
+const MeshColliderOwnerShift = 8
+
 // meshColliderVertex is a decoded vertex used by mesh collision.
 //
 // For skinned meshes BoneIndices and BoneWeights hold the skinning data stored
@@ -47,7 +53,9 @@ type meshColliderVertex struct {
 // indices is the compacted list of valid triangle indices, three values per
 // triangle. bvh is the bounding volume hierarchy built over those triangles.
 // modelMatrix is kept for later GPU skinning or static world transform work
-// and is the identity matrix when none was provided.
+// and is the identity matrix when none was provided. ownerBodyIndex is the
+// physics body slot index of the owning rigid body, packed into the high bits
+// of the descriptor flags for contact attribution.
 type meshCollider struct {
 	skinned     bool
 	vertices    []meshColliderVertex
@@ -56,6 +64,11 @@ type meshCollider struct {
 	boundsMin   [3]float32
 	boundsMax   [3]float32
 	modelMatrix [16]float32
+
+	// ownerBodyIndex is the physics body slot index of the owning rigid body.
+	// It is packed into the high bits of the descriptor flags word so contact
+	// records emitted by the GPU can be attributed back to this object.
+	ownerBodyIndex int
 }
 
 // buildMeshCollider extracts collision geometry from any triangle model.
@@ -274,14 +287,14 @@ func (c *meshCollider) packStaticCollider(nodeStart uint32) (descriptor [MeshCol
 	}
 
 	descriptor = [MeshColliderDescWords]uint32{
-		nodeStart,              // nodeStart
-		uint32(nodeCount),      // nodeCount
-		triStart,               // triStart
-		uint32(triCount),       // triCount
-		0,                      // rootNode
-		MeshColliderFlagStatic, // flags
-		0,                      // vertexStart
-		0,                      // vertexCount
+		nodeStart,         // nodeStart
+		uint32(nodeCount), // nodeCount
+		triStart,          // triStart
+		uint32(triCount),  // triCount
+		0,                 // rootNode
+		uint32(MeshColliderFlagStatic) | (uint32(c.ownerBodyIndex) << MeshColliderOwnerShift), // flags
+		0, // vertexStart
+		0, // vertexCount
 	}
 
 	return descriptor, words, nil
@@ -405,14 +418,14 @@ func (c *meshCollider) packSkinnedCollider(nodeStart uint32) (descriptor [MeshCo
 	}
 
 	descriptor = [MeshColliderDescWords]uint32{
-		nodeStart,               // nodeStart
-		uint32(nodeCount),       // nodeCount
-		triStart,                // triStart
-		uint32(triCount),        // triCount
-		0,                       // rootNode
-		MeshColliderFlagSkinned, // flags
-		vertexStart,             // vertexStart
-		uint32(vertexCount),     // vertexCount
+		nodeStart,         // nodeStart
+		uint32(nodeCount), // nodeCount
+		triStart,          // triStart
+		uint32(triCount),  // triCount
+		0,                 // rootNode
+		uint32(MeshColliderFlagSkinned) | (uint32(c.ownerBodyIndex) << MeshColliderOwnerShift), // flags
+		vertexStart,         // vertexStart
+		uint32(vertexCount), // vertexCount
 	}
 
 	return descriptor, words, nil

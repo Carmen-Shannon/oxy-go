@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sync"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
@@ -87,6 +88,7 @@ func main() {
 	// ── Tint Overlay Material ──────────────────────────────────────────────
 	tintMat := material.NewMaterial(
 		material.WithName("tint"),
+		material.WithGBufferExcluded(true),
 		material.WithPipelineKey(foxModel.Name()+"_tint"),
 		material.WithPipelineOptions(
 			pipelineconfig.WithFragmentShader(pipelineconfig.NewShaderConfig(
@@ -113,6 +115,7 @@ func main() {
 	// ── Rainbow Material ───────────────────────────────────────────────────
 	rainbowMat := material.NewMaterial(
 		material.WithName("rainbow"),
+		material.WithGBufferExcluded(true),
 		material.WithPipelineKey(foxModel.Name()+"_rainbow"),
 		material.WithPipelineOptions(
 			pipelineconfig.WithFragmentShader(pipelineconfig.NewShaderConfig(
@@ -124,6 +127,7 @@ func main() {
 	// ── Overlay Material (inverted hull outline) ───────────────────────────
 	overlayMat := material.NewMaterial(
 		material.WithName("overlay"),
+		material.WithGBufferExcluded(true),
 		material.WithPipelineKey(foxModel.Name()+"_overlay"),
 		material.WithPipelineOptions(
 			pipelineconfig.WithVertexShader(pipelineconfig.NewShaderConfig(
@@ -220,6 +224,10 @@ func setupFoxInput(
 	originalMats []material.Material,
 	tintMat, rainbowMat, overlayMat, woodMat material.Material,
 ) {
+	// keyState, dragging, lastX, and lastY are shared between the window
+	// callback goroutine and the tick goroutine, so all access is guarded by
+	// inputMu.
+	var inputMu sync.Mutex
 	keyState := make(map[uint32]bool)
 	animCount := fox.Model().AnimationCount()
 	usingRainbow := false
@@ -253,7 +261,9 @@ func setupFoxInput(
 	}
 
 	eng.Window().SetKeyDownCallback(func(keyCode uint32) {
+		inputMu.Lock()
 		keyState[keyCode] = true
+		inputMu.Unlock()
 
 		// Number keys 1-9 switch animations with a smooth blend transition
 		if keyCode >= common.Key1 && keyCode <= common.Key9 {
@@ -341,30 +351,39 @@ func setupFoxInput(
 	})
 
 	eng.Window().SetKeyUpCallback(func(keyCode uint32) {
+		inputMu.Lock()
 		keyState[keyCode] = false
+		inputMu.Unlock()
 	})
 
 	var dragging bool
 	var lastX, lastY int32
 
 	eng.Window().SetMiddleMouseDownCallback(func(x, y int32) {
+		inputMu.Lock()
 		dragging = true
 		lastX, lastY = x, y
+		inputMu.Unlock()
 	})
 
 	eng.Window().SetMiddleMouseUpCallback(func(_, _ int32) {
+		inputMu.Lock()
 		dragging = false
+		inputMu.Unlock()
 	})
 
 	eng.Window().SetMouseMoveCallback(func(x, y int32) {
+		inputMu.Lock()
 		if !dragging {
+			inputMu.Unlock()
 			return
 		}
 		dx := float32(x - lastX)
 		dy := float32(y - lastY)
+		lastX, lastY = x, y
+		inputMu.Unlock()
 		cam.Controller().SetAzimuth(cam.Controller().Azimuth() + dx*cam.Controller().MouseSensitivity())
 		cam.Controller().SetElevation(cam.Controller().Elevation() - dy*cam.Controller().MouseSensitivity())
-		lastX, lastY = x, y
 	})
 
 	eng.Window().SetScrollCallback(func(delta float32) {
@@ -372,22 +391,31 @@ func setupFoxInput(
 	})
 
 	eng.SetTickCallback(func(_ float32) {
-		if keyState[common.KeyW] {
+		inputMu.Lock()
+		keyW := keyState[common.KeyW]
+		keyS := keyState[common.KeyS]
+		keyA := keyState[common.KeyA]
+		keyD := keyState[common.KeyD]
+		keyQ := keyState[common.KeyQ]
+		keyE := keyState[common.KeyE]
+		inputMu.Unlock()
+
+		if keyW {
 			cam.Controller().PanForward(1)
 		}
-		if keyState[common.KeyS] {
+		if keyS {
 			cam.Controller().PanForward(-1)
 		}
-		if keyState[common.KeyA] {
+		if keyA {
 			cam.Controller().PanRight(-1)
 		}
-		if keyState[common.KeyD] {
+		if keyD {
 			cam.Controller().PanRight(1)
 		}
-		if keyState[common.KeyQ] {
+		if keyQ {
 			cam.Controller().PanUp(1)
 		}
-		if keyState[common.KeyE] {
+		if keyE {
 			cam.Controller().PanUp(-1)
 		}
 	})

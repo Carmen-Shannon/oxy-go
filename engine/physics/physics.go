@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"math"
 	"sort"
+	"sync"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
@@ -120,17 +121,21 @@ type Physics interface {
 
 	// RegisterMeshCollider registers a static triangle mesh collider from a model.
 	// modelMatrix is a column-major 4x4 model-to-world transform.
+	// ownerBodyIndex is the physics body slot index of the rigid body that owns
+	// this collider; it is attributed to the contact records emitted for
+	// mesh-collider collisions so callers can resolve the owning object.
 	// Returns the collider ID, or an error if the model is invalid/skinned or capacity is exceeded.
 	//
 	// Parameters:
 	//   - mdl: the model whose mesh provides the collision geometry.
 	//   - modelMatrix: column-major 4x4 model-to-world transform.
+	//   - ownerBodyIndex: the physics body slot index of the owning rigid body (>= 0).
 	//
 	// Returns:
 	//   - int: the collider ID assigned to this registration.
-	//   - error: non-nil when the model is nil, invalid, skinned, or when the
-	//     collider buffer capacity is exceeded.
-	RegisterMeshCollider(mdl model.Model, modelMatrix [16]float32) (int, error)
+	//   - error: non-nil when the model is nil, invalid, skinned, the owner body
+	//     index is negative, or the collider buffer capacity is exceeded.
+	RegisterMeshCollider(mdl model.Model, modelMatrix [16]float32, ownerBodyIndex int) (int, error)
 
 	// MaxMeshColliderWords returns the configured collider storage buffer capacity in uint32 words.
 	//
@@ -308,7 +313,16 @@ type Physics interface {
 	// at byte offset 16, each 48 bytes in GPUContact layout. Invalid records are
 	// skipped, unordered pairs are deduped keeping the maximum depth, and the
 	// result is sorted by (ObjectA, ObjectB). The pending queue is bounded and
-	// the oldest events are dropped once it reaches capacity.
+	// the oldest events are dropped once it reaches capacity. It also diffs the
+	// frame's contact set against the previous frame's set and dispatches
+	// [Physics.OnCollisionEvent] enter/exit notifications (exits first, then
+	// enters, each sorted by (ObjectA, ObjectB)). A readback shorter than 16
+	// bytes returns without altering that state, while a valid frame with zero
+	// contacts emits exits for every previously active pair. When the raw header
+	// count exceeds the number of records that could be read back (a truncated,
+	// saturated buffer), no exits are emitted and previously-known pairs absent
+	// from the truncated set are carried forward so dropped records do not
+	// produce spurious exits followed by spurious re-enters.
 	//
 	// Parameters:
 	//   - data: the raw byte slice containing a 16-byte header followed by contact records
@@ -321,6 +335,20 @@ type Physics interface {
 	// Returns:
 	//   - []collision.CollisionEvent: the drained collision events, or nil if none are pending
 	TakeCollisionEvents() []collision.CollisionEvent
+
+	// OnCollisionEvent registers an edge-triggered handler invoked when a
+	// colliding object pair enters or exits between consecutive
+	// ProcessCollisionReadback calls. Handlers run synchronously on the calling
+	// goroutine (the scene render goroutine inside PrepareCompute, where the
+	// scene read lock is held); no physics lock is held while invoking user code.
+	// The returned cleanup closure unregisters the handler and is idempotent.
+	//
+	// Parameters:
+	//   - handler: the notification callback
+	//
+	// Returns:
+	//   - func(): cleanup closure that unregisters the handler
+	OnCollisionEvent(handler func(collision.CollisionNotification)) (unsubscribe func())
 
 	// Lifecycle returns the Lifecycle object for managing the physics system's lifecycle events.
 	//
@@ -414,10 +442,8 @@ func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
 		return
 	}
 
-	count := binary.LittleEndian.Uint32(data[0:4])
-	if count == 0 {
-		return
-	}
+	rawCount := binary.LittleEndian.Uint32(data[0:4])
+	count := rawCount
 	if count > uint32(p.collisionRecordCapacity) {
 		count = uint32(p.collisionRecordCapacity)
 	}
@@ -425,11 +451,12 @@ func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
 	if available := uint32((len(data) - 16) / recordSize); count > available {
 		count = available
 	}
+	// The shader emitted more contact records than the readback could hold, so
+	// the decoded set below is incomplete and must not be diffed against the
+	// previous frame as if it were a full snapshot.
+	truncated := count < rawCount
 
-	type pairKey struct {
-		a, b uint64
-	}
-	best := make(map[pairKey]collision.CollisionEvent, count)
+	best := make(map[collisionPairKey]collision.CollisionEvent, count)
 
 	for i := uint32(0); i < count; i++ {
 		base := 16 + int(i)*recordSize
@@ -444,6 +471,9 @@ func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
 		if objA > objB {
 			objA, objB = objB, objA
 		}
+		if objA == objB {
+			continue
+		}
 
 		depth := math.Float32frombits(binary.LittleEndian.Uint32(data[base+8 : base+12]))
 
@@ -455,7 +485,7 @@ func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
 		normal[1] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+36 : base+40]))
 		normal[2] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+40 : base+44]))
 
-		key := pairKey{a: objA, b: objB}
+		key := collisionPairKey{a: objA, b: objB}
 		ev := collision.CollisionEvent{
 			ObjectA: objA,
 			ObjectB: objB,
@@ -468,31 +498,103 @@ func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
 		}
 	}
 
-	if len(best) == 0 {
-		return
-	}
-
-	events := make([]collision.CollisionEvent, 0, len(best))
-	for _, ev := range best {
-		events = append(events, ev)
-	}
-	sort.Slice(events, func(i, j int) bool {
-		if events[i].ObjectA != events[j].ObjectA {
-			return events[i].ObjectA < events[j].ObjectA
+	if len(best) > 0 {
+		events := make([]collision.CollisionEvent, 0, len(best))
+		for _, ev := range best {
+			events = append(events, ev)
 		}
-		return events[i].ObjectB < events[j].ObjectB
-	})
+		sort.Slice(events, func(i, j int) bool {
+			if events[i].ObjectA != events[j].ObjectA {
+				return events[i].ObjectA < events[j].ObjectA
+			}
+			return events[i].ObjectB < events[j].ObjectB
+		})
+
+		p.collisionMu.Lock()
+		p.pendingCollisions = append(p.pendingCollisions, events...)
+		if len(p.pendingCollisions) > defaultCollisionEventBufferSize {
+			// Bound the queue: keep the newest events and drop the oldest. This also
+			// handles a single frame whose events slice is larger than the cap.
+			keep := make([]collision.CollisionEvent, defaultCollisionEventBufferSize)
+			copy(keep, p.pendingCollisions[len(p.pendingCollisions)-defaultCollisionEventBufferSize:])
+			p.pendingCollisions = keep
+		}
+		p.collisionMu.Unlock()
+	}
 
 	p.collisionMu.Lock()
-	p.pendingCollisions = append(p.pendingCollisions, events...)
-	if len(p.pendingCollisions) > defaultCollisionEventBufferSize {
-		// Bound the queue: keep the newest events and drop the oldest. This also
-		// handles a single frame whose events slice is larger than the cap.
-		keep := make([]collision.CollisionEvent, defaultCollisionEventBufferSize)
-		copy(keep, p.pendingCollisions[len(p.pendingCollisions)-defaultCollisionEventBufferSize:])
-		p.pendingCollisions = keep
+	current := make(map[collisionPairKey]collision.CollisionEvent, len(best))
+	for key, ev := range best {
+		current[key] = ev
 	}
+
+	notifications := make([]collision.CollisionNotification, 0, len(p.prevCollisions)+len(current))
+
+	// A truncated readback dropped some contact records, so the decoded set is
+	// incomplete: previous-frame pairs absent from it are carried forward rather
+	// than reported as exited, preventing a saturated buffer from producing
+	// spurious exits (and a spurious re-enter next frame). Enters for genuinely
+	// new pairs still fire normally.
+	var exitKeys []collisionPairKey
+	if truncated {
+		for key, ev := range p.prevCollisions {
+			if _, ok := current[key]; !ok {
+				current[key] = ev
+			}
+		}
+	} else {
+		exitKeys = make([]collisionPairKey, 0, len(p.prevCollisions))
+		for key := range p.prevCollisions {
+			if _, ok := current[key]; !ok {
+				exitKeys = append(exitKeys, key)
+			}
+		}
+		sort.Slice(exitKeys, func(i, j int) bool {
+			if exitKeys[i].a != exitKeys[j].a {
+				return exitKeys[i].a < exitKeys[j].a
+			}
+			return exitKeys[i].b < exitKeys[j].b
+		})
+	}
+	for _, key := range exitKeys {
+		notifications = append(notifications, collision.CollisionNotification{
+			Event: p.prevCollisions[key],
+			Phase: collision.EventPhaseExit,
+		})
+	}
+
+	enterKeys := make([]collisionPairKey, 0, len(current))
+	for key := range current {
+		if _, ok := p.prevCollisions[key]; !ok {
+			enterKeys = append(enterKeys, key)
+		}
+	}
+	sort.Slice(enterKeys, func(i, j int) bool {
+		if enterKeys[i].a != enterKeys[j].a {
+			return enterKeys[i].a < enterKeys[j].a
+		}
+		return enterKeys[i].b < enterKeys[j].b
+	})
+	for _, key := range enterKeys {
+		notifications = append(notifications, collision.CollisionNotification{
+			Event: current[key],
+			Phase: collision.EventPhaseEnter,
+		})
+	}
+
+	p.prevCollisions = current
 	p.collisionMu.Unlock()
+
+	for _, notification := range notifications {
+		p.collisionMu.Lock()
+		handlers := make([]*collisionHandler, len(p.collisionHandlers))
+		copy(handlers, p.collisionHandlers)
+		p.collisionMu.Unlock()
+
+		for _, h := range handlers {
+			h.fn(notification)
+		}
+	}
 }
 
 func (p *physicsImpl) TakeCollisionEvents() []collision.CollisionEvent {
@@ -501,6 +603,27 @@ func (p *physicsImpl) TakeCollisionEvents() []collision.CollisionEvent {
 	events := p.pendingCollisions
 	p.pendingCollisions = nil
 	return events
+}
+
+func (p *physicsImpl) OnCollisionEvent(handler func(collision.CollisionNotification)) (unsubscribe func()) {
+	p.collisionMu.Lock()
+	entry := &collisionHandler{fn: handler}
+	p.collisionHandlers = append(p.collisionHandlers, entry)
+	p.collisionMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.collisionMu.Lock()
+			defer p.collisionMu.Unlock()
+			for i, h := range p.collisionHandlers {
+				if h == entry {
+					p.collisionHandlers = append(p.collisionHandlers[:i], p.collisionHandlers[i+1:]...)
+					return
+				}
+			}
+		})
+	}
 }
 
 func (p *physicsImpl) RegisterBody(objID uint64, position, rotation [3]float32, rb RigidBody, instanceID uint32) int {
@@ -701,6 +824,27 @@ func (p *physicsImpl) RemoveBody(objID uint64) {
 		Offset:   uint64(idx)*160 + 112,
 		Data:     invMassData,
 	})
+
+	// Deactivate every mesh collider owned by the removed slot. Zeroing the
+	// descriptor flags word (word 5, binding 8) stops the stale collider from
+	// resolving contacts to whatever object later reuses this body slot: the
+	// collision shader skips colliders whose
+	// (flags & (FLAG_MESH_COLLIDER_STATIC | FLAG_MESH_COLLIDER_SKINNED)) == 0,
+	// and the skinned refit/skin shaders skip colliders without
+	// FLAG_MESH_COLLIDER_SKINNED.
+	for id, owner := range p.meshColliderOwners {
+		if owner != idx {
+			continue
+		}
+		flagsOffset := uint64(id)*uint64(MeshColliderDescWords)*4 + 5*4
+		p.stagedWriteData = append(p.stagedWriteData, bind_group_provider.BufferWrite{
+			Provider: p.buffers,
+			Binding:  8,
+			Offset:   flagsOffset,
+			Data:     make([]byte, 4),
+		})
+		p.meshColliderOwners[id] = -1
+	}
 }
 
 func (p *physicsImpl) BodyIndex(objID uint64) (int, bool) {

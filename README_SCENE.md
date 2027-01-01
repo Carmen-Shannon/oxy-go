@@ -40,7 +40,7 @@ func NewScene(
 ) Scene
 ```
 
-Creates a new Scene. Both required arguments (camera, renderer) must be non-nil — panics otherwise. The vertex shader is loaded internally from the engine's standard shader assets.
+Creates a new Scene. Both required arguments (camera, renderer) must be non-nil — panics otherwise. The vertex shader is loaded internally from the engine's standard shader assets. The scene also records the camera bind group layout descriptor (`cameraGroupIndex` / `cameraGroupDesc`), seeded with the vertex-only camera layout from `simple-vert.wgsl`; lighting initialization updates it to the merged VERTEX|FRAGMENT layout, and the descriptor is passed as the override when registering material render pipelines (see GPU Resource Wiring).
 
 ---
 
@@ -116,6 +116,10 @@ Shaders are resolved automatically inside `AddGameObject` based on whether the m
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `CollisionHandler() collision.Collision` | Returns the scene's optional CPU bounding-shape handler, or `nil` when not configured via `WithCollisionHandler`. |
 
+The CPU bounding-shape handler is opt-in (`WithCollisionHandler`). When configured, `PrepareCompute` calls `handler.Prepare` every frame with a transform lookup plus a lock-free bone lookup closure that resolves `obj.Animator().BoneWorldMatrix(uint32(obj.AnimatorInstanceID()), boneIndex)` and returns `false` when the object or its animator is nil (see `README_ANIMATOR.md` for `BoneWorldMatrix` semantics).
+
+`WithCollisionEvents()` is separate from `WithCollisionHandler`: it enables GPU collision-event readback into the physics handler's event queue (allocating the collision staging buffer). With it enabled, the physics handler drives edge-triggered `Physics.OnCollisionEvent` notifications, and the engine-level `Engine.OnCollisionEvent` frame-boundary registry dispatches those transitions after `Present` (see `README_ENGINE.md`). `Engine.OnOverlapEvent`, by contrast, binds to `Scene.CollisionHandler()` (configured via `WithCollisionHandler`) and is fed by the CPU `Collision.Prepare` path, which runs whenever the collision handler exists. Without `WithCollisionEvents()`, no collision staging buffer is allocated and no physics contact events are produced.
+
 ### Resize
 
 | Method                      | Description                                                     |
@@ -133,7 +137,7 @@ Shaders are resolved automatically inside `AddGameObject` based on whether the m
 | `AmbientColor() [3]float32` | Returns the scene’s ambient RGB color.                                                                                         |
 | `SetAmbientColor(color)`    | Sets the ambient RGB color.                                                                                                    |
 
-All lighting/shadow/culling initialization methods (`initLighting`, `initShadowMap`, `initCSMShadowLitBindGroup`, `initGBuffer`, `initSSAO`, `initSSAOLitBindGroup`, `initContactShadows`, `initLightCullResources`, `initComposition`, `initSSR`, `initLightBindGroup`) are **unexported** and called automatically by `AddLight` on the first light addition. `initPhysics` is instead invoked by a `LifecycleStateStarting` hook registered in `SetPhysicsHandler`. Shadow configuration is handled by the `light.LightingHandler` and its sub-handlers passed via `WithLighting`.
+All lighting/shadow/culling initialization methods (`initLighting`, `initShadowMap`, `initCSMShadowLitBindGroup`, `initGBuffer`, `initSSAO`, `initSSAOLitBindGroup`, `initContactShadows`, `initLightCullResources`, `initComposition`, `initSSR`, `initLightBindGroup`, `reinitCameraBGPForLitPipeline`) are **unexported** and called automatically by `AddLight` on the first light addition. `initPhysics` is instead invoked by a `LifecycleStateStarting` hook registered in `SetPhysicsHandler`. Shadow configuration is handled by the `light.LightingHandler` and its sub-handlers passed via `WithLighting`.
 
 ### Frame Methods
 
@@ -145,7 +149,7 @@ All lighting/shadow/culling initialization methods (`initLighting`, `initShadowM
 | `PrepareShadows()`                | Renders all shadow depth passes: dual-cascade CSM + spot/point cube shadow atlas with viewport switching.                                                                         |
 | `PrepareLights()`                 | Marshals the current light list into the GPU light buffer. Must be called after `PrepareShadows` so shadow index assignments are up to date.                                      |
 | `PrepareLightCulling()`           | Updates the light cull uniform buffer and dispatches the Forward+ tile assignment compute shader.                                                                                 |
-| `PrepareGBuffer()`                | Renders the G-Buffer MRT pre-pass (normals, albedo, depth)                                                                                                                        |
+| `PrepareGBuffer()`                | Renders the G-Buffer MRT pre-pass (normals, albedo, depth). Skips materials whose `GBufferExcluded()` is true (checked before any bind-group work)                                                                                                                        |
 | `PrepareSSAO()`                   | Dispatches the SSAO compute pass and bilateral blur                                                                                                                               |
 | `PrepareContactShadows()`         | Dispatches the screen-space contact shadow ray march compute pass                                                                                                                 |
 | `PrepareSSR()`                    | Dispatches the Hi-Z SSR compute pass                                                                                                                                              |
@@ -164,7 +168,7 @@ The following sequence matches the engine's `handleRender` call order each frame
 2. `PrepareCompute` — camera update, animation advance, buffer writes, compute dispatch
 3. `PrepareShadows` — shadow depth passes (CSM + spot/point atlas)
 4. `PrepareLights` — marshal updated light list into the GPU light buffer
-5. `PrepareGBuffer` — G-Buffer MRT pre-pass (normals, albedo, depth)
+5. `PrepareGBuffer` — G-Buffer MRT pre-pass (normals, albedo, depth); skips G-Buffer-excluded materials
 6. `PrepareLightCulling` — Forward+ tile assignment compute shader
 7. `PrepareSSAO` — SSAO hemisphere sampling and bilateral blur
 8. `PrepareContactShadows` — contact shadow screen-space ray march
@@ -245,6 +249,10 @@ The Scene uses shader annotation declarations to automatically wire bind groups 
 | `@oxy:provider animator`    | Animator's output BGP                    |
 
 Bind group types (`@oxy:group`) are also matched by their declared data type (e.g., `InstanceData`, `Camera`, `Light`, `ShadowData`, `TileUniforms`, etc.).
+
+The Scene also pins the camera bind group layout so material pipelines match the actual layout of the shared camera group. `NewScene` records the vertex-only camera layout from `simple-vert.wgsl`, and lighting initialization (`reinitCameraBGPForLitPipeline`) updates it to the merged VERTEX|FRAGMENT layout from the lit fragment shader. When registering a material's render pipeline, the scene appends `pipeline.WithBindGroupLayoutOverride(cameraGroupIndex, cameraGroupDesc)` (guarded by a non-nil descriptor), so material pipelines with custom fragment shaders (overlays/tints) match the camera bind group layout in both lit and unlit scenes.
+
+**Ordering:** lights must be added before game objects whose materials use custom fragment shaders. Material pipelines are registered at `AddGameObject` time with the descriptor snapshot current at that moment; adding a light later recreates the camera bind group with VERTEX|FRAGMENT visibility, which would leave an earlier-registered custom-fragment material pipeline mismatched.
 
 ---
 

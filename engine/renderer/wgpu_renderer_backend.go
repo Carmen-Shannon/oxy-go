@@ -784,12 +784,28 @@ func newWGPURendererBackend(surfaceDescriptor *wgpu.SurfaceDescriptor, forceFall
 
 	// Start from the WebGPU spec default limits and raise MaxBindGroups to 8
 	// so the lit fragment shader's 6 bind groups (0–5) are allowed.
-	// Also raise MaxTextureDimension2D to the adapter's reported maximum so
-	// large CSM shadow atlases are permitted on capable hardware.
+	// DefaultLimits fills every field with the undefined sentinel
+	// (wgpu.LimitU32Undefined), which resolves to the WebGPU default only after
+	// RequestDevice. Comparisons against the sentinel alone therefore never
+	// trigger, so each raise below also checks for the sentinel explicitly.
+	// Raise MaxTextureDimension2D to the adapter's reported maximum so large
+	// CSM shadow atlases are permitted on capable hardware.
+	// Raise MaxStorageBuffersPerShaderStage to the adapter's reported maximum:
+	// the unified physics_buffers bind group layout includes the collision
+	// contact counter and contact record buffers, which can exceed the WebGPU
+	// default of 8 storage buffers per shader stage.
 	limits := wgpu.DefaultLimits()
 	limits.MaxBindGroups = 8
-	if adapterLimits.MaxTextureDimension2D > limits.MaxTextureDimension2D {
+	if adapterLimits.MaxTextureDimension2D > limits.MaxTextureDimension2D ||
+		limits.MaxTextureDimension2D == wgpu.LimitU32Undefined {
 		limits.MaxTextureDimension2D = adapterLimits.MaxTextureDimension2D
+	}
+
+	// Request the adapter's higher storage-buffer maximum instead of leaving the
+	// default sentinel value (see the note about DefaultLimits above).
+	if adapterLimits.MaxStorageBuffersPerShaderStage > limits.MaxStorageBuffersPerShaderStage ||
+		limits.MaxStorageBuffersPerShaderStage == wgpu.LimitU32Undefined {
+		limits.MaxStorageBuffersPerShaderStage = adapterLimits.MaxStorageBuffersPerShaderStage
 	}
 
 	requiredFeatures := []wgpu.FeatureName{
@@ -1097,6 +1113,13 @@ func (b *wgpuRendererBackendImpl) RegisterRenderPipeline(p pipeline.Pipeline) er
 	})
 
 	merged := mergeBindGroupLayouts(vertexShader.BindGroupLayoutDescriptors(), fragmentShader.BindGroupLayoutDescriptors())
+	// Apply any explicit per-group layout overrides from the pipeline so shared
+	// bind groups (such as the camera group) match their actual layout.
+	for g := range merged {
+		if desc, ok := p.BindGroupLayoutOverride(g); ok {
+			merged[g] = desc
+		}
+	}
 	maxGroup := -1
 	for g := range merged {
 		if g > maxGroup {

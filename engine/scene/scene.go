@@ -741,6 +741,12 @@ func (s *scene) PrepareGBuffer() {
 			}
 
 			for _, mat := range mats {
+				// Overlay materials with a non-standard material bind group layout
+				// cannot bind to the fixed G-Buffer pipeline layout.
+				if mat.GBufferExcluded() {
+					continue
+				}
+
 				matBGP := mat.BindGroupProvider()
 				if matBGP == nil {
 					continue
@@ -2235,6 +2241,13 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 			Data:     instanceData,
 		})
 
+		// Active, non-kinematic bodies on skeletal animators have their model
+		// matrices written by the physics sync shader. Mark the instance GPU-owned
+		// so Flush skips the stale CPU model upload for those instances.
+		if anim.BackendType() == animator.BackendTypeSkeletal && obj.RigidBody().Active() && !obj.RigidBody().Kinematic() {
+			anim.SetInstanceGPUOwnedTransform(uint32(obj.AnimatorInstanceID()), true)
+		}
+
 		// For kinematic bodies on skeletal animators, create a bone particle
 		// update group so the bone_particle_update shader transforms their
 		// particles through the current bone matrices each frame.
@@ -2250,7 +2263,7 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 		if mc, ok := obj.RigidBody().(meshColliderProvider); ok && mc.MeshCollider() && mdl != nil {
 			modelMatrix := [16]float32{}
 			common.BuildModelMatrix(modelMatrix[:], pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], scale[0], scale[1], scale[2])
-			colliderID, err := ph.RegisterMeshCollider(mdl, modelMatrix)
+			colliderID, err := ph.RegisterMeshCollider(mdl, modelMatrix, bodyIndex)
 			if err != nil {
 				panic(fmt.Sprintf("scene: failed to register mesh collider for model %q: %v", mdl.Name(), err))
 			}
@@ -2821,6 +2834,22 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 		}
 	}
 
+	// Dispatch the skeletal physics→animator sync before the skeletal animator
+	// compute. The sync shader consumes the body transforms produced by the
+	// previous frame's physics step (one-frame latency) and writes them into the
+	// model_data buffer so the skeletal compute reads the latest GPU-synced pose.
+	if ph := s.physicsHandler; ph != nil {
+		pending := ph.StagedWriteData()
+		if len(s.physicsSyncWrites) > 0 {
+			pending = append(pending, s.physicsSyncWrites...)
+			s.physicsSyncWrites = s.physicsSyncWrites[:0]
+		}
+		if len(pending) > 0 {
+			s.r.WriteBuffers(pending)
+		}
+		s.dispatchPhysicsSyncGroups(uint32(ph.BodiesCount()), true)
+	}
+
 	// Skeletal animators run before physics so scratch_matrices holds the current
 	// animation pose for the bone update and mesh collider passes below.
 	dispatchAnimators(func(a animator.Animator) bool {
@@ -3246,52 +3275,6 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 
 	ph := s.Delegate.PhysicsHandler()
 	if ph != nil {
-		// physDispatchGroups computes the number of work groups needed to cover
-		// itemCount invocations for the shader behind the given pipeline key.
-		// The workgroup size is read from the parsed WGSL source, not hardcoded.
-		physDispatchGroups := func(pipeKey string, itemCount uint32) [3]uint32 {
-			pipe := s.r.Pipeline(pipeKey)
-			if pipe == nil {
-				return [3]uint32{1, 1, 1}
-			}
-			shdr := pipe.Shader(shader.ShaderTypeCompute)
-			if shdr == nil {
-				return [3]uint32{1, 1, 1}
-			}
-			wgSize := shdr.WorkgroupSize()
-			xSize := wgSize[0]
-			if xSize == 0 {
-				xSize = 1
-			}
-			groups := (itemCount + xSize - 1) / xSize
-			if groups == 0 {
-				groups = 1
-			}
-			return [3]uint32{groups, 1, 1}
-		}
-
-		// Dispatch the physics→animator sync shader for each registered sync group.
-		dispatchPhysicsSync := func(bodyCount uint32) {
-			if len(s.physicsSyncGroup) == 0 || bodyCount == 0 {
-				return
-			}
-			syncKey := ph.PipelineKey("sync")
-			syncWG := physDispatchGroups(syncKey, bodyCount)
-			syncDispatches := make([]renderer.ComputeDispatch, 0, len(s.physicsSyncGroup))
-			for i := 0; i < len(s.physicsSyncGroup); i++ {
-				if bgp, ok := s.physicsSyncGroup[i]; ok {
-					syncDispatches = append(syncDispatches, renderer.ComputeDispatch{
-						PipelineKey:    syncKey,
-						Providers:      []renderer.ComputeGroupProvider{{Group: 0, Provider: bgp}},
-						WorkGroupCount: syncWG,
-					})
-				}
-			}
-			if len(syncDispatches) > 0 {
-				s.r.DispatchComputeBatch(syncDispatches)
-			}
-		}
-
 		switch ph.Lifecycle().State() {
 		case lifecycle.LifecycleStateRunning:
 			// Process any pending GPU→CPU readback from the previous frame's copy command.
@@ -3425,22 +3408,22 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 					// Each physics pipeline stage depends on the previous stage's output.
 					// Separate compute passes provide automatic GPU barriers (READ-AFTER-WRITE).
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: pvKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("particle_values")}}, WorkGroupCount: physDispatchGroups(pvKey, particleCount)},
+						{PipelineKey: pvKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("particle_values")}}, WorkGroupCount: s.physDispatchGroups(pvKey, particleCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: arKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("aabb_reduce")}}, WorkGroupCount: physDispatchGroups(arKey, particleCount)},
+						{PipelineKey: arKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("aabb_reduce")}}, WorkGroupCount: s.physDispatchGroups(arKey, particleCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: gbKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_build_params")}}, WorkGroupCount: physDispatchGroups(gbKey, 1)},
+						{PipelineKey: gbKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_build_params")}}, WorkGroupCount: s.physDispatchGroups(gbKey, 1)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: gcKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_clear")}}, WorkGroupCount: physDispatchGroups(gcKey, uint32(ph.MaxGridCells()))},
+						{PipelineKey: gcKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_clear")}}, WorkGroupCount: s.physDispatchGroups(gcKey, uint32(ph.MaxGridCells()))},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: giKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_insert")}}, WorkGroupCount: physDispatchGroups(giKey, particleCount)},
+						{PipelineKey: giKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_insert")}}, WorkGroupCount: s.physDispatchGroups(giKey, particleCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: crKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("collision")}}, WorkGroupCount: physDispatchGroups(crKey, particleCount)},
+						{PipelineKey: crKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("collision")}}, WorkGroupCount: s.physDispatchGroups(crKey, particleCount)},
 					})
 					// Coupled order: rigid particle-values/aabb/grid/collision →
 					// fluid solve → fluid-coupling → rigid compute-momenta → integrate.
@@ -3449,10 +3432,10 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 						dispatchFluidCoupling(uint32(ph.ParticleCount()))
 					}
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: cmKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("momenta")}}, WorkGroupCount: physDispatchGroups(cmKey, bodyCount)},
+						{PipelineKey: cmKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("momenta")}}, WorkGroupCount: s.physDispatchGroups(cmKey, bodyCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: iKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("integrate")}}, WorkGroupCount: physDispatchGroups(iKey, bodyCount)},
+						{PipelineKey: iKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("integrate")}}, WorkGroupCount: s.physDispatchGroups(iKey, bodyCount)},
 					})
 				}
 
@@ -3488,9 +3471,10 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 				s.r.WriteBuffers(physWrites)
 			}
 
-			// Keep physics-controlled AnimationData coherent each running frame,
-			// including accumulator-only frames with substeps == 0.
-			dispatchPhysicsSync(bodyCount)
+			// Keep simple physics-controlled AnimationData coherent each running
+			// frame, including accumulator-only frames with substeps == 0. Skeletal
+			// groups were dispatched before the skeletal animator compute.
+			s.dispatchPhysicsSyncGroups(bodyCount, false)
 
 		case lifecycle.LifecycleStatePaused:
 			physWrites := ph.StagedWriteData()
@@ -3526,9 +3510,10 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 				s.r.WriteBuffers(physWrites)
 			}
 
-			// While paused, skip integration but keep both frame-slot animator
-			// buffers synchronized from current physics body transforms.
-			dispatchPhysicsSync(bodyCount)
+			// While paused, skip integration but keep both frame-slot simple animator
+			// buffers synchronized from current physics body transforms. Skeletal
+			// groups were dispatched before the skeletal animator compute.
+			s.dispatchPhysicsSyncGroups(bodyCount, false)
 		}
 	}
 
@@ -3536,14 +3521,23 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 	// runs every frame regardless of physics state, and uses the lock-free
 	// accessor because PrepareCompute already holds s.mu.RLock().
 	if s.collisionHandler != nil {
-		s.collisionHandler.Prepare(func(id uint64) (collision.Transform, bool) {
-			obj := s.objectByIDLocked(id)
-			if obj == nil {
-				return collision.Transform{}, false
-			}
-			pos, scale, rot, _ := obj.TransformData()
-			return collision.Transform{Position: pos, Rotation: rot, Scale: scale}, true
-		})
+		s.collisionHandler.Prepare(
+			func(id uint64) (collision.Transform, bool) {
+				obj := s.objectByIDLocked(id)
+				if obj == nil {
+					return collision.Transform{}, false
+				}
+				pos, scale, rot, _ := obj.TransformData()
+				return collision.Transform{Position: pos, Rotation: rot, Scale: scale}, true
+			},
+			func(id uint64, boneIndex int32) ([16]float32, bool) {
+				obj := s.objectByIDLocked(id)
+				if obj == nil || obj.Animator() == nil {
+					return [16]float32{}, false
+				}
+				return obj.Animator().BoneWorldMatrix(uint32(obj.AnimatorInstanceID()), boneIndex)
+			},
+		)
 	}
 
 	// Fluid PBF dispatch runs after the rigid-body physics block and before the
@@ -3984,6 +3978,10 @@ func (s *scene) DrawCalls() error {
 	}
 
 	if err := s.drawFluidForward(); err != nil {
+		return err
+	}
+
+	if err := s.drawDebugForward(); err != nil {
 		return err
 	}
 

@@ -16,6 +16,7 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/camera"
 	"github.com/Carmen-Shannon/oxy-go/engine/collision"
+	"github.com/Carmen-Shannon/oxy-go/engine/debugdraw"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
@@ -89,6 +90,7 @@ type scene struct {
 
 	physicsHandler   physics.Physics
 	collisionHandler collision.Collision
+	debugDraw        debugdraw.DebugDraw // may be nil
 
 	// collisionReadbackPending is true when a collision contact copy was encoded
 	// during the previous frame's substeps and is ready to map and process at
@@ -136,10 +138,11 @@ type scene struct {
 	// reference. This allows the sync shader to write each body's transform to the
 	// correct Animator's AnimationData slot without cross-group interference
 	// (bodies not belonging to a group are masked by a sentinel).
-	physicsSyncGroup   map[int]bind_group_provider.BindGroupProvider
-	physicsSyncAnimMap map[animator.Animator]int         // animator -> group ID in physicsSyncGroup
-	physicsSyncWrites  []bind_group_provider.BufferWrite // staged per-group sync_map writes
-	physicsAnimBinding int                               // cached AnimationData binding in compute shader (-1 = not resolved)
+	physicsSyncGroup    map[int]bind_group_provider.BindGroupProvider
+	physicsSyncPipeline map[int]string                    // group ID -> sync pipeline key (simple or skeletal)
+	physicsSyncAnimMap  map[animator.Animator]int         // animator -> group ID in physicsSyncGroup
+	physicsSyncWrites   []bind_group_provider.BufferWrite // staged per-group sync_map writes
+	physicsAnimBinding  int                               // cached AnimationData binding in compute shader (-1 = not resolved)
 
 	// Per-kinematic-body bone particle update state. Each kinematic body with
 	// skeletal animation gets a boneParticleUpdateGroup that dispatches the
@@ -154,7 +157,15 @@ type scene struct {
 	meshColliderUpdateGroups []*meshColliderUpdateGroup
 
 	cam camera.Camera
-	r   renderer.Renderer
+
+	// cameraGroupIndex and cameraGroupDesc record the bind group index and layout
+	// descriptor the camera bind group was created with, so render pipelines that
+	// bind the camera (e.g. material pipelines with custom fragment shaders) can
+	// override their merged layout with the camera's actual layout.
+	cameraGroupIndex int
+	cameraGroupDesc  wgpu.BindGroupLayoutDescriptor
+
+	r renderer.Renderer
 
 	screenWidth  int
 	screenHeight int
@@ -675,6 +686,7 @@ func (s *scene) releaseSceneResources() error {
 	s.registry = make(map[uint64]game_object.GameObject)
 	s.ephemeralRegistry = make(map[uint64]game_object.GameObject)
 	s.physicsSyncGroup = make(map[int]bind_group_provider.BindGroupProvider)
+	s.physicsSyncPipeline = make(map[int]string)
 	s.physicsSyncAnimMap = make(map[animator.Animator]int)
 
 	return nil
@@ -696,6 +708,7 @@ func (s *scene) releasePhysicsResources() {
 		bgp.Release()
 	}
 	s.physicsSyncGroup = make(map[int]bind_group_provider.BindGroupProvider)
+	s.physicsSyncPipeline = make(map[int]string)
 	s.physicsSyncAnimMap = make(map[animator.Animator]int)
 	s.physicsSyncWrites = nil
 
@@ -1174,6 +1187,45 @@ func (s *scene) drawFluidForward() error {
 	return nil
 }
 
+// debugBoxColor is the wireframe color used for resolved box bounding shapes.
+var debugBoxColor = [4]float32{0.0, 1.0, 0.35, 1.0}
+
+// debugSphereColor is the wireframe color used for resolved sphere bounding
+// shapes.
+var debugSphereColor = [4]float32{1.0, 0.65, 0.0, 1.0}
+
+// drawDebugForward feeds the scene's debug drawer the collision handler's
+// resolved bounding shapes and renders them as wireframes.
+//
+// The drawer must be enabled (see [debugdraw.DebugDraw.SetEnabled]); while
+// disabled the method returns immediately without queuing or draw work. Box
+// and sphere shapes from the collision handler's CollisionDebug capability
+// are queued between BeginFrame and Render, which issues a single batched
+// line-list draw call with the camera's current view-projection matrix.
+//
+// Returns:
+//   - error: a wrapped error when the debug draw call fails
+func (s *scene) drawDebugForward() error {
+	if s.debugDraw == nil || !s.debugDraw.Enabled() {
+		return nil
+	}
+	s.debugDraw.BeginFrame()
+	if cd, ok := s.collisionHandler.(collision.CollisionDebug); ok {
+		for _, shape := range cd.ResolvedBoundingShapes() {
+			switch shape.Shape {
+			case collision.ShapeTypeBox:
+				s.debugDraw.DrawBox(shape.Center, shape.Basis, shape.Extents, debugBoxColor)
+			case collision.ShapeTypeSphere:
+				s.debugDraw.DrawSphere(shape.Center, shape.Radius, debugSphereColor)
+			}
+		}
+	}
+	if err := s.debugDraw.Render(s.cam.ViewProjectionMatrix()); err != nil {
+		return fmt.Errorf("debug draw failed in scene %q: %w", s.name, err)
+	}
+	return nil
+}
+
 // drawFluidFieldForward issues the far-field fluid surface draw into the
 // active forward lit pass, reusing the local fluid depth-prepass and lit
 // pipelines. The far-field surface is excluded from SSR and contact shadows
@@ -1305,6 +1357,7 @@ func (s *scene) buildInjectionMap() {
 		"mesh_vertex_skin_words":     fmt.Sprintf("%du", physics.MeshVertexSkinWords),
 		"flag_mesh_collider_static":  fmt.Sprintf("%du", physics.MeshColliderFlagStatic),
 		"flag_mesh_collider_skinned": fmt.Sprintf("%du", physics.MeshColliderFlagSkinned),
+		"mesh_collider_owner_shift":  fmt.Sprintf("%du", physics.MeshColliderOwnerShift),
 		"light_type_directional":     fmt.Sprintf("%du", light.LightTypeDirectional),
 		"light_type_point":           fmt.Sprintf("%du", light.LightTypePoint),
 		"light_type_spot":            fmt.Sprintf("%du", light.LightTypeSpot),
@@ -3315,6 +3368,21 @@ func (s *scene) initPhysics() {
 		ph.SetPipelineKey("collider_refit", colliderRefitPipe.PipelineKey())
 	}
 
+	// Register the skeletal physics sync pipeline separately. Skeletal animators
+	// keep per-instance model matrices in the animator's model_data buffer (binding
+	// 6 of the skeletal compute BGP), not the simple animator's AnimationData
+	// layout written by the default sync shader.
+	{
+		syncSkeletalShader := shader.NewShader("physics_sync_skeletal", shader.ShaderTypeCompute,
+			"engine/physics/assets/physics-sync-skeletal.wgsl", shader.WithInjections(s.injections))
+		syncSkeletalPipe := pipeline.NewPipeline(syncSkeletalShader.Key(), pipeline.PipelineTypeCompute,
+			pipeline.WithComputeShader(syncSkeletalShader))
+		if err := s.r.RegisterPipelines(syncSkeletalPipe); err != nil {
+			panic(fmt.Sprintf("scene: failed to register sync_skeletal pipeline: %v", err))
+		}
+		ph.SetPipelineKey("sync_skeletal", syncSkeletalPipe.PipelineKey())
+	}
+
 	// Create a staging buffer for GPU→CPU readback of body positions and quaternions.
 	// Sized for the full body buffer so any number of bodies up to maxBodies can be read back.
 	stagingSize := maxBodies * uint64((&physics.GPUBody{}).Size())
@@ -3982,15 +4050,23 @@ func (s *scene) dispatchFluidField(deltaTime float32) {
 	})
 }
 
+// skeletalModelDataBinding is the binding index of the animator's model_data
+// buffer in the skeletal-compute shader's compute bind group provider. Skeletal
+// animators consume per-instance model matrices from model_data[instance].model
+// (declared at binding 6 via the @oxy:group annotation in skeletal-compute.wgsl),
+// so the skeletal physics sync shader writes transforms there instead of the
+// simple animator's AnimationData buffer.
+const skeletalModelDataBinding = 6
+
 // initPhysicsSyncGroup creates a per-animator sync bind group provider for the
 // physics sync shader dispatch. Each group has its own sync_map buffer (initialized
 // to the 0xFFFFFFFF sentinel so the shader skips non-member bodies) and references
-// the animator's AnimationData buffer at binding 2. The bodies and globals buffers
-// are shared from the physics handler. Caller must hold s.mu write lock.
+// the animator's buffer at binding 2 (AnimationData for simple animators, model_data
+// for skeletal animators). The bodies and globals buffers are shared from the
+// physics handler. Caller must hold s.mu write lock.
 //
 // Parameters:
 //   - anim: the Animator that owns the bodies in this sync group
-//   - computeShader: the compute shader used by the Animator (for AnimationData binding discovery)
 //
 // Returns:
 //   - int: the ID of the new sync group in s.physicsSyncGroup
@@ -4013,14 +4089,28 @@ func (s *scene) initPhysicsSyncGroup(anim animator.Animator) int {
 		}
 	}
 
+	// Skeletal animators keep per-instance model matrices in their model_data
+	// buffer (binding 6), not the simple animator's AnimationData buffer, so
+	// they use the dedicated skeletal sync pipeline and binding.
+	skeletal := anim.BackendType() == animator.BackendTypeSkeletal
+	syncKey := ph.PipelineKey("sync")
+	animBinding := s.physicsAnimBinding
+	if skeletal {
+		syncKey = ph.PipelineKey("sync_skeletal")
+		animBinding = skeletalModelDataBinding
+	}
+
 	if s.physicsSyncGroup == nil {
 		s.physicsSyncGroup = make(map[int]bind_group_provider.BindGroupProvider)
+	}
+	if s.physicsSyncPipeline == nil {
+		s.physicsSyncPipeline = make(map[int]string)
 	}
 	groupID := uint32(len(s.physicsSyncGroup))
 	bgpLabel := fmt.Sprintf("physics_sync_group_%d", groupID)
 	bgp := bind_group_provider.NewBindGroupProvider(bgpLabel)
 	animCompute := anim.ComputeBindGroupProvider()
-	syncShader := s.r.Pipeline(ph.PipelineKey("sync")).Shader(shader.ShaderTypeCompute)
+	syncShader := s.r.Pipeline(syncKey).Shader(shader.ShaderTypeCompute)
 	syncDesc := syncShader.BindGroupLayoutDescriptor(0)
 	sizeOverrides := map[int]uint64{
 		1: uint64(ph.MaxBodies()) * 4,
@@ -4031,19 +4121,19 @@ func (s *scene) initPhysicsSyncGroup(anim animator.Animator) int {
 	bgp.SetSlot(0)
 	bgp.SetBuffer(0, ph.Buffers().Buffer(0))
 	bgp.SetBuffer(3, ph.Buffers().Buffer(3))
-	bgp.SetBuffer(2, animCompute.Buffer(s.physicsAnimBinding))
+	bgp.SetBuffer(2, animCompute.Buffer(animBinding))
 	if err := s.r.InitBindGroup(bgp, syncDesc, nil, sizeOverrides); err != nil {
 		panic(fmt.Sprintf("scene: failed to init physics sync BGP for group %d: %v", groupID, err))
 	}
 	syncMapBuf := bgp.Buffer(1)
 
-	// Initialize slot 1 with the matching AnimationData buffer while sharing the
+	// Initialize slot 1 with the matching animator buffer while sharing the
 	// same sync_map buffer so staged writes remain coherent across both slots.
 	animCompute.SetSlot(1)
 	bgp.SetSlot(1)
 	bgp.SetBuffer(0, ph.Buffers().Buffer(0))
 	bgp.SetBuffer(1, syncMapBuf)
-	bgp.SetBuffer(2, animCompute.Buffer(s.physicsAnimBinding))
+	bgp.SetBuffer(2, animCompute.Buffer(animBinding))
 	bgp.SetBuffer(3, ph.Buffers().Buffer(3))
 	if err := s.r.InitBindGroup(bgp, syncDesc, nil, sizeOverrides); err != nil {
 		panic(fmt.Sprintf("scene: failed to init physics sync BGP slot 1 for group %d: %v", groupID, err))
@@ -4063,19 +4153,122 @@ func (s *scene) initPhysicsSyncGroup(anim animator.Animator) int {
 	})
 
 	s.physicsSyncGroup[int(groupID)] = bgp
+	s.physicsSyncPipeline[int(groupID)] = syncKey
 	s.physicsSyncAnimMap[anim] = int(groupID)
 
 	return int(groupID)
 }
 
-// refreshPhysicsSyncGroup re-points a physics sync bind group's AnimationData
-// bindings at the animator's rebuilt buffers while preserving its sync_map buffer.
-func (s *scene) refreshPhysicsSyncGroup(bgp bind_group_provider.BindGroupProvider, animCompute bind_group_provider.BindGroupProvider, slot int) error {
-	ph := s.physicsHandler
-	if ph == nil || s.physicsAnimBinding < 0 {
-		return fmt.Errorf("scene: physics handler or animator binding unavailable while refreshing physics sync group")
+// physDispatchGroups computes the number of work groups needed to cover
+// itemCount invocations for the shader behind the given pipeline key.
+// The workgroup size is read from the parsed WGSL source, not hardcoded.
+//
+// Parameters:
+//   - pipeKey: the compute pipeline key to look up
+//   - itemCount: the number of shader invocations to cover
+//
+// Returns:
+//   - [3]uint32: the compute workgroup count (x, y, z)
+func (s *scene) physDispatchGroups(pipeKey string, itemCount uint32) [3]uint32 {
+	pipe := s.r.Pipeline(pipeKey)
+	if pipe == nil {
+		return [3]uint32{1, 1, 1}
 	}
-	syncPipe := s.r.Pipeline(ph.PipelineKey("sync"))
+	shdr := pipe.Shader(shader.ShaderTypeCompute)
+	if shdr == nil {
+		return [3]uint32{1, 1, 1}
+	}
+	wgSize := shdr.WorkgroupSize()
+	xSize := wgSize[0]
+	if xSize == 0 {
+		xSize = 1
+	}
+	groups := (itemCount + xSize - 1) / xSize
+	if groups == 0 {
+		groups = 1
+	}
+	return [3]uint32{groups, 1, 1}
+}
+
+// dispatchPhysicsSyncGroups dispatches the physics→animator sync shader for the
+// registered sync groups of the requested class. Skeletal groups (pipeline key
+// "sync_skeletal") are dispatched before the skeletal animator compute so the
+// compute consumes the previous frame's physics body transforms (one-frame
+// latency); all other groups are dispatched after the physics substeps so the
+// simple animators consume this frame's transforms.
+//
+// Parameters:
+//   - bodyCount: the number of registered physics bodies
+//   - skeletal: true to dispatch only skeletal sync groups, false for all others
+func (s *scene) dispatchPhysicsSyncGroups(bodyCount uint32, skeletal bool) {
+	if len(s.physicsSyncGroup) == 0 || bodyCount == 0 {
+		return
+	}
+	ph := s.physicsHandler
+	if ph == nil {
+		return
+	}
+	skeletalKey := ph.PipelineKey("sync_skeletal")
+	syncDispatches := make([]renderer.ComputeDispatch, 0, len(s.physicsSyncGroup))
+	wgCache := make(map[string][3]uint32, 2)
+	for i := 0; i < len(s.physicsSyncGroup); i++ {
+		bgp, ok := s.physicsSyncGroup[i]
+		if !ok {
+			continue
+		}
+		key := s.physicsSyncPipeline[i]
+		if key == "" {
+			key = ph.PipelineKey("sync")
+		}
+		if (key == skeletalKey) != skeletal {
+			continue
+		}
+		wg, ok := wgCache[key]
+		if !ok {
+			wg = s.physDispatchGroups(key, bodyCount)
+			wgCache[key] = wg
+		}
+		syncDispatches = append(syncDispatches, renderer.ComputeDispatch{
+			PipelineKey:    key,
+			Providers:      []renderer.ComputeGroupProvider{{Group: 0, Provider: bgp}},
+			WorkGroupCount: wg,
+		})
+	}
+	if len(syncDispatches) > 0 {
+		s.r.DispatchComputeBatch(syncDispatches)
+	}
+}
+
+// refreshPhysicsSyncGroup re-points a physics sync bind group's animator buffer
+// bindings at the animator's rebuilt buffers while preserving its sync_map buffer.
+//
+// Parameters:
+//   - bgp: the sync group's bind group provider to refresh
+//   - animCompute: the animator's compute bind group provider owning the rebuilt buffers
+//   - groupID: the sync group ID whose pipeline key and animator binding are used
+//   - slot: the current frame slot to leave the providers configured for
+//
+// Returns:
+//   - error: an error if the physics handler, pipeline, shader, or buffers are unavailable
+func (s *scene) refreshPhysicsSyncGroup(bgp bind_group_provider.BindGroupProvider, animCompute bind_group_provider.BindGroupProvider, groupID int, slot int) error {
+	ph := s.physicsHandler
+	if ph == nil {
+		return fmt.Errorf("scene: physics handler unavailable while refreshing physics sync group")
+	}
+
+	syncKey := s.physicsSyncPipeline[groupID]
+	if syncKey == "" {
+		syncKey = ph.PipelineKey("sync")
+	}
+	animBinding := s.physicsAnimBinding
+	if syncKey == ph.PipelineKey("sync_skeletal") {
+		animBinding = skeletalModelDataBinding
+	}
+	if animBinding < 0 {
+		return fmt.Errorf("scene: animator binding unavailable while refreshing physics sync group")
+	}
+
+	syncPipe := s.r.Pipeline(syncKey)
 	if syncPipe == nil {
 		return fmt.Errorf("scene: sync pipeline not registered while refreshing physics sync group")
 	}
@@ -4101,14 +4294,14 @@ func (s *scene) refreshPhysicsSyncGroup(bgp bind_group_provider.BindGroupProvide
 		return fmt.Errorf("scene: missing sync_map buffer while refreshing physics sync group")
 	}
 
-	// Read the rebuilt AnimationData buffers for both frame slots.
+	// Read the rebuilt animator buffers for both frame slots.
 	animCompute.SetSlot(0)
-	anim0 := animCompute.Buffer(s.physicsAnimBinding)
+	anim0 := animCompute.Buffer(animBinding)
 	animCompute.SetSlot(1)
-	anim1 := animCompute.Buffer(s.physicsAnimBinding)
+	anim1 := animCompute.Buffer(animBinding)
 	animCompute.SetSlot(slot)
 	if anim0 == nil || anim1 == nil {
-		return fmt.Errorf("scene: missing animator AnimationData buffer while refreshing physics sync group")
+		return fmt.Errorf("scene: missing animator buffer while refreshing physics sync group")
 	}
 
 	bgp.SetSlot(0)
@@ -4182,6 +4375,11 @@ func (s *scene) reinitCameraBGPForLitPipeline(litFragShader shader.Shader) {
 		Label:   fragDesc.Label,
 		Entries: entries,
 	}
+
+	// Record the camera group layout descriptor so material render pipelines can
+	// override their merged camera-group layout with the camera's actual layout.
+	s.cameraGroupIndex = cameraGroup
+	s.cameraGroupDesc = mergedDesc
 
 	// Clear the old layout so InitBindGroup creates a new one from mergedDesc.
 	bgp.SetBindGroupLayout(nil)
@@ -5309,6 +5507,9 @@ func (s *scene) initAnimatorGPU(anim animator.Animator, computeShader, vertexSha
 			if cfg.WriteMask != nil {
 				matPipeOpts = append(matPipeOpts, pipeline.WithWriteMask(*cfg.WriteMask))
 			}
+			if s.cameraGroupDesc.Entries != nil {
+				matPipeOpts = append(matPipeOpts, pipeline.WithBindGroupLayoutOverride(s.cameraGroupIndex, s.cameraGroupDesc))
+			}
 			mp := pipeline.NewPipeline(matPipelineKey, pipeline.PipelineTypeRender, matPipeOpts...)
 			if err := s.r.RegisterPipelines(mp); err != nil {
 				panic(fmt.Sprintf("scene: failed to register pipeline %q for model %q material %d: %v", matPipelineKey, mdl.Name(), i, err))
@@ -5743,7 +5944,7 @@ func (s *scene) refreshAnimatorDerivedGroups(anim animator.Animator) error {
 	slot := s.r.CurrentFrameSlot()
 	if sgIdx, ok := s.physicsSyncAnimMap[anim]; ok {
 		if bgp := s.physicsSyncGroup[sgIdx]; bgp != nil {
-			if err := s.refreshPhysicsSyncGroup(bgp, animCompute, slot); err != nil {
+			if err := s.refreshPhysicsSyncGroup(bgp, animCompute, sgIdx, slot); err != nil {
 				return err
 			}
 		}

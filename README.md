@@ -71,6 +71,7 @@ The repository includes several runnable example scenes in the `examples` direct
 | `scene_lit.go`     | Full forward+ lit scene with shadows and multiple lights |
 | `scene_sponza.go`  | Sponza showcase scene with full renderer feature stack   |
 | `scene_physics.go` | Physics simulation with rigid bodies and lighting        |
+| `scene_collision.go` | Rigid-body collision (dynamic voxel-particle fox vs static mesh-collider platform) combined with CPU bounding-shape collision (box shapes bound to a skinned fox's leg bones vs a platform shape), driven by event-driven scripting hooks with a red contact-tint overlay and a 2-second grounded jump loop |
 
 Run any example with:
 

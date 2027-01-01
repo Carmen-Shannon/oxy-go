@@ -129,7 +129,8 @@ physics/
     ├── compute-momenta.wgsl    Force → momentum accumulation per body
     ├── rigid-body-integrate.wgsl Rigid-body semi-implicit Euler integration (damping, velocity/CFL clamp, position/quaternion update, boundary-plane correction)
     ├── bone-particle-update.wgsl Kinematic bone-driven particle update
-    └── physics-sync.wgsl       Body position/quaternion → Animator sync
+    ├── physics-sync.wgsl       Body position/quaternion → Animator sync (simple backend)
+    └── physics-sync-skeletal.wgsl Body position/quaternion → Animator `model_data` sync (skeletal backend)
 ```
 
 ---
@@ -145,13 +146,26 @@ Each frame the physics system runs a fixed-timestep loop. `PrepareStep(dt)` adva
 | 3     | `grid-build-params`    | Derive grid origin and cell dimensions from the AABB and particle diameter                   |
 | 4     | `grid-clear`           | Zero all grid cells                                                                          |
 | 5     | `grid-insert`          | Insert each particle into its spatial grid cell                                              |
-| 6     | `collision-reaction`   | Contact-active normal damping with bounce→damping-ratio mapping, per-body Coulomb/static friction and rolling resistance, bounded normal/tangential contact impulses, plus boundary plane collisions; emits one deduped contact record per particle pair to canonical buffers 9/10 for CPU-side collision events |
+| 6     | `collision-reaction`   | Contact-active normal damping with bounce→damping-ratio mapping, per-body Coulomb/static friction and rolling resistance, bounded normal/tangential contact impulses, plus boundary plane collisions; emits one deduped contact record per particle pair plus mesh-collider contact records from the BVH branch to canonical buffers 9/10 for CPU-side collision events |
 | 7     | `compute-momenta`      | Accumulate per-particle forces into per-body linear and angular momentum                     |
 | 8     | `integrate`            | Semi-implicit Euler integration of position, quaternion, and momenta                            |
 | 9     | `bone-particle-update` | (Kinematic bodies only) Transform bone-local particles to world space using bone matrices — dispatched once per frame in `PrepareCompute`, after skeletal animator compute and before the substep loop    |
-| 10    | `physics-sync`         | Write body positions and quaternions back to the Animator instance buffer — dispatched once per frame after the substep loop                    |
+| 10    | `physics-sync`         | Write body positions and quaternions back to the simple Animator instance buffer (simple-animator groups only; skeletal sync runs pre-animator as `sync_skeletal`) — dispatched once per frame after the substep loop                    |
 
 After the substep loop completes, the Scene optionally initiates an asynchronous GPU readback of the body buffer so CPU-side `RigidBody` state (position, quaternion) stays in sync. Each substep frame the Scene also performs a collision contact readback (16-byte header + contact records) when collision events are enabled via `scene.WithCollisionEvents()` (disabled by default); see [Collision Events](#collision-events).
+
+### Physics → Animator Sync
+
+Two sync shaders copy body transforms back to animators, one per backend:
+
+- `physics-sync.wgsl` (`sync`) writes the simple backend's `AnimationData` layout and is dispatched after the substep loop — the stage-10 entry above.
+- `physics-sync-skeletal.wgsl` (`sync_skeletal`) writes the skeletal backend's `model_data` buffer at binding 6 and is registered in `initPhysics` as a separate pipeline key, outside the `stages` table.
+
+`initPhysicsSyncGroup` branches on `anim.BackendType() == animator.BackendTypeSkeletal`: skeletal groups bind the animator's `model_data` buffer at binding 6 (`skeletalModelDataBinding`), while simple groups bind `s.physicsAnimBinding`. The per-group pipeline key is recorded in `physicsSyncPipeline`, and `refreshPhysicsSyncGroup(bgp, animCompute, groupID, slot)` re-binds the same key/binding after an animator rebuild.
+
+**Ordering.** The skeletal sync is dispatched **before** the skeletal animator compute each frame, after `PrepareCompute` commits the pending physics writes (`ph.StagedWriteData()` plus `s.physicsSyncWrites`) in the frame's `WriteBuffers` call. It therefore consumes the body transforms from the *previous* frame's physics step — one-frame latency for skeletal instances. The post-substep sync (in both the Running and Paused branches) now dispatches simple-animator groups only. Dispatch goes through `scene.physDispatchGroups(pipeKey, itemCount)` / `scene.dispatchPhysicsSyncGroups(bodyCount, skeletal)`.
+
+The skeletal shader runs with a workgroup size of 64. Bindings: `0` bodies, `1` `sync_map` (manual), `2` `model_data` (`storage_read_write`), `3` globals. Per instance it guards `FLAG_ACTIVE` / `FLAG_KINEMATIC` and the `0xFFFFFFFF` instance sentinel, then rebuilds `model_data[instance].model` from `quat_to_mat(body.quaternion)`, preserving per-axis scale from the existing matrix's column lengths (`length(current[i].xyz)`) and taking translation from `body.position.xyz`.
 
 ---
 
@@ -401,7 +415,8 @@ The mesh collider storage buffer begins with a descriptor header sized `maxMeshC
 | Method             | Parameters                                  | Returns        | Description                                            |
 | ------------------ | ------------------------------------------- | -------------- | ------------------------------------------------------ |
 | `RegisterBody`     | `objID, position, rotation, rb, instanceID` | `int`          | Register a body, upload GPU data, return slot index    |
-| `RemoveBody`       | `objID`                                     | —              | Deactivate a body and return its slot to the free list |
+| `RegisterMeshCollider` | `mdl, modelMatrix, ownerBodyIndex`       | `int, error`   | Register a mesh collider from a model. `ownerBodyIndex` must be ≥ 0 (errors when negative); it packs the owning body slot into the collider descriptor flags high bits (`MeshColliderOwnerShift = 8`, injected into `collision-reaction.wgsl` as `MESH_COLLIDER_OWNER_SHIFT`) so contact records are attributed to the owning body |
+| `RemoveBody`       | `objID`                                     | —              | Deactivate a body: deactivates its mesh colliders (zeroes their descriptor flags word) and marks their owner entries removed, then returns its slot to the free list |
 | `BodyIndex`        | `objID`                                     | `int, bool`    | Look up the slot index for an object ID                |
 | `BodyParticleInfo` | `bodyIndex`                                 | `start, count` | Particle range for a body slot                         |
 
@@ -433,10 +448,11 @@ The mesh collider storage buffer begins with a descriptor header sized `maxMeshC
 | `SetCollisionStagingBuffer(buf)`  | —                  | Set the collision staging buffer                                             |
 | `ProcessCollisionReadback(data)`  | —                  | Decode a staging readback into deduped `collision.CollisionEvent`s (see below)         |
 | `TakeCollisionEvents()`           | `[]collision.CollisionEvent` | Drain and clear the pending collision events (nil if none are pending)       |
+| `OnCollisionEvent(handler func(collision.CollisionNotification)) (unsubscribe func())` | `func()` | Register an edge-triggered Enter/Exit callback (see below); the returned unsubscribe is idempotent |
 
 ### Collision Events
 
-The collision shader emits one contact record per unordered particle pair so CPU-side scripts can react to collisions. Each record matches the 48-byte `GPUContact` layout (see [GPUContact](#gpucontact)). `CollisionEvent` is defined in the `engine/collision` package (see `README_COLLISION.md`); the physics handler produces and drains them via `ProcessCollisionReadback` / `TakeCollisionEvents`:
+The collision shader emits contact records so CPU-side scripts can react to collisions: one deduped record per unordered particle pair from the particle-particle collision loop, plus mesh-collider contact records from the BVH branch of `collision-reaction.wgsl` (same-body guarded; self-pairs are dropped in `ProcessCollisionReadback`). Each record matches the 48-byte `GPUContact` layout (see [GPUContact](#gpucontact)). `CollisionEvent` is defined in the `engine/collision` package (see `README_COLLISION.md`); the physics handler produces and drains them via `ProcessCollisionReadback` / `TakeCollisionEvents`:
 
 ```go
 type collision.CollisionEvent struct {
@@ -450,7 +466,19 @@ type collision.CollisionEvent struct {
 
 Emission happens inside the collision pair loop after `penetration` is computed. The pair is visited from both sides, so only the `body_i < body_j` direction writes a record — each unordered pair is emitted exactly once. The contact point is the midpoint `(pos_i + pos_j) * 0.5` and the normal is the shader contact normal `n`. Records are written via `atomicAdd` on the contact counter, so pairs beyond the capacity in a single frame are silently dropped.
 
+Mesh-collider contacts emit one `physics_contact` record per (particle, mesh collider) per dispatch from the BVH branch of `collision-reaction.wgsl`, guarded against same-body pairs. Contact records are attributed to the owning body via the owning body slot packed into the collider descriptor flags high bits (`MeshColliderOwnerShift = 8`, injected into `collision-reaction.wgsl` as `MESH_COLLIDER_OWNER_SHIFT`) by `RegisterMeshCollider`; self-pairs are dropped in `ProcessCollisionReadback`.
+
 Collision-event readback is opt-in: pass `scene.WithCollisionEvents()` to `NewScene` to enable it. The collision staging buffer is only allocated when this option is enabled. When disabled (the default), the Scene allocates no collision staging buffer, performs no collision contact copy, and no readback map. When enabled, the Scene copies the canonical buffer 9 counter (16-byte header) and the **full** canonical buffer 10 record array (`capacity × 48` bytes) into the collision staging buffer at the end of the substep block, then maps only the header plus the emitted records (`count × 48` bytes) at the start of the next frame's `PrepareCompute`. This makes collision events visible one frame after the collision — a script polling from the tick callback sees them on its next tick. `ProcessCollisionReadback` decodes the staging data: `data[0:4]` is the record count (u32 LE), records start at byte offset 16 with 48-byte stride. It skips body slots that are nil or removed (object ID 0), normalises each pair to `(minID, maxID)`, dedupes by unordered pair keeping the record with the maximum `Depth` (retaining that record's `Point`/`Normal`), sorts by `(ObjectA, ObjectB)`, and appends to the pending queue. The pending queue is bounded at 1024 events (`defaultCollisionEventBufferSize`); once full, the oldest events are dropped to keep memory bounded. `TakeCollisionEvents` drains the accumulated events (nil when none are pending).
+
+`ProcessCollisionReadback` also drives edge-triggered Enter/Exit notifications. Register a callback with `Physics.OnCollisionEvent(handler func(collision.CollisionNotification)) (unsubscribe func())` — each notification carries a `collision.CollisionEvent` and a `collision.EventPhase` (`collision.EventPhaseEnter` or `collision.EventPhaseExit`):
+
+- **Enter** fires once when a pair starts overlapping; **Exit** fires with the previous frame's event data when it stops overlapping.
+- Exits are emitted before enters, each group sorted by `(ObjectA, ObjectB)`.
+- A valid zero-contact readback frame emits exits for every previously overlapping pair.
+- A readback shorter than 16 bytes leaves the previous state untouched (no exits are emitted).
+- Handlers run on the calling goroutine without the physics lock held; the returned unsubscribe is idempotent.
+
+Polling via `TakeCollisionEvents()` is unchanged.
 
 The body-readback flags (`readbackRequested` / `readbackPending`) are `atomic.Bool`, so `RequestReadback` / `ConsumeReadbackRequest` / `ReadbackPending` / `ClearReadbackPending` are goroutine-safe.
 
@@ -583,7 +611,8 @@ The `assets/` directory contains all WGSL compute shader sources and struct defi
 | `compute-momenta.wgsl`      | momenta           | Sum particle forces into body momentum changes        |
 | `rigid-body-integrate.wgsl` | integrate         | Semi-implicit Euler position/quaternion/momentum update  |
 | `bone-particle-update.wgsl` | bone_update     | Update kinematic bone-driven particles                |
-| `physics-sync.wgsl`         | sync              | Copy body transforms to the Animator instance buffer  |
+| `physics-sync.wgsl`         | sync              | Copy body transforms to the simple Animator instance buffer  |
+| `physics-sync-skeletal.wgsl` | sync_skeletal     | Copy body position/quaternion into the skeletal animator `model_data` model matrices (per-axis scale preserved from the destination slot's matrix) |
 
 ---
 

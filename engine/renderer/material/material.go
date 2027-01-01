@@ -62,6 +62,16 @@ type Material interface {
 	//   - float32: the alpha cutoff threshold
 	AlphaCutoff() float32
 
+	// GBufferExcluded reports whether this material is skipped by the G-Buffer
+	// pre-pass. Materials with a non-standard group-2 bind group layout (for
+	// example overlay shaders that bind a uniform instead of surface textures)
+	// must opt out so the fixed G-Buffer pipeline layouts are not bound to an
+	// incompatible bind group.
+	//
+	// Returns:
+	//   - bool: true when the material is excluded from the G-Buffer pass
+	GBufferExcluded() bool
+
 	// SetBaseColor updates the albedo/diffuse RGBA color of the material.
 	// The supplied array is copied, so later mutation of the caller's array
 	// does not affect the material.
@@ -90,6 +100,15 @@ type Material interface {
 	// Parameters:
 	//   - cutoff: the new alpha cutoff threshold
 	SetAlphaCutoff(cutoff float32)
+
+	// SetGBufferExcluded sets whether this material is skipped by the G-Buffer
+	// pre-pass. Overlay materials with a non-standard group-2 bind group layout
+	// must opt out so the fixed G-Buffer pipeline layouts are not bound to an
+	// incompatible bind group.
+	//
+	// Parameters:
+	//   - excluded: true to exclude this material from the G-Buffer pass
+	SetGBufferExcluded(excluded bool)
 
 	// DiffuseTexture retrieves the diffuse/albedo texture data reference, or nil if none is set.
 	//
@@ -214,9 +233,9 @@ type Material interface {
 	ParamsWrites() []bind_group_provider.BufferWrite
 
 	// Snapshot returns a JSON-serializable editor view of this Material.
-	// It exposes scalar surface properties, texture metadata, the pipeline key,
-	// and the typed pipeline configuration; GPU resource references (bind groups)
-	// are excluded.
+	// It exposes scalar surface properties, texture references, the pipeline
+	// key, the typed pipeline configuration, and G-Buffer pass participation;
+	// GPU resource references (bind groups) are excluded.
 	//
 	// Returns:
 	//   - map[string]any: a JSON-ready map of the material's editable fields
@@ -230,6 +249,7 @@ func (m *material) BaseColor() [4]float32                   { return m.baseColor
 func (m *material) Metallic() float32                       { return m.metallic }
 func (m *material) Roughness() float32                      { return m.roughness }
 func (m *material) AlphaCutoff() float32                    { return m.alphaCutoff }
+func (m *material) GBufferExcluded() bool                   { return m.gbufferExcluded }
 func (m *material) DiffuseTexture() *common.ImportedTexture { return m.diffuseTexture }
 func (m *material) NormalTexture() *common.ImportedTexture  { return m.normalTexture }
 func (m *material) PipelineKey() string                     { return m.pipelineKey }
@@ -271,6 +291,10 @@ func (m *material) SetRoughness(roughness float32) {
 
 func (m *material) SetAlphaCutoff(cutoff float32) {
 	m.alphaCutoff = clampUnit(cutoff)
+}
+
+func (m *material) SetGBufferExcluded(excluded bool) {
+	m.gbufferExcluded = excluded
 }
 
 func (m *material) SetDiffuseTexture(tex *common.ImportedTexture) {
@@ -365,6 +389,7 @@ func (m *material) Snapshot() map[string]any {
 		"metallic":                 m.Metallic(),
 		"roughness":                m.Roughness(),
 		"alphaCutoff":              m.AlphaCutoff(),
+		"gbufferExcluded":          m.GBufferExcluded(),
 		"pipelineKey":              m.PipelineKey(),
 		"diffuseTexture":           textureSnapshot(m.DiffuseTexture()),
 		"normalTexture":            textureSnapshot(m.NormalTexture()),

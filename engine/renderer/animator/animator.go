@@ -181,6 +181,16 @@ type Animator interface {
 	//   - flags: the per-instance flag bitmask to upload
 	SetInstanceFlags(index uint32, flags uint32)
 
+	// SetInstanceGPUOwnedTransform marks whether an instance's model matrix is
+	// owned by an external GPU writer (such as the physics sync shader). CPU
+	// model matrix uploads are skipped for GPU-owned instances. No-op on simple
+	// backends.
+	//
+	// Parameters:
+	//   - index: the instance index to update
+	//   - owned: true when an external GPU writer owns the instance transform
+	SetInstanceGPUOwnedTransform(index uint32, owned bool)
+
 	// SetBoneCount allocates the bone slice for the skeleton.
 	// Must be called before SetBone. No-op on simple backends.
 	//
@@ -244,6 +254,20 @@ type Animator interface {
 	//   - instanceIndex: the instance to update
 	//   - time: the playback time in seconds
 	SetAnimationTime(instanceIndex uint32, time float32)
+
+	// BoneWorldMatrix computes the world-space matrix of the given bone for the
+	// given instance from the current CPU animation state without GPU readback.
+	// The matrix is column-major and includes the instance's model transform.
+	// Returns false for non-skeletal backends, invalid indices, or unavailable poses.
+	//
+	// Parameters:
+	//   - instanceIndex: the instance index within the animator
+	//   - boneIndex: the bone index within the skeleton
+	//
+	// Returns:
+	//   - [16]float32: the column-major world-space bone matrix
+	//   - bool: true when the matrix could be resolved
+	BoneWorldMatrix(instanceIndex uint32, boneIndex int32) ([16]float32, bool)
 
 	// SetAnimationSpeed sets the playback speed multiplier for an instance.
 	// No-op on simple backends.
@@ -481,6 +505,12 @@ func (a *animator) SetInstanceFlags(index uint32, flags uint32) {
 	a.backend.SetInstanceFlags(index, flags)
 }
 
+func (a *animator) SetInstanceGPUOwnedTransform(index uint32, owned bool) {
+	if sk, ok := a.backend.(skeletalAnimatorBackend); ok {
+		sk.SetInstanceGPUOwnedTransform(index, owned)
+	}
+}
+
 func (a *animator) Flush(instanceBinding, boneBinding, modelBinding int) uint32 {
 	return a.backend.Flush(instanceBinding, boneBinding, modelBinding)
 }
@@ -518,6 +548,13 @@ func (a *animator) SetAnimationTime(instanceIndex uint32, time float32) {
 	if sk, ok := a.backend.(skeletalAnimatorBackend); ok {
 		sk.SetAnimationTime(instanceIndex, time)
 	}
+}
+
+func (a *animator) BoneWorldMatrix(instanceIndex uint32, boneIndex int32) ([16]float32, bool) {
+	if sk, ok := a.backend.(skeletalAnimatorBackend); ok {
+		return sk.BoneWorldMatrix(instanceIndex, boneIndex)
+	}
+	return [16]float32{}, false
 }
 
 func (a *animator) SetAnimationSpeed(instanceIndex uint32, speed float32) {

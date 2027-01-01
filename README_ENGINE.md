@@ -191,7 +191,7 @@ Scripts are ordinary Go functions matching `command.CommandFunc` (`func(ctx cont
 
 Scripts read and mutate world state through the context's scene, GameObject, and Light interfaces (`ctx.Scene`, `ctx.Scenes`, `scene.Get`, `scene.AddGameObject`, `obj.SetEnabled`, `light.SetIntensity`, ...), and use the existing `Snapshot()` methods on those interfaces for read-only views.
 
-Collision events are polled, not pushed: from a tick callback (`SetTickCallback`, a `func(deltaTime float32)`) reach a scene via `Engine.Scene(key)` / `Scenes()` and poll its physics handler through `Scene.PhysicsHandler().TakeCollisionEvents()` (see `README_PHYSICS.md`). Collision events are opt-in — pass `scene.WithCollisionEvents()` to `NewScene` (disabled by default); without it the scene performs no collision readback and `TakeCollisionEvents()` returns nil. Each `collision.CollisionEvent` (defined in `engine/collision`) carries `ObjectA` / `ObjectB` (GameObject IDs), `Depth`, `Point` (`[3]float32`), and `Normal` (`[3]float32`). The GPU→CPU readback is one frame behind the simulation, so a collision during frame N first appears on the next tick (~1-frame+ latency). Respond by submitting a command asynchronously rather than mutating from the callback:
+Collision events can be polled or pushed: from a tick callback (`SetTickCallback`, a `func(deltaTime float32)`) reach a scene via `Engine.Scene(key)` / `Scenes()` and poll its physics handler through `Scene.PhysicsHandler().TakeCollisionEvents()` (see `README_PHYSICS.md`). Alternatively, register a frame-boundary handler via `Engine.OnCollisionEvent` / `Engine.OnOverlapEvent` (see [Frame-Boundary Collision Events](#frame-boundary-collision-events)). Collision events are opt-in — pass `scene.WithCollisionEvents()` to `NewScene` (disabled by default); without it the scene performs no collision readback and `TakeCollisionEvents()` returns nil. Each `collision.CollisionEvent` (defined in `engine/collision`) carries `ObjectA` / `ObjectB` (GameObject IDs), `Depth`, `Point` (`[3]float32`), and `Normal` (`[3]float32`). The GPU→CPU readback is one frame behind the simulation, so a collision during frame N first appears on the next tick (~1-frame+ latency). Respond by submitting a command asynchronously rather than mutating from the callback:
 
 ```go
 eng.SetTickCallback(func(deltaTime float32) {
@@ -266,6 +266,27 @@ cleanup := lc.OnTransitionTo(lifecycle.LifecycleStateRunning, func() error {
 defer cleanup() // unregisters the hook
 ```
 
+### Frame-Boundary Collision Events
+
+The engine exposes a frame-boundary event registry (`engine/events.go`) that fans physics- and overlap-transition notifications out to handlers that run safely outside per-frame scene work. This is the recommended path for scripts that want to react to collisions without blocking scene/physics prepare:
+
+```go
+func (e Engine) OnCollisionEvent(sceneKey int, handler CollisionEventHandler) (unsubscribe func(), err error)
+func (e Engine) OnOverlapEvent(sceneKey int, handler OverlapEventHandler) (unsubscribe func(), err error)
+
+type CollisionEventHandler func(scene.Scene, collision.CollisionEvent, collision.EventPhase)
+type OverlapEventHandler func(scene.Scene, collision.OverlapEvent, collision.EventPhase)
+```
+
+Behaviour:
+
+- **Frame-boundary dispatch** — handlers run on the render goroutine at the end of a frame after `Present`, outside all scene locks and without the engine event lock held, and only on frames with transitions.
+- **Validation** — registration validates the handler, the scene key (unknown scenes error), and the scene's source handler; it returns an error otherwise.
+- **Shared subscription** — one underlying subscription per (scene key, event kind) is shared by all engine handlers; each registration returns an independent, idempotent unsubscribe.
+- **Scene lifecycle** — `RemoveScene` and `AddScene` replacement drop subscriptions and purge queued notifications; replacing the scene's physics/collision handler rebinds existing registrations at the next dispatch.
+- **Panic isolation** — a panicking handler is recovered and logged without stopping later handlers.
+- **Polling remains available** — `TakeCollisionEvents` / `TakeOverlapEvents` are unchanged for code that prefers to poll.
+
 ### Determinism contract
 
 - **Linear lane** — linear-lane commands apply in submission order.
@@ -289,5 +310,6 @@ Command errors and recovered panics are reported through `queue.WithErrorHandler
 | `engine.go`          | `Engine` interface definition and thin method delegation implementations                                     |
 | `engine_impl.go`     | `engine` unexported struct, goroutine loops (`handleEngine`, `handleRender`), internal helpers |
 | `engine_builder.go`  | `EngineBuilderOption` type, 5 `With*` builder functions, and `NewEngine` constructor                         |
+| `events.go`          | Frame-boundary collision/overlap event registry: `OnCollisionEvent` / `OnOverlapEvent`, handler types, and per-(scene, kind) subscription management |
 | `render_loop_native.go` | Native build only. Frame-request producer and window loop: `startRenderProducer()` launches a `wg.Add(1)`-tracked pump goroutine that paces frame requests to the render consumer (sleeps the remaining `renderFrameLimit` budget before the next request; uncapped it pumps as fast as the consumer renders); `runWindowLoop()` blocks on the platform message loop (`window.ProcessMessages()`) until the window closes. |
 | `render_loop_js.go`     | `GOOS=js` build only. Browser frame-request producer and window loop: `startRenderProducer()` registers a `requestAnimationFrame` callback loop (one non-blocking frame request per browser frame; below the display refresh it defers the next registration via `setTimeout`; if the window is no longer running it signals quit and stops registering); `runWindowLoop()` blocks until the engine quits, then closes the window and releases the retained frame callback, then blocks forever so `Run()` never returns. |

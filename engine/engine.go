@@ -83,6 +83,34 @@ type Engine interface {
 	//   - map[int]scene.Scene: a copy of the scenes map
 	Scenes() map[int]scene.Scene
 
+	// OnCollisionEvent registers a handler for physics contact enter/exit
+	// transitions of the scene registered at sceneKey. Handlers run on the
+	// render goroutine at the end of a frame after Present, outside all scene
+	// locks, and only on frames where a transition occurred. Requires the scene
+	// to be configured with scene.WithCollisionEvents().
+	//
+	// Parameters:
+	//   - sceneKey: the z-index key of the target scene
+	//   - handler: the notification callback
+	//
+	// Returns:
+	//   - func(): idempotent cleanup closure that unregisters the handler
+	//   - error: when the handler is nil, the scene is missing, or it has no physics handler
+	OnCollisionEvent(sceneKey int, handler CollisionEventHandler) (unsubscribe func(), err error)
+
+	// OnOverlapEvent registers a handler for CPU bounding-shape overlap
+	// enter/exit transitions of the scene registered at sceneKey. Handlers run
+	// at the same frame-boundary point as OnCollisionEvent.
+	//
+	// Parameters:
+	//   - sceneKey: the z-index key of the target scene
+	//   - handler: the notification callback
+	//
+	// Returns:
+	//   - func(): idempotent cleanup closure that unregisters the handler
+	//   - error: when the handler is nil, the scene is missing, or it has no collision handler
+	OnOverlapEvent(sceneKey int, handler OverlapEventHandler) (unsubscribe func(), err error)
+
 	// Run starts the main engine loop and blocks until the engine quits.
 	// Blocking behavior is build-specific: native builds run the window message
 	// loop, while GOOS=js builds wait on the quit channel and then keep the
@@ -151,9 +179,14 @@ func (e *engine) CommandQueue() queue.Queue[command.Command] { return e.cmdQueue
 func (e *engine) AddScene(key int, s scene.Scene) {
 	addScene := func(_ context.Context) error {
 		e.sceneMu.Lock()
+		prev := e.scenes[key]
 		e.scenes[key] = s
 		e.cmdCtx.SetScenes(e.scenes)
 		e.sceneMu.Unlock()
+
+		if prev != nil && prev != s {
+			e.dropSceneEventSubscriptions(key)
+		}
 
 		e.startSceneLifecycle(s)
 		return nil
@@ -187,6 +220,8 @@ func (e *engine) RemoveScene(key int) {
 		}
 		e.cmdCtx.SetScenes(e.scenes)
 		e.sceneMu.Unlock()
+
+		e.dropSceneEventSubscriptions(key)
 
 		return nil
 	}

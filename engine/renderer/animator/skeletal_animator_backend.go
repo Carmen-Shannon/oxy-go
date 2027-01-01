@@ -23,6 +23,13 @@ type skeletalInstanceState struct {
 	blendDuration, blendElapsed float32
 }
 
+// GPU-owned model states for gpuOwnedModel entries.
+const (
+	gpuModelCPUOwned     uint8 = 0 // normal CPU-updated instance
+	gpuModelOwnedInitial uint8 = 1 // GPU-owned, initial CPU upload still pending
+	gpuModelOwned        uint8 = 2 // GPU-owned, CPU uploads skipped
+)
+
 // skeletalAnimatorBackendImpl is the concrete implementation of the skeletal animator backend.
 // It manages bone data, animation clips, per-instance playback state, and GPU buffer staging
 // for the skeletal animation compute shader.
@@ -65,6 +72,18 @@ type skeletalAnimatorBackendImpl struct {
 	instanceRotSpeedData [][3]float32
 	instanceRotEulerData [][3]float32
 
+	// gpuOwnedModel tracks GPU ownership of each instance's model matrix using the
+	// gpuModel* state constants defined above.
+	gpuOwnedModel []uint8
+
+	// gpuOwnedSeedRemaining counts how many remaining Flush uploads must carry an
+	// instance's seeded CPU model matrix before it is promoted from
+	// gpuModelOwnedInitial to gpuModelOwned. A GPU-owned instance must be seeded in
+	// both in-flight frame slot buffers (2 consecutive flushes) before CPU uploads
+	// are skipped, independent of when other instances of the same animator are
+	// marked dirty.
+	gpuOwnedSeedRemaining []uint8
+
 	// Reusable staging buffers to avoid per-frame heap allocations.
 	// wgpu's queue.WriteBuffer copies data internally before returning,
 	// so a single buffer reused every frame is safe.
@@ -96,6 +115,15 @@ type skeletalAnimatorBackend interface {
 	//   - index: the instance index to update
 	//   - flags: the per-instance flag bitmask to upload
 	SetInstanceFlags(index uint32, flags uint32)
+
+	// SetInstanceGPUOwnedTransform marks whether an instance's model matrix is
+	// owned by an external GPU writer (such as the physics sync shader). CPU
+	// model matrix uploads are skipped for GPU-owned instances.
+	//
+	// Parameters:
+	//   - index: the instance index to update
+	//   - owned: true when an external GPU writer owns the instance transform
+	SetInstanceGPUOwnedTransform(index uint32, owned bool)
 
 	// BoneCount returns the number of bones in the skeleton. This is used to determine the size of the bone buffer and should be set before adding bone data.
 	//
@@ -166,6 +194,19 @@ type skeletalAnimatorBackend interface {
 	//   - time: the playback time in seconds
 	SetAnimationTime(instanceIndex uint32, time float32)
 
+	// BoneWorldMatrix computes the world-space matrix of the given bone for the
+	// given instance from the current CPU playback state without GPU readback.
+	// The matrix is column-major and includes the instance's model transform.
+	//
+	// Parameters:
+	//   - instanceIndex: the instance index within the backend
+	//   - boneIndex: the bone index within the skeleton
+	//
+	// Returns:
+	//   - [16]float32: the column-major world-space bone matrix
+	//   - bool: true when the matrix could be resolved
+	BoneWorldMatrix(instanceIndex uint32, boneIndex int32) ([16]float32, bool)
+
 	// SetAnimationSpeed sets the playback speed multiplier for an instance.
 	//
 	// Parameters:
@@ -216,6 +257,8 @@ func newSkeletalAnimatorBackend() AnimatorBackend {
 	s.perFrameSlice = make([]GPUAnimationGlobals, 1)
 	s.instanceRotSpeedData = make([][3]float32, s.maxInstances)
 	s.instanceRotEulerData = make([][3]float32, s.maxInstances)
+	s.gpuOwnedModel = make([]uint8, s.maxInstances)
+	s.gpuOwnedSeedRemaining = make([]uint8, s.maxInstances)
 
 	// Initialize instance model matrices to identity
 	s.instanceModelData = make([]float32, s.maxInstances*16)
@@ -292,6 +335,18 @@ func (s *skeletalAnimatorBackendImpl) RemoveInstance(index uint32) (uint32, bool
 		s.instanceRotSpeedData[index] = s.instanceRotSpeedData[last]
 		s.instanceRotEulerData[index] = s.instanceRotEulerData[last]
 
+		// Copy last instance GPU-owned transform tracking. A GPU-owned instance
+		// swapped into slot index must be re-seeded as gpuModelOwnedInitial with
+		// its per-instance seed counter reset so both in-flight slot buffers are
+		// seeded before the entry is promoted to gpuModelOwned and skipped.
+		if s.gpuOwnedModel[last] == gpuModelCPUOwned {
+			s.gpuOwnedModel[index] = gpuModelCPUOwned
+			s.gpuOwnedSeedRemaining[index] = 0
+		} else {
+			s.gpuOwnedModel[index] = gpuModelOwnedInitial
+			s.gpuOwnedSeedRemaining[index] = 2
+		}
+
 		// Mark the swapped slot dirty for instance data
 		if !s.dirty {
 			s.dirtyStart = index
@@ -329,6 +384,8 @@ func (s *skeletalAnimatorBackendImpl) RemoveInstance(index uint32) (uint32, bool
 	common.Identity(s.instanceModelData[last*16 : (last+1)*16])
 	s.instanceRotSpeedData[last] = [3]float32{}
 	s.instanceRotEulerData[last] = [3]float32{}
+	s.gpuOwnedModel[last] = gpuModelCPUOwned
+	s.gpuOwnedSeedRemaining[last] = 0
 	s.instanceCount--
 
 	return last, swapped
@@ -386,6 +443,8 @@ func (s *skeletalAnimatorBackendImpl) SetMaxInstances(maxInstances uint32) {
 	s.instanceStateData = make([]skeletalInstanceState, s.maxInstances)
 	s.instanceRotSpeedData = make([][3]float32, s.maxInstances)
 	s.instanceRotEulerData = make([][3]float32, s.maxInstances)
+	s.gpuOwnedModel = make([]uint8, s.maxInstances)
+	s.gpuOwnedSeedRemaining = make([]uint8, s.maxInstances)
 	s.instanceCount = 0
 	s.dirty = false
 	s.dirtyStart = 0
@@ -456,18 +515,51 @@ func (s *skeletalAnimatorBackendImpl) Flush(instanceBinding, boneBinding, modelB
 	}
 
 	if s.modelDirty {
-		startBytes := uint64(s.modelDirtyStart) * 64
-		dirtySlice := s.instanceModelData[s.modelDirtyStart*16 : s.modelDirtyEnd*16]
-		raw := common.SliceToBytes(dirtySlice)
-		buf := s.stagingModel[:len(raw)]
-		copy(buf, raw)
+		// Upload only the contiguous non-GPU-owned sub-ranges of the dirty span.
+		// GPU-owned instances (state gpuModelOwned) have their model matrices
+		// written by the physics sync shader, so re-uploading the stale CPU matrix
+		// would clobber the synced transform for two frames. Instances in state
+		// gpuModelOwnedInitial still receive CPU uploads until their per-instance
+		// seed counter is exhausted, so the GPU model buffer never observes a
+		// zero-initialised model matrix.
+		for start := s.modelDirtyStart; start < s.modelDirtyEnd; {
+			if s.gpuOwnedModel[start] == gpuModelOwned {
+				start++
+				continue
+			}
+			end := start + 1
+			for end < s.modelDirtyEnd && s.gpuOwnedModel[end] != gpuModelOwned {
+				end++
+			}
+			startBytes := uint64(start) * 64
+			raw := common.SliceToBytes(s.instanceModelData[start*16 : end*16])
+			buf := s.stagingModel[start*64 : end*64]
+			copy(buf, raw)
 
-		s.stagedWriteData = append(s.stagedWriteData, bind_group_provider.BufferWrite{
-			Provider: s.computeProvider,
-			Binding:  modelBinding,
-			Offset:   startBytes,
-			Data:     buf,
-		})
+			s.stagedWriteData = append(s.stagedWriteData, bind_group_provider.BufferWrite{
+				Provider: s.computeProvider,
+				Binding:  modelBinding,
+				Offset:   startBytes,
+				Data:     buf,
+			})
+
+			// Decrement the per-instance seed counter for every GPU-owned entry
+			// that just received a CPU upload. Once an entry's counter reaches
+			// zero it is promoted to gpuModelOwned and subsequent flushes skip it,
+			// independent of when other instances of the same animator are marked
+			// dirty.
+			for i := start; i < end; i++ {
+				if s.gpuOwnedModel[i] == gpuModelOwnedInitial {
+					if s.gpuOwnedSeedRemaining[i] > 0 {
+						s.gpuOwnedSeedRemaining[i]--
+					}
+					if s.gpuOwnedSeedRemaining[i] == 0 {
+						s.gpuOwnedModel[i] = gpuModelOwned
+					}
+				}
+			}
+			start = end
+		}
 
 		s.modelFlushRemaining--
 		if s.modelFlushRemaining <= 0 {
@@ -848,6 +940,8 @@ func (s *skeletalAnimatorBackendImpl) Release() {
 	s.stagingIndirectRst = nil
 	s.instanceRotSpeedData = nil
 	s.instanceRotEulerData = nil
+	s.gpuOwnedModel = nil
+	s.gpuOwnedSeedRemaining = nil
 }
 
 func (s *skeletalAnimatorBackendImpl) SetInstanceTransform(index uint32, posXYZ, scaleXYZ [3]float32) {
@@ -930,6 +1024,23 @@ func (s *skeletalAnimatorBackendImpl) SetInstanceFlags(index uint32, flags uint3
 	}
 }
 
+func (s *skeletalAnimatorBackendImpl) SetInstanceGPUOwnedTransform(index uint32, owned bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if index >= s.maxInstances {
+		return
+	}
+	if owned {
+		if s.gpuOwnedModel[index] == gpuModelCPUOwned {
+			s.gpuOwnedModel[index] = gpuModelOwnedInitial
+			s.gpuOwnedSeedRemaining[index] = 2
+		}
+	} else {
+		s.gpuOwnedModel[index] = gpuModelCPUOwned
+		s.gpuOwnedSeedRemaining[index] = 0
+	}
+}
+
 func (s *skeletalAnimatorBackendImpl) InstanceTransform(index uint32) (pos, scale [3]float32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -978,6 +1089,25 @@ func (s *skeletalAnimatorBackendImpl) Grow(newMax uint32) {
 	newRotEuler := make([][3]float32, newMax)
 	copy(newRotEuler, s.instanceRotEulerData[:s.instanceCount])
 	s.instanceRotEulerData = newRotEuler
+
+	// Grow GPU-owned transform tracking; new slots default to CPU-owned. Existing
+	// GPU-owned entries are demoted back to gpuModelOwnedInitial and their
+	// per-instance seed counters are reset so the rebuilt (zeroed) buffers are
+	// re-seeded for both in-flight slots before subsequent flushes skip them
+	// again.
+	newGPUOwned := make([]uint8, newMax)
+	copy(newGPUOwned, s.gpuOwnedModel[:s.instanceCount])
+	newGPUOwnedSeed := make([]uint8, newMax)
+	for i := uint32(0); i < s.instanceCount; i++ {
+		if newGPUOwned[i] == gpuModelOwned {
+			newGPUOwned[i] = gpuModelOwnedInitial
+		}
+		if newGPUOwned[i] == gpuModelOwnedInitial {
+			newGPUOwnedSeed[i] = 2
+		}
+	}
+	s.gpuOwnedModel = newGPUOwned
+	s.gpuOwnedSeedRemaining = newGPUOwnedSeed
 
 	s.maxInstances = newMax
 

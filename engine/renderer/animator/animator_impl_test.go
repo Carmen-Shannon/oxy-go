@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	model_mocks "github.com/Carmen-Shannon/oxy-go/engine/model/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
@@ -1495,6 +1496,256 @@ func (suite *animatorImplTest) TestSkeletalGrowNoOp() {
 		suite.skeletal.Grow(currentMax)
 		suite.Equal(currentMax, b.maxInstances)
 		suite.False(b.needsRebuild)
+	})
+}
+
+func (suite *animatorImplTest) TestSetInstanceGPUOwnedTransform() {
+	suite.Run("should be a no-op on the simple backend", func() {
+		suite.NotPanics(func() {
+			suite.simple.SetInstanceGPUOwnedTransform(0, true)
+			suite.simple.SetInstanceGPUOwnedTransform(0, false)
+		})
+		writes := suite.simple.StagedWriteData()
+		suite.Empty(writes)
+	})
+	suite.Run("should promote a cpu-owned instance to gpuModelOwnedInitial on the skeletal backend", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.SetInstanceGPUOwnedTransform(0, true)
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+	})
+	suite.Run("should be idempotent for an already owned skeletal instance", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.SetInstanceGPUOwnedTransform(1, true)
+		b.gpuOwnedModel[1] = gpuModelOwned
+		suite.skeletal.SetInstanceGPUOwnedTransform(1, true)
+		suite.Equal(gpuModelOwned, b.gpuOwnedModel[1])
+	})
+	suite.Run("should clear ownership back to cpu-owned on the skeletal backend", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.SetInstanceGPUOwnedTransform(0, true)
+		suite.skeletal.SetInstanceGPUOwnedTransform(0, false)
+		suite.Equal(gpuModelCPUOwned, b.gpuOwnedModel[0])
+	})
+	suite.Run("should ignore an out of range index on the skeletal backend", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.NotPanics(func() {
+			suite.skeletal.SetInstanceGPUOwnedTransform(b.maxInstances, true)
+		})
+		suite.Equal(gpuModelCPUOwned, b.gpuOwnedModel[b.maxInstances-1])
+	})
+}
+
+func (suite *animatorImplTest) TestSkeletalGPUOwnedModelInitialUpload() {
+	suite.Run("should seed a gpu-owned instance once across the two-pass cycle and then skip it", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance()
+		suite.skeletal.SetInstanceTransform(0, [3]float32{1, 2, 3}, [3]float32{1, 1, 1})
+		suite.skeletal.SetInstanceGPUOwnedTransform(0, true)
+		suite.skeletal.StagedWriteData()
+
+		suite.skeletal.Flush(0, 1, 2)
+		writes := suite.skeletal.StagedWriteData()
+		suite.NotEmpty(writes)
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.Equal(gpuModelOwned, b.gpuOwnedModel[0])
+		suite.False(b.modelDirty)
+
+		suite.skeletal.SetInstanceTransform(0, [3]float32{4, 5, 6}, [3]float32{1, 1, 1})
+		suite.skeletal.StagedWriteData()
+		suite.skeletal.Flush(0, 1, 2)
+		writes = suite.skeletal.StagedWriteData()
+		suite.Empty(writes)
+	})
+}
+
+func (suite *animatorImplTest) TestSkeletalGPUOwnedModelFlushMixedDirtyWindow() {
+	suite.Run("should stage disjoint sub-range writes around a gpu-owned instance", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance() // 0
+		suite.skeletal.AddInstance() // 1
+		suite.skeletal.AddInstance() // 2
+		suite.skeletal.SetInstanceTransform(0, [3]float32{1, 0, 0}, [3]float32{1, 1, 1})
+		suite.skeletal.SetInstanceTransform(1, [3]float32{2, 0, 0}, [3]float32{1, 1, 1})
+		suite.skeletal.SetInstanceTransform(2, [3]float32{3, 0, 0}, [3]float32{1, 1, 1})
+		b.gpuOwnedModel[1] = gpuModelOwned
+		suite.skeletal.StagedWriteData()
+
+		suite.skeletal.Flush(0, 1, 2)
+		writes := suite.skeletal.StagedWriteData()
+		suite.Len(writes, 2)
+		suite.Equal(uint64(0), writes[0].Offset)
+		suite.Equal(2, writes[0].Binding)
+		suite.Len(writes[0].Data, 64)
+		suite.Equal(uint64(128), writes[1].Offset)
+		suite.Equal(2, writes[1].Binding)
+		suite.Len(writes[1].Data, 64)
+	})
+}
+
+func (suite *animatorImplTest) TestSkeletalGrowDemotesGPUOwnedModel() {
+	suite.Run("should demote gpu-owned entries to gpuModelOwnedInitial after Grow", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance()
+		suite.skeletal.AddInstance()
+		b.gpuOwnedModel[0] = gpuModelOwned
+		b.gpuOwnedModel[1] = gpuModelOwnedInitial
+
+		suite.skeletal.Grow(1000)
+
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[1])
+		suite.Equal(gpuModelCPUOwned, b.gpuOwnedModel[2])
+	})
+}
+
+func (suite *animatorImplTest) TestSkeletalRemoveInstanceGPUOwnedSwap() {
+	suite.Run("should re-seed the destination slot when a gpu-owned instance is swapped in", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance() // 0
+		suite.skeletal.AddInstance() // 1
+		suite.skeletal.AddInstance() // 2
+		b.gpuOwnedModel[2] = gpuModelOwned
+
+		suite.skeletal.RemoveInstance(0)
+
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+		suite.Equal(gpuModelCPUOwned, b.gpuOwnedModel[2])
+		suite.Equal(uint32(2), suite.skeletal.InstanceCount())
+	})
+	suite.Run("should copy cpu-owned state when a cpu-owned instance is swapped in", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance() // 0
+		suite.skeletal.AddInstance() // 1
+		suite.skeletal.AddInstance() // 2
+		b.gpuOwnedModel[1] = gpuModelOwned
+
+		suite.skeletal.RemoveInstance(1)
+
+		suite.Equal(gpuModelCPUOwned, b.gpuOwnedModel[1])
+		suite.Equal(gpuModelCPUOwned, b.gpuOwnedModel[2])
+		suite.Equal(uint32(2), suite.skeletal.InstanceCount())
+	})
+}
+
+func (suite *animatorImplTest) TestLifecycle() {
+	suite.Run("should return a registered lifecycle for both backends", func() {
+		suite.NotNil(suite.simple.Lifecycle())
+		suite.Equal(lifecycle.LifecycleStateRegistered, suite.simple.Lifecycle().State())
+		suite.NotNil(suite.skeletal.Lifecycle())
+		suite.Equal(lifecycle.LifecycleStateRegistered, suite.skeletal.Lifecycle().State())
+	})
+}
+
+func (suite *animatorImplTest) TestSkeletalGPUOwnedSeedPromotionPerInstance() {
+	suite.Run("should stop uploading a promoted gpu-owned instance even when another instance is re-dirtied every frame", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance() // instance A
+		suite.skeletal.AddInstance() // instance B
+		suite.skeletal.SetInstanceTransform(0, [3]float32{1, 0, 0}, [3]float32{1, 1, 1})
+		suite.skeletal.SetInstanceGPUOwnedTransform(0, true)
+		suite.skeletal.SetInstanceTransform(1, [3]float32{2, 0, 0}, [3]float32{1, 1, 1})
+		suite.skeletal.StagedWriteData()
+
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+
+		suite.skeletal.SetInstanceTransform(1, [3]float32{3, 0, 0}, [3]float32{1, 1, 1})
+		suite.skeletal.StagedWriteData()
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.Equal(gpuModelOwned, b.gpuOwnedModel[0])
+
+		suite.skeletal.SetInstanceTransform(1, [3]float32{4, 0, 0}, [3]float32{1, 1, 1})
+		suite.skeletal.StagedWriteData()
+		suite.skeletal.Flush(0, 1, 2)
+		writes := suite.skeletal.StagedWriteData()
+
+		suite.Len(writes, 1)
+		suite.Equal(uint64(64), writes[0].Offset)
+		suite.Equal(2, writes[0].Binding)
+		suite.Len(writes[0].Data, 64)
+	})
+}
+
+func (suite *animatorImplTest) TestSkeletalGPUOwnedTransformReset() {
+	suite.Run("should resume uploading the model matrix after ownership is cleared", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance()
+		suite.skeletal.SetInstanceTransform(0, [3]float32{1, 0, 0}, [3]float32{1, 1, 1})
+		suite.skeletal.SetInstanceGPUOwnedTransform(0, true)
+		suite.skeletal.StagedWriteData()
+
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.Equal(gpuModelOwned, b.gpuOwnedModel[0])
+
+		suite.skeletal.SetInstanceGPUOwnedTransform(0, false)
+		suite.Equal(gpuModelCPUOwned, b.gpuOwnedModel[0])
+		suite.Equal(uint8(0), b.gpuOwnedSeedRemaining[0])
+
+		suite.skeletal.SetInstanceTransform(0, [3]float32{2, 0, 0}, [3]float32{1, 1, 1})
+		suite.skeletal.StagedWriteData()
+		suite.skeletal.Flush(0, 1, 2)
+		writes := suite.skeletal.StagedWriteData()
+
+		suite.NotEmpty(writes)
+		suite.Equal(uint64(0), writes[0].Offset)
+		suite.Equal(2, writes[0].Binding)
+	})
+}
+
+func (suite *animatorImplTest) TestSkeletalGrowReseedsGPUOwnedModel() {
+	suite.Run("should re-seed demoted entries and upload them twice before skipping", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance()
+		b.gpuOwnedModel[0] = gpuModelOwned
+
+		suite.skeletal.Grow(1000)
+
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+		suite.Equal(uint8(2), b.gpuOwnedSeedRemaining[0])
+
+		suite.skeletal.ClearNeedsRebuild()
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+		suite.Equal(uint8(1), b.gpuOwnedSeedRemaining[0])
+
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.Equal(gpuModelOwned, b.gpuOwnedModel[0])
+	})
+}
+
+func (suite *animatorImplTest) TestSkeletalRemoveInstanceReseedsGPUOwnedSwap() {
+	suite.Run("should re-seed a swapped-in gpu-owned instance and upload it twice before skipping", func() {
+		b := suite.skeletal.(*animator).backend.(*skeletalAnimatorBackendImpl)
+		suite.skeletal.AddInstance() // 0
+		suite.skeletal.AddInstance() // 1
+		suite.skeletal.AddInstance() // 2
+		b.gpuOwnedModel[2] = gpuModelOwned
+
+		suite.skeletal.RemoveInstance(0)
+
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+		suite.Equal(uint8(2), b.gpuOwnedSeedRemaining[0])
+		suite.Equal(gpuModelCPUOwned, b.gpuOwnedModel[2])
+		suite.Equal(uint8(0), b.gpuOwnedSeedRemaining[2])
+
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.Equal(gpuModelOwnedInitial, b.gpuOwnedModel[0])
+		suite.Equal(uint8(1), b.gpuOwnedSeedRemaining[0])
+
+		suite.skeletal.Flush(0, 1, 2)
+		suite.skeletal.StagedWriteData()
+		suite.Equal(gpuModelOwned, b.gpuOwnedModel[0])
 	})
 }
 

@@ -15,6 +15,7 @@ type material struct {
 	metallic                 float32
 	roughness                float32
 	alphaCutoff              float32
+	gbufferExcluded          bool
 	diffuseTexture           *common.ImportedTexture
 	normalTexture            *common.ImportedTexture
 	metallicRoughnessTexture *common.ImportedTexture

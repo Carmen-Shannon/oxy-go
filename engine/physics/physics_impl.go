@@ -16,6 +16,17 @@ import (
 // events are dropped to keep memory usage bounded.
 const defaultCollisionEventBufferSize = 1024
 
+// collisionPairKey is the normalized (min, max) object-ID pair identifying a
+// colliding pair across readback frames.
+type collisionPairKey struct {
+	a, b uint64
+}
+
+// collisionHandler is a registered edge-triggered collision event subscriber.
+type collisionHandler struct {
+	fn func(collision.CollisionNotification)
+}
+
 // physicsImpl is the implementation of the Physics interface. It manages GPU-side
 // rigid body simulation state including body/particle registration, fixed-timestep
 // accumulation, staged buffer writes, and asynchronous GPU readback.
@@ -55,6 +66,11 @@ type physicsImpl struct {
 	meshColliderTriCounts  []uint32
 	meshColliderNodeCounts []uint32
 
+	// meshColliderOwners holds the owning body slot index per registered mesh
+	// collider ID, or -1 once the owning body has been removed and the
+	// collider deactivated.
+	meshColliderOwners []int
+
 	gravity [3]float32
 
 	boundaryPlanes  [6][4]float32
@@ -73,6 +89,9 @@ type physicsImpl struct {
 
 	collisionMu       sync.Mutex
 	pendingCollisions []collision.CollisionEvent
+
+	collisionHandlers []*collisionHandler
+	prevCollisions    map[collisionPairKey]collision.CollisionEvent
 
 	lc lifecycle.Lifecycle
 }

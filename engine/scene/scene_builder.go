@@ -11,6 +11,7 @@ import (
 
 	"github.com/Carmen-Shannon/oxy-go/engine/camera"
 	"github.com/Carmen-Shannon/oxy-go/engine/collision"
+	"github.com/Carmen-Shannon/oxy-go/engine/debugdraw"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
@@ -219,6 +220,22 @@ func WithCollisionHandler(handler collision.Collision) SceneBuilderOption {
 	}
 }
 
+// WithDebugDraw attaches a debug drawer to the scene. While the drawer is
+// enabled, the scene feeds it the collision handler's resolved bounding
+// shapes each frame and renders them as wireframes in the geometry pass.
+// Passing nil leaves the scene without a debug drawer.
+//
+// Parameters:
+//   - dd: the debug drawer to attach (may be nil)
+//
+// Returns:
+//   - SceneBuilderOption: option function to apply
+func WithDebugDraw(dd debugdraw.DebugDraw) SceneBuilderOption {
+	return func(s *scene) {
+		s.debugDraw = dd
+	}
+}
+
 // WithCollisionEvents enables per-frame collision-event readback from the
 // physics contact buffer into CollisionEvents. Disabled by default so scenes
 // that never drain collision events avoid the full-buffer copy and GPU map.
@@ -394,6 +411,7 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 		ssrHandler:               ssr.NewHandler(),
 		taaHandler:               taa.NewHandler(),
 		physicsSyncGroup:         make(map[int]bind_group_provider.BindGroupProvider),
+		physicsSyncPipeline:      make(map[int]string),
 		physicsAnimBinding:       -1,
 		lodLevelCache:            make(map[animator.Animator]int),
 		lodShadowBias:            1,
@@ -428,12 +446,15 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 			break
 		}
 	}
+	cameraGroupDesc := cameraVertShader.BindGroupLayoutDescriptor(cameraGroup)
+	s.cameraGroupIndex = cameraGroup
+	s.cameraGroupDesc = cameraGroupDesc
 	if bgp := cam.BindGroupProvider(); bgp != nil {
-		if err := r.InitBindGroup(bgp, cameraVertShader.BindGroupLayoutDescriptor(cameraGroup), nil, nil); err != nil {
+		if err := r.InitBindGroup(bgp, cameraGroupDesc, nil, nil); err != nil {
 			panic(fmt.Sprintf("scene: failed to init camera bind group: %v", err))
 		}
 		bgp.SetSlot(1)
-		if err := r.InitBindGroup(bgp, cameraVertShader.BindGroupLayoutDescriptor(cameraGroup), nil, nil); err != nil {
+		if err := r.InitBindGroup(bgp, cameraGroupDesc, nil, nil); err != nil {
 			panic(fmt.Sprintf("scene: failed to init camera bind group slot 1: %v", err))
 		}
 		bgp.SetSlot(0)

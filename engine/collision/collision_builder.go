@@ -28,8 +28,10 @@ func WithShapeType(shape ShapeType) BoundingShapeOption {
 	}
 }
 
-// WithPosition sets the bounding shape's local position. Ignored for shapes
-// bound to an object via WithGameObject.
+// WithPosition sets the bounding shape's local position. For unbound shapes
+// this is the world-space position. For shapes bound to an object via
+// WithGameObject it is a local offset composed with the bound object's
+// transform, and with the bone frame when WithBone is set.
 //
 // Parameters:
 //   - x: the position X component
@@ -45,8 +47,10 @@ func WithPosition(x, y, z float32) BoundingShapeOption {
 }
 
 // WithRotation sets the bounding shape's local Euler rotation in radians, using
-// the same Y*X*Z convention as common.BuildModelMatrix. Ignored for shapes
-// bound to an object via WithGameObject.
+// the same Y*X*Z convention as common.BuildModelMatrix. For unbound shapes
+// this is the world-space rotation. For shapes bound to an object via
+// WithGameObject it is a local rotation composed with the bound object's
+// transform, and with the bone frame when WithBone is set.
 //
 // Parameters:
 //   - rx: the rotation X component in radians
@@ -105,6 +109,8 @@ func WithTag(tag string) BoundingShapeOption {
 
 // WithGameObject binds the bounding shape to an object, making the shape follow
 // that object's transform each frame. A value of 0 leaves the shape unbound.
+// When bound, Position and Rotation are a local offset/rotation composed with
+// the bound object's transform; with WithBone they compose in the bone frame.
 //
 // Parameters:
 //   - id: the object ID to bind the shape to
@@ -114,6 +120,21 @@ func WithTag(tag string) BoundingShapeOption {
 func WithGameObject(id uint64) BoundingShapeOption {
 	return func(v *boundingShapeState) {
 		v.GameObjectID = id
+	}
+}
+
+// WithBone attaches the bounding shape to a bone index on the bound object's
+// skinned model. Position and Rotation become local to the bone frame.
+// Requires WithGameObject. A negative value clears bone attachment.
+//
+// Parameters:
+//   - boneIndex: the bone index on the object's skinned model
+//
+// Returns:
+//   - BoundingShapeOption: a function that applies the bone option to a boundingShapeState
+func WithBone(boneIndex int32) BoundingShapeOption {
+	return func(v *boundingShapeState) {
+		v.BoneIndex = boneIndex
 	}
 }
 

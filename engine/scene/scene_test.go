@@ -296,7 +296,7 @@ func (suite *sceneTest) TestPrepareComputeCollisionHandler() {
 		r.EXPECT().SetInjections(mock.Anything).Return().Maybe()
 		r.EXPECT().CreateHiZTextures(mock.Anything, mock.Anything).Return(nil, nil, nil, nil, 0).Maybe()
 		handler := collision_mocks.NewMockCollision(suite.T())
-		handler.EXPECT().Prepare(mock.Anything).Return().Once()
+		handler.EXPECT().Prepare(mock.Anything, mock.Anything).Return().Once()
 		s := scene.NewScene("collision-prepare-test", cam, r, scene.WithCollisionHandler(handler))
 		suite.NotPanics(func() {
 			s.PrepareCompute(0.016)

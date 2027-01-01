@@ -99,15 +99,16 @@ func WithRenderFrameLimit(fps float64) EngineBuilderOption {
 //   - Engine: the newly created engine
 func NewEngine(options ...EngineBuilderOption) Engine {
 	e := &engine{
-		tickRateChannel: make(chan time.Duration, 1),
-		resizeEvents:    make(chan [2]int, 1),
-		frameRequestCh:  make(chan struct{}),
-		quitChannel:     make(chan struct{}),
-		scenes:          make(map[int]scene.Scene),
-		wg:              sync.WaitGroup{},
-		profiler:        profiler.NewProfiler(),
-		cmdCtx:          context.NewContext(),
-		cmdQueue:        queue.NewQueue[command.Command](),
+		tickRateChannel:    make(chan time.Duration, 1),
+		resizeEvents:       make(chan [2]int, 1),
+		frameRequestCh:     make(chan struct{}),
+		quitChannel:        make(chan struct{}),
+		scenes:             make(map[int]scene.Scene),
+		wg:                 sync.WaitGroup{},
+		profiler:           profiler.NewProfiler(),
+		cmdCtx:             context.NewContext(),
+		cmdQueue:           queue.NewQueue[command.Command](),
+		eventSubscriptions: make(map[int]*sceneEventSubscription),
 	}
 	e.engineTickRate.Store(int64(time.Second / 60))
 	for _, opt := range options {

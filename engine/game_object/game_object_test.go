@@ -69,6 +69,19 @@ func (suite *gameObjectTest) TestSetID() {
 	})
 }
 
+func (suite *gameObjectTest) TestName() {
+	suite.Run("should return the object name", func() {
+		suite.Equal("", suite.obj.Name())
+	})
+}
+
+func (suite *gameObjectTest) TestSetName() {
+	suite.Run("should update the object name", func() {
+		suite.obj.SetName("player")
+		suite.Equal("player", suite.obj.Name())
+	})
+}
+
 func (suite *gameObjectTest) TestEnabled() {
 	suite.Run("should return whether the object is enabled", func() {
 		suite.Equal(false, suite.obj.Enabled())

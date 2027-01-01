@@ -48,6 +48,10 @@ type engine struct {
 	scenes map[int]scene.Scene
 
 	renderFrameLimit atomic.Int64
+
+	eventMu            sync.Mutex
+	eventSubscriptions map[int]*sceneEventSubscription
+	pendingEvents      []sceneEventNotification
 }
 
 // signalQuit closes the quit channel to signal all goroutines to exit.
@@ -459,6 +463,8 @@ func (e *engine) renderFrame(dt float32) {
 			}
 		}
 	}
+
+	e.dispatchSceneEvents()
 
 	if e.profilingEnabled.Load() && e.profiler != nil {
 		e.profiler.Tick()

@@ -379,6 +379,13 @@ func (suite *commonTest) TestScale3() {
 	})
 }
 
+func (suite *commonTest) TestNegate3() {
+	suite.Run("should negate each component", func() {
+		result := Negate3([3]float32{1, -2, 3})
+		suite.Equal([3]float32{-1, 2, -3}, result)
+	})
+}
+
 func (suite *commonTest) TestDot3() {
 	suite.Run("should compute the dot product", func() {
 		result := Dot3([3]float32{1, 2, 3}, [3]float32{4, 5, 6})
@@ -484,6 +491,22 @@ func (suite *commonTest) TestMat3ToQuat() {
 		suite.InDelta(float32(0), q[0], 1e-6)
 		suite.InDelta(float32(1), q[1], 1e-6)
 		suite.InDelta(float32(0), q[2], 1e-6)
+		suite.InDelta(float32(0), q[3], 1e-6)
+	})
+
+	suite.Run("should map a 180 degree rotation around X to the expected quaternion", func() {
+		q := Mat3ToQuat([9]float32{1, 0, 0, 0, -1, 0, 0, 0, -1})
+		suite.InDelta(float32(1), q[0], 1e-6)
+		suite.InDelta(float32(0), q[1], 1e-6)
+		suite.InDelta(float32(0), q[2], 1e-6)
+		suite.InDelta(float32(0), q[3], 1e-6)
+	})
+
+	suite.Run("should map a 180 degree rotation around Z to the expected quaternion", func() {
+		q := Mat3ToQuat([9]float32{-1, 0, 0, 0, -1, 0, 0, 0, 1})
+		suite.InDelta(float32(0), q[0], 1e-6)
+		suite.InDelta(float32(0), q[1], 1e-6)
+		suite.InDelta(float32(1), q[2], 1e-6)
 		suite.InDelta(float32(0), q[3], 1e-6)
 	})
 }
@@ -658,5 +681,17 @@ func (suite *commonTest) TestUtils() {
 	suite.Run("should return the zero value if all values are zero", func() {
 		result := Coalesce(0, 0, 0)
 		suite.Equal(0, result)
+	})
+
+	suite.Run("should return a pointer to an int value", func() {
+		p := ToPtr(42)
+		suite.NotNil(p)
+		suite.Equal(42, *p)
+	})
+
+	suite.Run("should return a pointer to a string value", func() {
+		p := ToPtr("hello")
+		suite.NotNil(p)
+		suite.Equal("hello", *p)
 	})
 }

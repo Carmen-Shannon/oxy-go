@@ -21,6 +21,7 @@ import (
 	camera_mocks "github.com/Carmen-Shannon/oxy-go/engine/camera/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	collision_mocks "github.com/Carmen-Shannon/oxy-go/engine/collision/mocks"
+	debugdraw_mocks "github.com/Carmen-Shannon/oxy-go/engine/debugdraw/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	game_object_mocks "github.com/Carmen-Shannon/oxy-go/engine/game_object/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
@@ -573,6 +574,7 @@ func (suite *sceneImplTest) TestBuildInjectionMap() {
 		suite.Equal("12u", suite.scene.injections["mesh_vertex_skin_words"])
 		suite.Equal("1u", suite.scene.injections["flag_mesh_collider_static"])
 		suite.Equal("2u", suite.scene.injections["flag_mesh_collider_skinned"])
+		suite.Equal("8u", suite.scene.injections["mesh_collider_owner_shift"])
 		suite.Contains(suite.scene.injections, "tile_size")
 		suite.Contains(suite.scene.injections, "max_lights_per_tile")
 		suite.Contains(suite.scene.injections, "num_threads")
@@ -898,6 +900,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 		suite.scene.cam = camMock
 
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(nil).Once()
 		mockMeshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockModel := model_mocks.NewMockModel(suite.T())
@@ -930,6 +933,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 
 		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
 		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
@@ -965,6 +969,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 
 		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
 		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
@@ -1001,6 +1006,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 
 		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
 		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
@@ -1037,6 +1043,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 
 		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
 		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
@@ -1073,6 +1080,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 
 		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
 		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
@@ -1110,6 +1118,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 
 		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
 		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
@@ -1148,6 +1157,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 
 		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
 		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
@@ -1186,6 +1196,7 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 
 		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		mockMat := material_mocks.NewMockMaterial(suite.T())
+		mockMat.EXPECT().GBufferExcluded().Return(false).Once()
 		mockMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
 		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
@@ -1193,6 +1204,46 @@ func (suite *sceneImplTest) TestPrepareGBuffer() {
 		mockModel.EXPECT().LODMeshProvider(0).Return(meshBGP).Once()
 		mockModel.EXPECT().Skinned().Return(true).Once()
 		mockModel.EXPECT().RenderMaterials().Return([]material.Material{mockMat}).Once()
+		mockAnim := animator_mocks.NewMockAnimator(suite.T())
+		mockAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		mockAnim.EXPECT().InstanceCount().Return(uint32(1)).Twice()
+		mockAnim.EXPECT().Model().Return(mockModel).Once()
+		mockAnim.EXPECT().CullingEnabled().Return(false).Once()
+		mockAnim.EXPECT().OutputBindGroupProvider().Return(outputBGP).Once()
+		mapKey := model_mocks.NewMockModel(suite.T())
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{mapKey: {mockAnim}}
+
+		suite.NotPanics(func() { suite.scene.PrepareGBuffer() })
+	})
+
+	suite.Run("material excluded from gbuffer is skipped", func() {
+		suite.scene.gBufferHandler.SetEnabled(true)
+		suite.scene.gBufferHandler.SetPipelineKey("static", "gbuffer_static")
+		suite.rendererMock.EXPECT().BeginGBufferFrame().Return().Once()
+		suite.rendererMock.EXPECT().BeginGBufferPass(mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		suite.rendererMock.EXPECT().EndGBufferPass().Return().Once()
+		suite.rendererMock.EXPECT().EndGBufferFrame().Return().Once()
+		suite.rendererMock.EXPECT().GBufferDrawCall(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		camBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		camMock.EXPECT().BindGroupProvider().Return(camBGP).Once()
+		suite.scene.cam = camMock
+
+		excludedMat := material_mocks.NewMockMaterial(suite.T())
+		excludedMat.EXPECT().GBufferExcluded().Return(true).Once()
+
+		matBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		drawMat := material_mocks.NewMockMaterial(suite.T())
+		drawMat.EXPECT().GBufferExcluded().Return(false).Once()
+		drawMat.EXPECT().BindGroupProvider().Return(matBGP).Once()
+
+		outputBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		meshBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		mockModel := model_mocks.NewMockModel(suite.T())
+		mockModel.EXPECT().LODMeshProvider(0).Return(meshBGP).Once()
+		mockModel.EXPECT().Skinned().Return(false).Once()
+		mockModel.EXPECT().RenderMaterials().Return([]material.Material{excludedMat, drawMat}).Once()
 		mockAnim := animator_mocks.NewMockAnimator(suite.T())
 		mockAnim.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
 		mockAnim.EXPECT().InstanceCount().Return(uint32(1)).Twice()
@@ -3628,6 +3679,7 @@ func (suite *sceneImplTest) TestAddGameObject() {
 		animMock.EXPECT().MaxInstances().Return(uint32(1)).Once()
 		animMock.EXPECT().AddInstance().Return(uint32(0), nil).Once()
 		animMock.EXPECT().SetInstanceData(uint32(0), mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
 
 		suite.scene.animatorPool = map[model.Model][]animator.Animator{poolKey: {animMock}}
 
@@ -3679,6 +3731,7 @@ func (suite *sceneImplTest) TestAddGameObject() {
 		animMock.EXPECT().MaxInstances().Return(uint32(1)).Once()
 		animMock.EXPECT().AddInstance().Return(uint32(0), nil).Once()
 		animMock.EXPECT().SetInstanceData(uint32(0), mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
 
 		computeBGPMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		computeBGPMock.EXPECT().Buffer(mock.Anything).Return(nil).Maybe()
@@ -3728,6 +3781,7 @@ func (suite *sceneImplTest) TestAddGameObject() {
 		animMock.EXPECT().MaxInstances().Return(uint32(1)).Once()
 		animMock.EXPECT().AddInstance().Return(uint32(0), nil).Once()
 		animMock.EXPECT().SetInstanceData(uint32(0), mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
 
 		suite.scene.animatorPool = map[model.Model][]animator.Animator{poolKey: {animMock}}
 
@@ -3754,6 +3808,50 @@ func (suite *sceneImplTest) TestAddGameObject() {
 
 		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
 		suite.Len(suite.scene.boneParticleUpdateGroups, 0)
+	})
+
+	suite.Run("physics skeletal animator active non-kinematic body marks gpu-owned transform", func() {
+		suite.scene.buildInjectionMap()
+		suite.scene.instanceLookup = make(map[animator.Animator]map[uint32]uint64)
+		suite.scene.registry = make(map[uint64]game_object.GameObject)
+
+		poolKey := model_mocks.NewMockModel(suite.T())
+		poolKey.EXPECT().Skinned().Return(false).Maybe()
+		poolKey.EXPECT().Name().Return("testphysskeletal").Maybe()
+
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		animMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
+		animMock.EXPECT().InstanceCount().Return(uint32(0)).Once()
+		animMock.EXPECT().MaxInstances().Return(uint32(1)).Once()
+		animMock.EXPECT().AddInstance().Return(uint32(0), nil).Once()
+		animMock.EXPECT().SetInstanceData(uint32(0), mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSkeletal).Maybe()
+		animMock.EXPECT().SetInstanceGPUOwnedTransform(uint32(0), true).Once()
+
+		suite.scene.animatorPool = map[model.Model][]animator.Animator{poolKey: {animMock}}
+
+		syncBGPMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+
+		suite.scene.physicsHandler = physics.NewPhysics()
+		suite.scene.physicsSyncAnimMap = map[animator.Animator]int{animMock: 0}
+		suite.scene.physicsSyncGroup = map[int]bind_group_provider.BindGroupProvider{0: syncBGPMock}
+
+		rb := physics.NewRigidBody(physics.WithActive(true))
+
+		objMock := game_object_mocks.NewMockGameObject(suite.T())
+		objMock.EXPECT().Model().Return(poolKey).Maybe()
+		objMock.EXPECT().ID().Return(uint64(0)).Maybe()
+		objMock.EXPECT().SetID(mock.Anything).Once()
+		objMock.EXPECT().TransformData().Return([3]float32{}, [3]float32{1, 1, 1}, [3]float32{}, [3]float32{}).Once()
+		objMock.EXPECT().SetAnimator(animMock).Once()
+		objMock.EXPECT().SetAnimatorInstanceID(0).Once()
+		objMock.EXPECT().ContactShadowExcluded().Return(false).Once()
+		objMock.EXPECT().Ephemeral().Return(false).Once()
+		objMock.EXPECT().Light().Return(nil).Once()
+		objMock.EXPECT().RigidBody().Return(rb).Maybe()
+		objMock.EXPECT().AnimatorInstanceID().Return(int(0)).Maybe()
+
+		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
 	})
 }
 
@@ -4576,6 +4674,8 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		suite.scene.writePool = []bind_group_provider.BufferWrite{}
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		suite.scene.physicsHandler = phMock
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
 	})
@@ -4592,8 +4692,8 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		suite.scene.physicsHandler = phMock
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
 	})
@@ -4610,9 +4710,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
-		phMock.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{{Binding: 0}}).Once()
-		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
+		phMock.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{{Binding: 0}}).Twice()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Twice()
 		suite.scene.physicsHandler = phMock
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
 	})
@@ -4630,8 +4730,8 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Once()
 		suite.scene.physicsHandler = phMock
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
@@ -4649,10 +4749,10 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(true).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Twice()
+		phMock.EXPECT().BodiesCount().Return(0).Times(3)
 		phMock.EXPECT().ClearReadbackPending().Return().Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		suite.scene.physicsHandler = phMock
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
 	})
@@ -4669,11 +4769,11 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(true).Once()
-		phMock.EXPECT().BodiesCount().Return(1).Twice()
+		phMock.EXPECT().BodiesCount().Return(1).Times(3)
 		phMock.EXPECT().StagingBuffer().Return(stagingBuf).Once()
 		phMock.EXPECT().ClearReadbackPending().Return().Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), mock.Anything).Return(nil, errors.New("fail")).Once()
 		suite.scene.physicsHandler = phMock
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
@@ -4692,12 +4792,12 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(true).Once()
-		phMock.EXPECT().BodiesCount().Return(1).Twice()
+		phMock.EXPECT().BodiesCount().Return(1).Times(3)
 		phMock.EXPECT().StagingBuffer().Return(stagingBuf).Once()
 		phMock.EXPECT().ProcessReadback(mock.Anything).Return().Once()
 		phMock.EXPECT().ClearReadbackPending().Return().Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), mock.Anything).Return(readData, nil).Once()
 		suite.scene.physicsHandler = phMock
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
@@ -4717,9 +4817,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(1, make([]byte, 16)).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		phMock.EXPECT().ParticleCount().Return(4).Once()
-		phMock.EXPECT().BodiesCount().Return(2).Once()
+		phMock.EXPECT().BodiesCount().Return(2).Twice()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
 		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
@@ -4748,9 +4848,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(1, make([]byte, 16)).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		phMock.EXPECT().ParticleCount().Return(4).Once()
-		phMock.EXPECT().BodiesCount().Return(2).Once()
+		phMock.EXPECT().BodiesCount().Return(2).Twice()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
 		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
@@ -4779,19 +4879,31 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(1, make([]byte, 16)).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		phMock.EXPECT().ParticleCount().Return(4).Once()
-		phMock.EXPECT().BodiesCount().Return(2).Once()
+		phMock.EXPECT().BodiesCount().Return(2).Twice()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
 		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
-		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(9)
+		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Twice()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Twice()
+		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
 		phMock.EXPECT().Bgp(mock.Anything).Return(stageBGP).Times(8)
 		phMock.EXPECT().ConsumeReadbackRequest().Return(false).Once()
-		suite.rendererMock.EXPECT().Pipeline("phys_key").Return(nil).Times(9)
+		suite.rendererMock.EXPECT().Pipeline("phys_key").Return(nil).Times(8)
+		suite.rendererMock.EXPECT().Pipeline("sync_key").Return(nil).Once()
 		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Return().Times(2)
-		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Return().Times(9)
+		var dispatched []renderer.ComputeDispatch
+		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.Anything).Run(func(batches []renderer.ComputeDispatch) {
+			dispatched = append(dispatched, batches...)
+		}).Return().Times(9)
 		suite.scene.physicsHandler = phMock
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
+		suite.Len(dispatched, 9)
+		suite.Equal("phys_key", dispatched[0].PipelineKey)
+		suite.Equal("phys_key", dispatched[7].PipelineKey)
+		suite.Equal("sync_key", dispatched[8].PipelineKey)
+		suite.Equal(uint32(0), dispatched[8].Providers[0].Group)
+		suite.Equal(syncBGP, dispatched[8].Providers[0].Provider)
 	})
 
 	suite.Run("physics paused flushes writes and dispatches sync without stepping", func() {
@@ -4810,19 +4922,19 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Once()
-		phMock.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{{Binding: 7}}).Once()
-		phMock.EXPECT().BodiesCount().Return(2).Once()
+		phMock.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{{Binding: 7}}).Twice()
+		phMock.EXPECT().BodiesCount().Return(2).Twice()
 		phMock.EXPECT().Buffers().Return(bufBGP).Once()
-		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Twice()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Twice()
 
 		suite.rendererMock.EXPECT().WriteBuffers(mock.MatchedBy(func(writes []bind_group_provider.BufferWrite) bool {
-			if len(writes) != 3 {
+			if len(writes) != 2 {
 				return false
 			}
 
 			foundStaged := false
 			foundSyncMap := false
-			foundBodyCount := false
 
 			for _, write := range writes {
 				switch {
@@ -4830,12 +4942,29 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 					foundStaged = true
 				case write.Binding == 1:
 					foundSyncMap = true
+				}
+			}
+
+			return foundStaged && foundSyncMap
+		})).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.MatchedBy(func(writes []bind_group_provider.BufferWrite) bool {
+			if len(writes) != 2 {
+				return false
+			}
+
+			foundStaged := false
+			foundBodyCount := false
+
+			for _, write := range writes {
+				switch {
+				case write.Binding == 7:
+					foundStaged = true
 				case write.Provider == bufBGP && write.Binding == 3 && write.Offset == 20 && len(write.Data) == 4:
 					foundBodyCount = binary.LittleEndian.Uint32(write.Data) == 2
 				}
 			}
 
-			return foundStaged && foundSyncMap && foundBodyCount
+			return foundStaged && foundBodyCount
 		})).Return().Once()
 		suite.rendererMock.EXPECT().Pipeline("sync_key").Return(nil).Once()
 		suite.rendererMock.EXPECT().DispatchComputeBatch(mock.MatchedBy(func(dispatches []renderer.ComputeDispatch) bool {
@@ -4868,18 +4997,17 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Once()
-		phMock.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{{Binding: 7}}).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
+		phMock.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{{Binding: 7}}).Twice()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
 		phMock.EXPECT().Buffers().Return(bufBGP).Once()
 
 		suite.rendererMock.EXPECT().WriteBuffers(mock.MatchedBy(func(writes []bind_group_provider.BufferWrite) bool {
-			if len(writes) != 3 {
+			if len(writes) != 2 {
 				return false
 			}
 
 			foundStaged := false
 			foundSyncMap := false
-			foundBodyCount := false
 
 			for _, write := range writes {
 				switch {
@@ -4887,12 +5015,29 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 					foundStaged = true
 				case write.Binding == 1:
 					foundSyncMap = true
+				}
+			}
+
+			return foundStaged && foundSyncMap
+		})).Return().Once()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.MatchedBy(func(writes []bind_group_provider.BufferWrite) bool {
+			if len(writes) != 2 {
+				return false
+			}
+
+			foundStaged := false
+			foundBodyCount := false
+
+			for _, write := range writes {
+				switch {
+				case write.Binding == 7:
+					foundStaged = true
 				case write.Provider == bufBGP && write.Binding == 3 && write.Offset == 20 && len(write.Data) == 4:
 					foundBodyCount = binary.LittleEndian.Uint32(write.Data) == 0
 				}
 			}
 
-			return foundStaged && foundSyncMap && foundBodyCount
+			return foundStaged && foundBodyCount
 		})).Return().Once()
 
 		suite.scene.physicsHandler = phMock
@@ -4914,9 +5059,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(1, make([]byte, 16)).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		phMock.EXPECT().ParticleCount().Return(4).Once()
-		phMock.EXPECT().BodiesCount().Return(2).Once()
+		phMock.EXPECT().BodiesCount().Return(2).Twice()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
 		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
@@ -4946,9 +5091,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(1, make([]byte, 16)).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		phMock.EXPECT().ParticleCount().Return(4).Once()
-		phMock.EXPECT().BodiesCount().Return(2).Once()
+		phMock.EXPECT().BodiesCount().Return(2).Twice()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
 		phMock.EXPECT().Buffers().Return(bufBGP).Times(6)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
@@ -5006,6 +5151,8 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		}
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("bone_update").Return("bone_key").Once()
 		suite.scene.physicsHandler = phMock
 		suite.rendererMock.EXPECT().Pipeline("bone_key").Return(nil).Once()
@@ -5028,6 +5175,8 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		mockBonePipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(nil).Once()
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("bone_update").Return("bone_key").Once()
 		suite.scene.physicsHandler = phMock
 		suite.rendererMock.EXPECT().Pipeline("bone_key").Return(mockBonePipe).Once()
@@ -5058,6 +5207,8 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		}
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("bone_update").Return("bone_key42").Once()
 		suite.scene.physicsHandler = phMock
 		suite.rendererMock.EXPECT().Pipeline("bone_key42").Return(realBonePipe).Once()
@@ -5092,9 +5243,9 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(1, make([]byte, 16)).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		phMock.EXPECT().ParticleCount().Return(0).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
 		phMock.EXPECT().MaxGridCells().Return(8).Once()
 		phMock.EXPECT().Buffers().Return(bufBGP).Times(5)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key43").Times(8)
@@ -5171,6 +5322,8 @@ func (suite *sceneImplTest) TestPrepareCompute() {
 		}
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("bone_update").Return("bone_key45").Once()
 		suite.scene.physicsHandler = phMock
 		suite.rendererMock.EXPECT().Pipeline("bone_key45").Return(mockBonePipe).Once()
@@ -6769,7 +6922,7 @@ func (suite *sceneImplTest) TestPrepareComputeCollisionHandler() {
 		prepareComputeCam(suite)
 		col := collision_mocks.NewMockCollision(suite.T())
 		suite.scene.collisionHandler = col
-		col.EXPECT().Prepare(mock.Anything).Return().Once()
+		col.EXPECT().Prepare(mock.Anything, mock.Anything).Return().Once()
 		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
 	})
 
@@ -6781,7 +6934,7 @@ func (suite *sceneImplTest) TestPrepareComputeCollisionHandler() {
 		suite.scene.collisionHandler = col
 		mu := suite.scene.mu
 		lockDone := make(chan struct{})
-		col.EXPECT().Prepare(mock.Anything).Run(func(lookup func(uint64) (collision.Transform, bool)) {
+		col.EXPECT().Prepare(mock.Anything, mock.Anything).Run(func(lookup func(uint64) (collision.Transform, bool), boneLookup collision.BoneLookup) {
 			// PrepareCompute already holds s.mu.RLock(). Queue a writer and
 			// wait for it to block on Lock: with a writer pending, a lookup
 			// that re-acquires the read lock (as the locking s.Get would)
@@ -6823,6 +6976,37 @@ func (suite *sceneImplTest) TestPrepareComputeCollisionHandler() {
 		case <-time.After(time.Second):
 			suite.Fail("pending writer goroutine did not complete")
 		}
+	})
+
+	suite.Run("bone lookup resolves animator instances and rejects unknown or nil animators", func() {
+		prepareComputeCam(suite)
+		animMock := animator_mocks.NewMockAnimator(suite.T())
+		objMock := game_object_mocks.NewMockGameObject(suite.T())
+		objMock.EXPECT().Animator().Return(animMock).Maybe()
+		objMock.EXPECT().AnimatorInstanceID().Return(3).Maybe()
+
+		nilAnimObj := game_object_mocks.NewMockGameObject(suite.T())
+		nilAnimObj.EXPECT().Animator().Return(nil).Maybe()
+
+		suite.scene.registry = map[uint64]game_object.GameObject{42: objMock, 43: nilAnimObj}
+
+		expected := [16]float32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+		animMock.EXPECT().BoneWorldMatrix(uint32(3), int32(5)).Return(expected, true).Once()
+
+		col := collision_mocks.NewMockCollision(suite.T())
+		suite.scene.collisionHandler = col
+		col.EXPECT().Prepare(mock.Anything, mock.Anything).Run(func(lookup func(uint64) (collision.Transform, bool), boneLookup collision.BoneLookup) {
+			_, found := boneLookup(999, 0)
+			suite.False(found)
+
+			_, found = boneLookup(43, 0)
+			suite.False(found)
+
+			m, found := boneLookup(42, 5)
+			suite.True(found)
+			suite.Equal(expected, m)
+		}).Return().Once()
+		suite.NotPanics(func() { suite.scene.PrepareCompute(0.016) })
 	})
 }
 
@@ -6878,6 +7062,25 @@ func (suite *sceneImplTest) TestNewScene() {
 		r.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("gpu err")).Once()
 
 		suite.Panics(func() { NewScene("test", cam, r) })
+	})
+}
+
+func (suite *sceneImplTest) TestNewSceneRecordsCameraLayout() {
+	suite.Run("records camera group index and vertex layout from the standard vertex shader", func() {
+		cam := camera_mocks.NewMockCamera(suite.T())
+		r := renderer_mocks.NewMockRenderer(suite.T())
+
+		cam.EXPECT().BindGroupProvider().Return(nil).Once()
+		r.EXPECT().SetInjections(mock.Anything).Return().Once()
+		r.EXPECT().CreateHiZTextures(mock.Anything, mock.Anything).Return(nil, nil, nil, nil, 0).Once()
+
+		s := NewScene("test", cam, r).(*scene)
+
+		suite.Equal(0, s.cameraGroupIndex)
+		suite.NotEmpty(s.cameraGroupDesc.Entries)
+		for _, entry := range s.cameraGroupDesc.Entries {
+			suite.Equal(wgpu.ShaderStageVertex, entry.Visibility)
+		}
 	})
 }
 
@@ -9756,24 +9959,37 @@ func (suite *sceneImplTest) TestInitPhysics() {
 }
 
 func (suite *sceneImplTest) TestInitPhysicsSyncGroup() {
-	makeBase := func() (phMock *physics_mocks.MockPhysics, animMock *animator_mocks.MockAnimator, animBGPMock *bgp_mocks.MockBindGroupProvider) {
+	makeBase := func(skeletal bool) (phMock *physics_mocks.MockPhysics, animMock *animator_mocks.MockAnimator, animBGPMock *bgp_mocks.MockBindGroupProvider) {
 		phMock = physics_mocks.NewMockPhysics(suite.T())
 		buffersBGPMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		animMock = animator_mocks.NewMockAnimator(suite.T())
 		animBGPMock = bgp_mocks.NewMockBindGroupProvider(suite.T())
 		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
 		syncShaderMock := shader_mocks.NewMockShader(suite.T())
+		backendType := animator.BackendTypeSimple
+		pipelineKeyVal := "sync_pipeline_key"
+		animBinding := 2
+		if skeletal {
+			backendType = animator.BackendTypeSkeletal
+			pipelineKeyVal = "sync_skeletal_pipeline_key"
+			animBinding = 6
+		}
 		suite.scene.physicsHandler = phMock
 		suite.scene.physicsAnimBinding = 2
 		suite.scene.physicsSyncGroup = nil
+		suite.scene.physicsSyncPipeline = nil
 		suite.scene.physicsSyncAnimMap = make(map[animator.Animator]int)
 		phMock.EXPECT().Buffers().Return(buffersBGPMock).Maybe()
 		buffersBGPMock.EXPECT().Buffer(mock.Anything).Return((*wgpu.Buffer)(nil)).Maybe()
+		animMock.EXPECT().BackendType().Return(backendType).Maybe()
 		phMock.EXPECT().PipelineKey("sync").Return("sync_pipeline_key").Maybe()
+		if skeletal {
+			phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_pipeline_key").Maybe()
+		}
 		phMock.EXPECT().MaxBodies().Return(4).Maybe()
 		animMock.EXPECT().ComputeBindGroupProvider().Return(animBGPMock).Maybe()
-		animBGPMock.EXPECT().Buffer(2).Return((*wgpu.Buffer)(nil)).Maybe()
-		suite.rendererMock.EXPECT().Pipeline("sync_pipeline_key").Return(pipeMock).Maybe()
+		animBGPMock.EXPECT().Buffer(animBinding).Return((*wgpu.Buffer)(nil)).Maybe()
+		suite.rendererMock.EXPECT().Pipeline(pipelineKeyVal).Return(pipeMock).Maybe()
 		pipeMock.EXPECT().Shader(shader.ShaderTypeCompute).Return(syncShaderMock).Maybe()
 		syncShaderMock.EXPECT().BindGroupLayoutDescriptor(0).Return(wgpu.BindGroupLayoutDescriptor{}).Maybe()
 		return phMock, animMock, animBGPMock
@@ -9794,6 +10010,7 @@ func (suite *sceneImplTest) TestInitPhysicsSyncGroup() {
 		buffersBGPMock.EXPECT().Buffer(mock.Anything).Return((*wgpu.Buffer)(nil)).Maybe()
 		phMock.EXPECT().PipelineKey("sync").Return("sync_pipeline_key").Maybe()
 		phMock.EXPECT().MaxBodies().Return(4).Maybe()
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
 		animMock.EXPECT().ComputeBindGroupProvider().Return(animBGPMock).Maybe()
 		animBGPMock.EXPECT().Buffer(mock.Anything).Return((*wgpu.Buffer)(nil)).Twice()
 		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
@@ -9809,7 +10026,7 @@ func (suite *sceneImplTest) TestInitPhysicsSyncGroup() {
 	})
 
 	suite.Run("InitBindGroup error panics", func() {
-		_, animMock, animBGPMock := makeBase()
+		_, animMock, animBGPMock := makeBase(false)
 		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
 		animBGPMock.EXPECT().SetSlot(0).Return().Once()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("init err")).Once()
@@ -9817,7 +10034,7 @@ func (suite *sceneImplTest) TestInitPhysicsSyncGroup() {
 	})
 
 	suite.Run("second InitBindGroup error panics", func() {
-		_, animMock, animBGPMock := makeBase()
+		_, animMock, animBGPMock := makeBase(false)
 		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
 		animBGPMock.EXPECT().SetSlot(0).Return().Once()
 		animBGPMock.EXPECT().SetSlot(1).Return().Once()
@@ -9827,7 +10044,7 @@ func (suite *sceneImplTest) TestInitPhysicsSyncGroup() {
 	})
 
 	suite.Run("physicsSyncGroup nil initialized on first call", func() {
-		_, animMock, animBGPMock := makeBase()
+		_, animMock, animBGPMock := makeBase(false)
 		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
 		animBGPMock.EXPECT().SetSlot(0).Return().Once()
 		animBGPMock.EXPECT().SetSlot(1).Return().Twice()
@@ -9839,7 +10056,7 @@ func (suite *sceneImplTest) TestInitPhysicsSyncGroup() {
 	})
 
 	suite.Run("second call increments groupID", func() {
-		_, animMock, animBGPMock := makeBase()
+		_, animMock, animBGPMock := makeBase(false)
 		suite.scene.physicsSyncGroup = map[int]bind_group_provider.BindGroupProvider{0: bgp_mocks.NewMockBindGroupProvider(suite.T())}
 		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
 		animBGPMock.EXPECT().SetSlot(0).Return().Once()
@@ -9851,7 +10068,7 @@ func (suite *sceneImplTest) TestInitPhysicsSyncGroup() {
 	})
 
 	suite.Run("full happy path returns 0 and populates maps", func() {
-		_, animMock, animBGPMock := makeBase()
+		_, animMock, animBGPMock := makeBase(false)
 		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
 		animBGPMock.EXPECT().SetSlot(0).Return().Once()
 		animBGPMock.EXPECT().SetSlot(1).Return().Twice()
@@ -9861,6 +10078,19 @@ func (suite *sceneImplTest) TestInitPhysicsSyncGroup() {
 		suite.Equal(0, id)
 		suite.NotNil(suite.scene.physicsSyncGroup[0])
 		suite.Equal(0, suite.scene.physicsSyncAnimMap[animMock])
+		suite.Equal("sync_pipeline_key", suite.scene.physicsSyncPipeline[0])
+	})
+
+	suite.Run("skeletal backend records sync_skeletal pipeline key", func() {
+		_, animMock, animBGPMock := makeBase(true)
+		suite.rendererMock.EXPECT().CurrentFrameSlot().Return(1).Once()
+		animBGPMock.EXPECT().SetSlot(0).Return().Once()
+		animBGPMock.EXPECT().SetSlot(1).Return().Twice()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Twice()
+		suite.rendererMock.EXPECT().WriteBuffers(mock.Anything).Once()
+		id := suite.scene.initPhysicsSyncGroup(animMock)
+		suite.Equal(0, id)
+		suite.Equal("sync_skeletal_pipeline_key", suite.scene.physicsSyncPipeline[0])
 	})
 }
 
@@ -9930,6 +10160,41 @@ func (suite *sceneImplTest) TestReinitCameraBGPForLitPipeline() {
 		bgpMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
 		suite.rendererMock.EXPECT().InitBindGroup(bgpMock, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(2)
 		suite.NotPanics(func() { suite.scene.reinitCameraBGPForLitPipeline(shaderMock) })
+	})
+}
+
+func (suite *sceneImplTest) TestReinitCameraBGPForLitPipelineRecordsCameraLayout() {
+	grp := 1
+	cameraDecl := shader.Annotation{
+		Type:  shader.AnnotationTypeBindingGroup,
+		Group: &grp,
+		Args:  []shader.AnnotationArg{"", "", shader.AnnotationArgCamera},
+	}
+
+	suite.Run("records merged camera layout with vertex and fragment visibility", func() {
+		shaderMock := shader_mocks.NewMockShader(suite.T())
+		camMock := camera_mocks.NewMockCamera(suite.T())
+		bgpMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.cam = camMock
+
+		shaderMock.EXPECT().Declarations().Return([]shader.Annotation{cameraDecl}).Once()
+		camMock.EXPECT().BindGroupProvider().Return(bgpMock).Once()
+		shaderMock.EXPECT().BindGroupLayoutDescriptor(1).Return(wgpu.BindGroupLayoutDescriptor{
+			Label:   "camera",
+			Entries: []wgpu.BindGroupLayoutEntry{{Binding: 0, Visibility: wgpu.ShaderStageFragment}},
+		}).Once()
+		bgpMock.EXPECT().SetBindGroupLayout((*wgpu.BindGroupLayout)(nil)).Once()
+		bgpMock.EXPECT().SetSlot(mock.Anything).Return().Maybe()
+		suite.rendererMock.EXPECT().InitBindGroup(bgpMock, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(2)
+
+		suite.scene.reinitCameraBGPForLitPipeline(shaderMock)
+
+		suite.Equal(1, suite.scene.cameraGroupIndex)
+		suite.Equal("camera", suite.scene.cameraGroupDesc.Label)
+		suite.Len(suite.scene.cameraGroupDesc.Entries, 1)
+		suite.Equal(uint32(0), suite.scene.cameraGroupDesc.Entries[0].Binding)
+		suite.True(suite.scene.cameraGroupDesc.Entries[0].Visibility&wgpu.ShaderStageFragment != 0)
+		suite.Equal(wgpu.ShaderStageVertex|wgpu.ShaderStageFragment, suite.scene.cameraGroupDesc.Entries[0].Visibility)
 	})
 }
 
@@ -10391,15 +10656,20 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 			bgp_mocks.NewMockBindGroupProvider(suite.T()),
 			bgp_mocks.NewMockBindGroupProvider(suite.T()),
 			0,
+			0,
 		))
 	})
 
 	suite.Run("negative animator binding returns error", func() {
-		suite.scene.physicsHandler = physics_mocks.NewMockPhysics(suite.T())
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		suite.scene.physicsHandler = phMock
 		suite.scene.physicsAnimBinding = -1
+		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		suite.Error(suite.scene.refreshPhysicsSyncGroup(
 			bgp_mocks.NewMockBindGroupProvider(suite.T()),
 			bgp_mocks.NewMockBindGroupProvider(suite.T()),
+			0,
 			0,
 		))
 	})
@@ -10409,10 +10679,12 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		suite.scene.physicsHandler = phMock
 		suite.scene.physicsAnimBinding = 2
 		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		suite.rendererMock.EXPECT().Pipeline("sync_key").Return(nil).Once()
 		suite.Error(suite.scene.refreshPhysicsSyncGroup(
 			bgp_mocks.NewMockBindGroupProvider(suite.T()),
 			bgp_mocks.NewMockBindGroupProvider(suite.T()),
+			0,
 			0,
 		))
 	})
@@ -10422,12 +10694,14 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		suite.scene.physicsHandler = phMock
 		suite.scene.physicsAnimBinding = 2
 		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
 		pipeMock.EXPECT().Shader(shader.ShaderTypeCompute).Return(nil).Once()
 		suite.rendererMock.EXPECT().Pipeline("sync_key").Return(pipeMock).Once()
 		suite.Error(suite.scene.refreshPhysicsSyncGroup(
 			bgp_mocks.NewMockBindGroupProvider(suite.T()),
 			bgp_mocks.NewMockBindGroupProvider(suite.T()),
+			0,
 			0,
 		))
 	})
@@ -10437,6 +10711,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		suite.scene.physicsHandler = phMock
 		suite.scene.physicsAnimBinding = 2
 		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		phMock.EXPECT().MaxBodies().Return(4).Once()
 		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
 		shaderMock := shader_mocks.NewMockShader(suite.T())
@@ -10448,7 +10723,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		bgp.EXPECT().SetSlot(mock.Anything).Return().Maybe()
 		bgp.EXPECT().Buffer(1).Return(nil).Maybe()
 
-		suite.Error(suite.scene.refreshPhysicsSyncGroup(bgp, bgp_mocks.NewMockBindGroupProvider(suite.T()), 0))
+		suite.Error(suite.scene.refreshPhysicsSyncGroup(bgp, bgp_mocks.NewMockBindGroupProvider(suite.T()), 0, 0))
 	})
 
 	suite.Run("missing animator buffer returns error", func() {
@@ -10456,6 +10731,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		suite.scene.physicsHandler = phMock
 		suite.scene.physicsAnimBinding = 2
 		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		phMock.EXPECT().MaxBodies().Return(4).Once()
 		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
 		shaderMock := shader_mocks.NewMockShader(suite.T())
@@ -10470,7 +10746,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		animCompute.EXPECT().SetSlot(mock.Anything).Return().Maybe()
 		animCompute.EXPECT().Buffer(2).Return(nil).Maybe()
 
-		suite.Error(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0))
+		suite.Error(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0, 0))
 	})
 
 	suite.Run("slot zero InitBindGroup error returns error", func() {
@@ -10481,6 +10757,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		buffersBGPMock.EXPECT().Buffer(mock.Anything).Return(&wgpu.Buffer{}).Maybe()
 		phMock.EXPECT().Buffers().Return(buffersBGPMock).Maybe()
 		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		phMock.EXPECT().MaxBodies().Return(4).Once()
 		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
 		shaderMock := shader_mocks.NewMockShader(suite.T())
@@ -10497,7 +10774,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		animCompute.EXPECT().Buffer(2).Return(&wgpu.Buffer{}).Maybe()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("init fail")).Once()
 
-		suite.Error(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0))
+		suite.Error(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0, 0))
 	})
 
 	suite.Run("slot one InitBindGroup error returns error", func() {
@@ -10508,6 +10785,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		buffersBGPMock.EXPECT().Buffer(mock.Anything).Return(&wgpu.Buffer{}).Maybe()
 		phMock.EXPECT().Buffers().Return(buffersBGPMock).Maybe()
 		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		phMock.EXPECT().MaxBodies().Return(4).Once()
 		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
 		shaderMock := shader_mocks.NewMockShader(suite.T())
@@ -10525,7 +10803,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("init fail")).Once()
 
-		suite.Error(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0))
+		suite.Error(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0, 0))
 	})
 
 	suite.Run("refreshes both slots and restores the active slot", func() {
@@ -10537,6 +10815,7 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 		buffersBGPMock.EXPECT().Buffer(mock.Anything).Return(&wgpu.Buffer{}).Maybe()
 		phMock.EXPECT().Buffers().Return(buffersBGPMock).Maybe()
 		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		phMock.EXPECT().MaxBodies().Return(4).Once()
 
 		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
@@ -10558,7 +10837,41 @@ func (suite *sceneImplTest) TestRefreshPhysicsSyncGroup() {
 
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Twice()
 
-		suite.NoError(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0))
+		suite.NoError(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0, 0))
+	})
+
+	suite.Run("skeletal pipeline key selects model_data binding", func() {
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		buffersBGPMock := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		suite.scene.physicsHandler = phMock
+		suite.scene.physicsAnimBinding = 2
+		suite.scene.physicsSyncPipeline = map[int]string{0: "sync_skeletal_key"}
+
+		buffersBGPMock.EXPECT().Buffer(mock.Anything).Return(&wgpu.Buffer{}).Maybe()
+		phMock.EXPECT().Buffers().Return(buffersBGPMock).Maybe()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
+		phMock.EXPECT().MaxBodies().Return(4).Once()
+
+		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
+		shaderMock := shader_mocks.NewMockShader(suite.T())
+		shaderMock.EXPECT().BindGroupLayoutDescriptor(0).Return(wgpu.BindGroupLayoutDescriptor{}).Once()
+		pipeMock.EXPECT().Shader(shader.ShaderTypeCompute).Return(shaderMock).Once()
+		suite.rendererMock.EXPECT().Pipeline("sync_skeletal_key").Return(pipeMock).Once()
+
+		animCompute := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		animCompute.EXPECT().SetSlot(0).Return().Times(2)
+		animCompute.EXPECT().SetSlot(1).Return().Once()
+		animCompute.EXPECT().Buffer(6).Return(&wgpu.Buffer{}).Twice()
+
+		bgp := bgp_mocks.NewMockBindGroupProvider(suite.T())
+		bgp.EXPECT().SetSlot(0).Return().Times(4)
+		bgp.EXPECT().SetSlot(1).Return().Once()
+		bgp.EXPECT().Buffer(1).Return(&wgpu.Buffer{}).Once()
+		bgp.EXPECT().SetBuffer(mock.Anything, mock.Anything).Return().Times(8)
+
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Twice()
+
+		suite.NoError(suite.scene.refreshPhysicsSyncGroup(bgp, animCompute, 0, 0))
 	})
 }
 
@@ -10738,6 +11051,7 @@ func (suite *sceneImplTest) TestRefreshAnimatorDerivedGroups() {
 		buffersBGPMock.EXPECT().Buffer(mock.Anything).Return(&wgpu.Buffer{}).Maybe()
 		phMock.EXPECT().Buffers().Return(buffersBGPMock).Maybe()
 		phMock.EXPECT().PipelineKey("sync").Return("sync_key").Once()
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
 		phMock.EXPECT().MaxBodies().Return(4).Once()
 		pipeMock := pipeline_mocks.NewMockPipeline(suite.T())
 		shaderMock := shader_mocks.NewMockShader(suite.T())
@@ -13117,6 +13431,68 @@ func (suite *sceneImplTest) TestCreateAnimator() {
 		suite.NoError(anim.Lifecycle().SetState(lifecycle.LifecycleStateStopped))
 		suite.NoError(anim.Lifecycle().SetState(lifecycle.LifecycleStateRemoved))
 		suite.Equal(lifecycle.LifecycleStateRemoved, anim.Lifecycle().State())
+	})
+}
+
+func (suite *sceneImplTest) TestCreateAnimatorMaterialPipelineBindGroupOverride() {
+	makeBase := func() (*model_mocks.MockModel, *shader_mocks.MockShader, *shader_mocks.MockShader, *shader_mocks.MockShader) {
+		return model_mocks.NewMockModel(suite.T()),
+			shader_mocks.NewMockShader(suite.T()),
+			shader_mocks.NewMockShader(suite.T()),
+			shader_mocks.NewMockShader(suite.T())
+	}
+
+	suite.Run("material pipeline registration appends camera bind group layout override", func() {
+		suite.scene.cameraGroupIndex = 0
+		suite.scene.cameraGroupDesc = wgpu.BindGroupLayoutDescriptor{
+			Label:   "camera",
+			Entries: []wgpu.BindGroupLayoutEntry{{Binding: 0, Visibility: wgpu.ShaderStageVertex}},
+		}
+
+		mdl, cs, vs, fs := makeBase()
+		mdl.EXPECT().Skinned().Return(false).Maybe()
+		mdl.EXPECT().BoundingRadius().Return(float32(1.0)).Once()
+		mdl.EXPECT().BoundingMin().Return([3]float32{}).Once()
+		mdl.EXPECT().BoundingMax().Return([3]float32{}).Once()
+		mdl.EXPECT().MeshProvider().Return(nil).Once()
+		mdl.EXPECT().LODCount().Return(1).Once()
+		mdl.EXPECT().Name().Return("m").Maybe()
+		mdl.EXPECT().SetComputePipelineKey(mock.Anything).Return().Once()
+		matMock := material_mocks.NewMockMaterial(suite.T())
+		matMock.EXPECT().BindGroupProvider().Return(nil).Once()
+		matMock.EXPECT().PipelineKey().Return("mat-key-override").Once()
+		matMock.EXPECT().PipelineConfig().Return(pipelineconfig.PipelineConfig{}).Once()
+		suite.rendererMock.EXPECT().Pipeline("mat-key-override").Return(nil).Once()
+		suite.rendererMock.EXPECT().Pipeline("mat-key-override").Return(nil).Once()
+		fs.EXPECT().Declarations().Return([]shader.Annotation{}).Once()
+		mdl.EXPECT().RenderMaterials().Return([]material.Material{matMock}).Once()
+		cs.EXPECT().Declarations().Return([]shader.Annotation{}).Maybe()
+		cs.EXPECT().BindGroupLayoutDescriptor(0).Return(wgpu.BindGroupLayoutDescriptor{}).Once()
+		cs.EXPECT().Key().Return("ck").Once()
+		vs.EXPECT().Declarations().Return([]shader.Annotation{}).Once()
+		vs.EXPECT().BindGroupLayoutDescriptor(0).Return(wgpu.BindGroupLayoutDescriptor{}).Once()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Times(3)
+		suite.rendererMock.EXPECT().CreateBuffer("shadow_indirect", uint64(20), wgpu.BufferUsageIndirect|wgpu.BufferUsageCopyDst).Return(&wgpu.Buffer{}).Once()
+
+		var registered []pipeline.Pipeline
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).
+			Run(func(ps ...pipeline.Pipeline) { registered = append(registered, ps...) }).
+			Return(nil).Times(3)
+
+		startAnimator(suite.scene.createAnimator(mdl, cs, vs, fs))
+
+		suite.Len(registered, 3)
+		var materialPipeline pipeline.Pipeline
+		for _, p := range registered {
+			if p.PipelineKey() == "mat-key-override" {
+				materialPipeline = p
+			}
+		}
+		if suite.NotNil(materialPipeline) {
+			desc, ok := materialPipeline.BindGroupLayoutOverride(0)
+			suite.True(ok)
+			suite.Equal(suite.scene.cameraGroupDesc, desc)
+		}
 	})
 }
 
@@ -21144,6 +21520,8 @@ func (suite *sceneImplTest) TestPrepareComputeFluidOnly() {
 		suite.scene.fluidInitialized = true
 		ph := physics_mocks.NewMockPhysics(suite.T())
 		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateStopped))).Maybe()
+		ph.EXPECT().StagedWriteData().Return(nil).Maybe()
+		ph.EXPECT().BodiesCount().Return(0).Maybe()
 		ph.EXPECT().FixedDt().Return(float32(0.02)).Once()
 		suite.scene.physicsHandler = ph
 		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
@@ -21162,6 +21540,8 @@ func (suite *sceneImplTest) TestPrepareComputeFluidOnly() {
 		suite.scene.fluidInitialized = true
 		ph := physics_mocks.NewMockPhysics(suite.T())
 		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateStopped))).Maybe()
+		ph.EXPECT().StagedWriteData().Return(nil).Maybe()
+		ph.EXPECT().BodiesCount().Return(0).Maybe()
 		ph.EXPECT().FixedDt().Return(float32(0)).Once()
 		suite.scene.physicsHandler = ph
 		suite.rendererMock.EXPECT().Pipeline(mock.Anything).Return(nil).Maybe()
@@ -21243,9 +21623,16 @@ func (suite *sceneImplTest) TestPrepareComputeFluidCoupled() {
 		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
 		ph.EXPECT().ReadbackPending().Return(false).Once()
 		ph.EXPECT().PrepareStep(mock.Anything).Return(substeps, make([]byte, 16)).Once()
-		ph.EXPECT().StagedWriteData().Return([]bind_group_provider.BufferWrite{{Binding: 8}}).Once()
+		stagedCalls := 0
+		ph.EXPECT().StagedWriteData().RunAndReturn(func() []bind_group_provider.BufferWrite {
+			stagedCalls++
+			if stagedCalls == 1 {
+				return []bind_group_provider.BufferWrite{{Binding: 8}}
+			}
+			return nil
+		}).Twice()
 		ph.EXPECT().FixedDt().Return(fixedDt).Maybe()
-		ph.EXPECT().BodiesCount().Return(0).Once()
+		ph.EXPECT().BodiesCount().Return(0).Twice()
 		ph.EXPECT().ParticleCount().Return(particleCount).Maybe()
 		ph.EXPECT().MaxGridCells().Return(100).Maybe()
 		ph.EXPECT().Buffers().Return(bufBGP).Maybe()
@@ -21328,8 +21715,8 @@ func (suite *sceneImplTest) TestPrepareComputeFluidPaused() {
 		ph := physics_mocks.NewMockPhysics(suite.T())
 		bufBGP := bgp_mocks.NewMockBindGroupProvider(suite.T())
 		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStatePaused))).Maybe()
-		ph.EXPECT().StagedWriteData().Return(nil).Once()
-		ph.EXPECT().BodiesCount().Return(0).Once()
+		ph.EXPECT().StagedWriteData().Return(nil).Twice()
+		ph.EXPECT().BodiesCount().Return(0).Twice()
 		ph.EXPECT().Buffers().Return(bufBGP).Once()
 		ph.EXPECT().FixedDt().Return(fixedDt).Maybe()
 		suite.scene.physicsHandler = ph
@@ -21530,6 +21917,129 @@ func (suite *sceneImplTest) TestDrawCallsFluidForwardError() {
 	})
 }
 
+func (suite *sceneImplTest) TestWithDebugDrawOption() {
+	suite.Run("stores the drawer on the scene", func() {
+		dd := debugdraw_mocks.NewMockDebugDraw(suite.T())
+		opt := WithDebugDraw(dd)
+		opt(suite.scene)
+		suite.Equal(dd, suite.scene.debugDraw)
+	})
+
+	suite.Run("nil drawer leaves the scene without a debug drawer", func() {
+		opt := WithDebugDraw(nil)
+		opt(suite.scene)
+		suite.Nil(suite.scene.debugDraw)
+	})
+
+	suite.Run("default is nil when no option is given", func() {
+		suite.Nil(suite.scene.debugDraw)
+	})
+}
+
+// collisionDebugStub wraps MockCollision and adds the optional CollisionDebug
+// capability used by drawDebugForward's type assertion.
+type collisionDebugStub struct {
+	*collision_mocks.MockCollision
+	shapes []collision.ResolvedBoundingShape
+}
+
+func (c *collisionDebugStub) ResolvedBoundingShapes() []collision.ResolvedBoundingShape {
+	return c.shapes
+}
+
+func (suite *sceneImplTest) TestDrawDebugForward() {
+	vp := [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1}
+
+	suite.Run("returns nil when the drawer is nil", func() {
+		suite.scene.debugDraw = nil
+		suite.NoError(suite.scene.drawDebugForward())
+	})
+
+	suite.Run("returns nil when the drawer is disabled", func() {
+		dd := debugdraw_mocks.NewMockDebugDraw(suite.T())
+		dd.EXPECT().Enabled().Return(false).Once()
+		suite.scene.debugDraw = dd
+
+		suite.NoError(suite.scene.drawDebugForward())
+	})
+
+	suite.Run("returns nil when the collision handler lacks collision debug", func() {
+		dd := debugdraw_mocks.NewMockDebugDraw(suite.T())
+		dd.EXPECT().Enabled().Return(true).Once()
+		dd.EXPECT().BeginFrame().Once()
+		dd.EXPECT().Render(vp).Return(nil).Once()
+
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().ViewProjectionMatrix().Return(vp).Once()
+
+		suite.scene.debugDraw = dd
+		suite.scene.collisionHandler = collision_mocks.NewMockCollision(suite.T())
+		suite.scene.cam = cam
+		suite.scene.name = "test-scene"
+
+		suite.NoError(suite.scene.drawDebugForward())
+	})
+
+	suite.Run("queues box and sphere shapes and renders with the camera matrix", func() {
+		boxShape := collision.ResolvedBoundingShape{
+			ID:      1,
+			Shape:   collision.ShapeTypeBox,
+			Tag:     "box",
+			Center:  [3]float32{1, 2, 3},
+			Basis:   [3][3]float32{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+			Extents: [3]float32{0.5, 1, 1.5},
+		}
+		sphereShape := collision.ResolvedBoundingShape{
+			ID:     2,
+			Shape:  collision.ShapeTypeSphere,
+			Tag:    "sphere",
+			Center: [3]float32{4, 5, 6},
+			Radius: 2,
+		}
+		handler := &collisionDebugStub{
+			MockCollision: collision_mocks.NewMockCollision(suite.T()),
+			shapes:        []collision.ResolvedBoundingShape{boxShape, sphereShape},
+		}
+
+		dd := debugdraw_mocks.NewMockDebugDraw(suite.T())
+		dd.EXPECT().Enabled().Return(true).Once()
+		dd.EXPECT().BeginFrame().Once()
+		dd.EXPECT().DrawBox(boxShape.Center, boxShape.Basis, boxShape.Extents, debugBoxColor).Once()
+		dd.EXPECT().DrawSphere(sphereShape.Center, sphereShape.Radius, debugSphereColor).Once()
+		dd.EXPECT().Render(vp).Return(nil).Once()
+
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().ViewProjectionMatrix().Return(vp).Once()
+
+		suite.scene.debugDraw = dd
+		suite.scene.collisionHandler = handler
+		suite.scene.cam = cam
+		suite.scene.name = "test-scene"
+
+		suite.NoError(suite.scene.drawDebugForward())
+	})
+
+	suite.Run("wraps a render error with the scene name", func() {
+		dd := debugdraw_mocks.NewMockDebugDraw(suite.T())
+		dd.EXPECT().Enabled().Return(true).Once()
+		dd.EXPECT().BeginFrame().Once()
+		dd.EXPECT().Render(vp).Return(errors.New("draw boom")).Once()
+
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().ViewProjectionMatrix().Return(vp).Once()
+
+		suite.scene.debugDraw = dd
+		suite.scene.collisionHandler = collision_mocks.NewMockCollision(suite.T())
+		suite.scene.cam = cam
+		suite.scene.name = "test-scene"
+
+		err := suite.scene.drawDebugForward()
+		suite.Error(err)
+		suite.Contains(err.Error(), `debug draw failed in scene "test-scene"`)
+		suite.Contains(err.Error(), "draw boom")
+	})
+}
+
 func (suite *sceneImplTest) TestDrawCallsPrePassNonRunningLane() {
 	suite.Run("dirty pre-pass skips animator in a non-running non-paused state", func() {
 		suite.scene.drawCacheDirty = true
@@ -21546,7 +22056,7 @@ func (suite *sceneImplTest) TestDrawCallsPrePassNonRunningLane() {
 }
 
 func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
-	setup := func(skinned, static bool) (*model_mocks.MockModel, *physics_mocks.MockPhysics, *game_object_mocks.MockGameObject) {
+	setup := func(skinned, static bool, bodyIndex int) (*model_mocks.MockModel, *physics_mocks.MockPhysics, *game_object_mocks.MockGameObject) {
 		suite.scene.buildInjectionMap()
 		suite.scene.animatorPool = make(map[model.Model][]animator.Animator)
 		suite.scene.instanceLookup = make(map[animator.Animator]map[uint32]uint64)
@@ -21562,6 +22072,7 @@ func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
 		animMock.EXPECT().MaxInstances().Return(uint32(1)).Once()
 		animMock.EXPECT().AddInstance().Return(uint32(0), nil).Once()
 		animMock.EXPECT().SetInstanceData(uint32(0), mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Once()
+		animMock.EXPECT().BackendType().Return(animator.BackendTypeSimple).Maybe()
 
 		suite.scene.animatorPool = map[model.Model][]animator.Animator{poolKey: {animMock}}
 		suite.scene.physicsSyncAnimMap = map[animator.Animator]int{animMock: 0}
@@ -21569,7 +22080,7 @@ func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
 
 		ph := physics_mocks.NewMockPhysics(suite.T())
 		ph.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Maybe()
-		ph.EXPECT().RegisterBody(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(0).Once()
+		ph.EXPECT().RegisterBody(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(bodyIndex).Once()
 		suite.scene.physicsHandler = ph
 
 		opts := []physics.RigidBodyOption{physics.WithMeshCollider(true)}
@@ -21595,15 +22106,15 @@ func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
 	}
 
 	suite.Run("registers mesh collider and skips fluid when fluid handler is nil", func() {
-		poolKey, ph, objMock := setup(false, true)
-		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		poolKey, ph, objMock := setup(false, true, 0)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything, mock.Anything).Return(7, nil).Once()
 
 		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
 	})
 
 	suite.Run("registers static fluid collider on success", func() {
-		poolKey, ph, objMock := setup(false, true)
-		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		poolKey, ph, objMock := setup(false, true, 0)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything, mock.Anything).Return(7, nil).Once()
 		fl := fluid_mocks.NewMockFluid(suite.T())
 		fl.EXPECT().AddStaticCollider(poolKey, mock.Anything).Return(nil).Once()
 		suite.scene.fluidHandler = fl
@@ -21612,8 +22123,8 @@ func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
 	})
 
 	suite.Run("panics when static fluid collider registration fails", func() {
-		poolKey, ph, objMock := setup(false, true)
-		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		poolKey, ph, objMock := setup(false, true, 0)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything, mock.Anything).Return(7, nil).Once()
 		fl := fluid_mocks.NewMockFluid(suite.T())
 		fl.EXPECT().AddStaticCollider(poolKey, mock.Anything).Return(errors.New("static boom")).Once()
 		suite.scene.fluidHandler = fl
@@ -21626,8 +22137,8 @@ func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
 	})
 
 	suite.Run("registers dynamic fluid body on success", func() {
-		poolKey, ph, objMock := setup(false, false)
-		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		poolKey, ph, objMock := setup(false, false, 0)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything, mock.Anything).Return(7, nil).Once()
 		fl := fluid_mocks.NewMockFluid(suite.T())
 		fl.EXPECT().AddDynamicBody(poolKey, mock.Anything, 0).Return(nil).Once()
 		suite.scene.fluidHandler = fl
@@ -21636,8 +22147,8 @@ func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
 	})
 
 	suite.Run("panics when dynamic fluid body registration fails", func() {
-		poolKey, ph, objMock := setup(false, false)
-		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		poolKey, ph, objMock := setup(false, false, 0)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything, mock.Anything).Return(7, nil).Once()
 		fl := fluid_mocks.NewMockFluid(suite.T())
 		fl.EXPECT().AddDynamicBody(poolKey, mock.Anything, 0).Return(errors.New("dynamic boom")).Once()
 		suite.scene.fluidHandler = fl
@@ -21650,8 +22161,8 @@ func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
 	})
 
 	suite.Run("panics when mesh collider registration fails", func() {
-		poolKey, ph, objMock := setup(false, false)
-		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(0, errors.New("mesh boom")).Once()
+		poolKey, ph, objMock := setup(false, false, 0)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything, mock.Anything).Return(0, errors.New("mesh boom")).Once()
 
 		pv := panicValue(func() { suite.scene.AddGameObject(objMock) })
 		suite.NotNil(pv)
@@ -21661,10 +22172,17 @@ func (suite *sceneImplTest) TestAddGameObjectMeshColliderFluid() {
 	})
 
 	suite.Run("skinned model with skeleton creates mesh collider update group and returns early", func() {
-		poolKey, ph, objMock := setup(true, false)
+		poolKey, ph, objMock := setup(true, false, 0)
 		poolKey.EXPECT().Skeleton().Return(&model.Skeleton{Bones: []model.Bone{{Name: "root"}}}).Once()
-		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything).Return(7, nil).Once()
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything, mock.Anything).Return(7, nil).Once()
 		ph.EXPECT().MeshColliderSizes(7).Return(uint32(0), uint32(0), false).Once()
+
+		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
+	})
+
+	suite.Run("passes the registered body slot as the mesh collider owner", func() {
+		poolKey, ph, objMock := setup(false, true, 4)
+		ph.EXPECT().RegisterMeshCollider(poolKey, mock.Anything, 4).Return(7, nil).Once()
 
 		suite.NotPanics(func() { suite.scene.AddGameObject(objMock) })
 	})
@@ -23173,9 +23691,9 @@ func (suite *sceneImplTest) TestPrepareComputeCollisionReadback() {
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle(lifecycle.WithState(lifecycle.LifecycleStateRunning))).Once()
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(1, make([]byte, 16)).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 		phMock.EXPECT().ParticleCount().Return(4).Once()
-		phMock.EXPECT().BodiesCount().Return(2).Once()
+		phMock.EXPECT().BodiesCount().Return(2).Twice()
 		phMock.EXPECT().MaxGridCells().Return(100).Once()
 		phMock.EXPECT().Buffers().Return(bufBGP).Times(7)
 		phMock.EXPECT().PipelineKey(mock.Anything).Return("phys_key").Times(8)
@@ -23212,8 +23730,8 @@ func (suite *sceneImplTest) TestPrepareComputeCollisionReadback() {
 		phMock.EXPECT().CollisionRecordCapacity().Return(65536).Once()
 		phMock.EXPECT().ProcessCollisionReadback(mock.Anything).Return().Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), uint64(16)).Return(header, nil).Once()
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), uint64(16+48)).Return(data, nil).Once()
@@ -23240,8 +23758,8 @@ func (suite *sceneImplTest) TestPrepareComputeCollisionReadback() {
 		phMock.EXPECT().CollisionRecordCapacity().Return(1).Twice()
 		phMock.EXPECT().ProcessCollisionReadback(mock.Anything).Return().Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), uint64(16)).Return(header, nil).Once()
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), uint64(16+48)).Return(data, nil).Once()
@@ -23263,8 +23781,8 @@ func (suite *sceneImplTest) TestPrepareComputeCollisionReadback() {
 		phMock.EXPECT().ReadbackPending().Return(false).Once()
 		phMock.EXPECT().CollisionStagingBuffer().Return(stagingBuf).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), uint64(16)).Return(nil, errors.New("map fail")).Once()
 
@@ -23288,8 +23806,8 @@ func (suite *sceneImplTest) TestPrepareComputeCollisionReadback() {
 		phMock.EXPECT().CollisionStagingBuffer().Return(stagingBuf).Once()
 		phMock.EXPECT().CollisionRecordCapacity().Return(65536).Once()
 		phMock.EXPECT().PrepareStep(mock.Anything).Return(0, nil).Once()
-		phMock.EXPECT().BodiesCount().Return(0).Once()
-		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Twice()
+		phMock.EXPECT().StagedWriteData().Return(nil).Twice()
 
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), uint64(16)).Return(header, nil).Once()
 		suite.rendererMock.EXPECT().ReadMappedBuffer(mock.Anything, uint64(0), uint64(16+48)).Return(nil, errors.New("map fail")).Once()
@@ -23603,6 +24121,8 @@ func (suite *sceneImplTest) TestPrepareComputeMeshColliderDispatch() {
 		}
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
 		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
 		suite.scene.physicsHandler = phMock
@@ -23625,6 +24145,8 @@ func (suite *sceneImplTest) TestPrepareComputeMeshColliderDispatch() {
 		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(nil).Once()
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
 		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
 		suite.scene.physicsHandler = phMock
@@ -23650,6 +24172,8 @@ func (suite *sceneImplTest) TestPrepareComputeMeshColliderDispatch() {
 		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
 		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
 		suite.scene.physicsHandler = phMock
@@ -23685,6 +24209,8 @@ func (suite *sceneImplTest) TestPrepareComputeMeshColliderDispatch() {
 		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
 		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
 		suite.scene.physicsHandler = phMock
@@ -23717,6 +24243,8 @@ func (suite *sceneImplTest) TestPrepareComputeMeshColliderDispatch() {
 		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
 		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
 		suite.scene.physicsHandler = phMock
@@ -23742,6 +24270,8 @@ func (suite *sceneImplTest) TestPrepareComputeMeshColliderDispatch() {
 		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
 		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
 		suite.scene.physicsHandler = phMock
@@ -23772,6 +24302,8 @@ func (suite *sceneImplTest) TestPrepareComputeMeshColliderDispatch() {
 		refitPipe.EXPECT().Shader(shader.ShaderTypeCompute).Return(refitShdr).Once()
 		phMock := physics_mocks.NewMockPhysics(suite.T())
 		phMock.EXPECT().Lifecycle().Return(lifecycle.NewLifecycle()).Once()
+		phMock.EXPECT().StagedWriteData().Return(nil).Once()
+		phMock.EXPECT().BodiesCount().Return(0).Once()
 		phMock.EXPECT().PipelineKey("collider_skin").Return("skin_key").Once()
 		phMock.EXPECT().PipelineKey("collider_refit").Return("refit_key").Once()
 		suite.scene.physicsHandler = phMock

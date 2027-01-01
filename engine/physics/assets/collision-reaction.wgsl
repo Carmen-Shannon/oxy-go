@@ -71,6 +71,7 @@ struct physics_contact {
 //@oxy:inject MESH_TRIANGLE_WORDS u32 mesh_triangle_words
 //@oxy:inject FLAG_MESH_COLLIDER_STATIC u32 flag_mesh_collider_static
 //@oxy:inject FLAG_MESH_COLLIDER_SKINNED u32 flag_mesh_collider_skinned
+//@oxy:inject MESH_COLLIDER_OWNER_SHIFT u32 mesh_collider_owner_shift
 
 // PI is used by the bounce→damping-ratio mapping (A2).
 const PI: f32 = 3.141592653589793;
@@ -642,6 +643,11 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let root = collider_data[desc_base + 4u];
         let flags = collider_data[desc_base + 5u];
 
+        // Emit at most one contact record per (particle, mesh collider) per
+        // dispatch; subsequent triangle hits from the same particle skip the
+        // atomic contact-counter increment.
+        var emitted_contact = false;
+
         // Both static (flag 1) and skinned (flag 2) mesh colliders participate;
         // either flag marks a valid mesh collider whose packed triangle records
         // live in the canonical collider buffer.
@@ -716,6 +722,33 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
                     } else {
                         n_contact = delta / d;
                         penetration = radius - d;
+                    }
+
+                    // Emit one contact record per (particle, mesh collider) per
+                    // dispatch for CPU-side scripting events, rather than one per
+                    // particle-triangle contact. The owning body slot is packed
+                    // into the high bits of the collider descriptor flags
+                    // (MESH_COLLIDER_OWNER_SHIFT). Skip particle-vs-owner
+                    // contacts the same way the particle-vs-particle path does
+                    // (body_j == body_i).
+                    if (!emitted_contact) {
+                        emitted_contact = true;
+                        let owner_body = flags >> MESH_COLLIDER_OWNER_SHIFT;
+                        if (body_i != owner_body) {
+                            let cslot = atomicAdd(&contact_counter, 1u);
+                            if (cslot < arrayLength(&contacts)) {
+                                contacts[cslot] = physics_contact(
+                                    body_i,
+                                    owner_body,
+                                    penetration,
+                                    0u,
+                                    pos_i - n_contact * radius,
+                                    0.0,
+                                    n_contact,
+                                    0.0,
+                                );
+                            }
+                        }
                     }
 
                     let m_eff = effective_mass(inv_m_i, 0.0);

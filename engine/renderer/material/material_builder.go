@@ -74,6 +74,21 @@ func WithAlphaCutoff(cutoff float32) MaterialBuilderOption {
 	}
 }
 
+// WithGBufferExcluded marks the material as excluded from the G-Buffer pre-pass.
+// Use for materials whose group-2 bind group layout is not the standard surface
+// material layout (e.g. overlay/decal shaders).
+//
+// Parameters:
+//   - excluded: true to skip this material in the G-Buffer pre-pass
+//
+// Returns:
+//   - MaterialBuilderOption: a function that applies the exclusion option
+func WithGBufferExcluded(excluded bool) MaterialBuilderOption {
+	return func(m *material) {
+		m.gbufferExcluded = excluded
+	}
+}
+
 // WithDiffuseTexture is an option builder that sets the diffuse/albedo texture reference.
 //
 // Parameters:

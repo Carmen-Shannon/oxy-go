@@ -34,3 +34,20 @@ func (suite *lightImplTest) TestNormalize3() {
 		suite.Equal([3]float32{-1, 0, 0}, result)
 	})
 }
+
+func (suite *lightImplTest) TestDegFromCos() {
+	suite.Run("should clamp cosines below negative one to 180 degrees", func() {
+		result := degFromCos(-2)
+		suite.InDelta(180.0, float64(result), 1e-6)
+	})
+
+	suite.Run("should clamp cosines above one to 0 degrees", func() {
+		result := degFromCos(2)
+		suite.InDelta(0.0, float64(result), 1e-6)
+	})
+
+	suite.Run("should convert an in-range cosine to degrees", func() {
+		result := degFromCos(0.5)
+		suite.InDelta(60.0, float64(result), 1e-6)
+	})
+}

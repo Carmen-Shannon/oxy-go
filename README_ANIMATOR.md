@@ -87,7 +87,7 @@ These methods are primarily designed for the simple backend. On skeletal backend
 
 ### Skeletal Animation
 
-These methods no-op on simple backends:
+These methods no-op on simple backends (`BoneWorldMatrix` returns `false` instead):
 
 | Method                                                                                                                                | Description                                                 |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -101,6 +101,15 @@ These methods no-op on simple backends:
 | `IsBlending(instanceIndex) bool`                                                                                                      | Whether an instance is currently blending.                  |
 | `BlendProgress(instanceIndex) float32`                                                                                                | Blend progress from 0.0 to 1.0.                             |
 | `CancelBlend(instanceIndex)`                                                                                                          | Stops an in-progress blend.                                 |
+| `BoneWorldMatrix(instanceIndex uint32, boneIndex int32)`                                                                               | Returns `([16]float32, bool)` — the column-major world bone matrix for the given instance/bone, or `false` (see below). |
+
+`BoneWorldMatrix(instanceIndex uint32, boneIndex int32) ([16]float32, bool)` evaluates the CPU-side skeletal pose for a single bone, mirroring the skeletal compute shader: keyframe search, translation/rotation/scale interpolation (with quaternion slerp), clip blending, and parent×local matrix accumulation, with the instance model transform applied. It returns `false` for the simple backend, for invalid indices, or when the backend needs a rebuild; the returned matrix is column-major.
+
+### GPU-Owned Transform Methods
+
+| Method                                                   | Description                                                                                                                                                             |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SetInstanceGPUOwnedTransform(index uint32, owned bool)` | Marks the instance's model matrix as owned by an external GPU writer (the physics sync shader) instead of the animator. No-op on the simple backend. See [GPU-Owned Model Transforms](#gpu-owned-model-transforms-skeletal). |
 
 ### Bind Group Providers
 
@@ -132,7 +141,7 @@ These methods no-op on simple backends:
 | Method                                                     | Description                                                                                                                                   |
 | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PrepareFrame(deltaTime, binding)`                         | Advances animation state, stages per-frame uniform data. For skeletal backends, advances playback time, handles looping and blend resolution. |
-| `Flush(instanceBinding, boneBinding, modelBinding) uint32` | Stages dirty instance data as GPU buffer writes. Returns the number of instances flushed.                                                     |
+| `Flush(instanceBinding, boneBinding, modelBinding) uint32` | Stages dirty instance data as GPU buffer writes (the skeletal backend skips GPU-owned model matrices). Returns the number of instances flushed.                                                     |
 | `StagedWriteData() []bind_group_provider.BufferWrite`      | Returns and clears pending GPU buffer writes for the Renderer to submit.                                                                      |
 | `Release()`                                                | Frees all GPU resources held by this animator.                                                                                                |
 
@@ -172,7 +181,25 @@ Uses **sparse bitset tracking**. Each mutated instance index is enqueued into `d
 
 ### Skeletal Backend
 
-Uses **contiguous dirty range tracking** (`dirtyStart`/`dirtyEnd`). All instances in the dirty range are uploaded in a single write. Separate dirty flags exist for instance data, bone data, and model matrices.
+Uses **contiguous dirty range tracking** (`dirtyStart`/`dirtyEnd`). Instance data and bone data are uploaded as a single contiguous range per write, while model matrices are uploaded as contiguous sub-ranges of the dirty window excluding `gpuModelOwned` entries (see [GPU-Owned Model Transforms](#gpu-owned-model-transforms-skeletal)). Separate dirty flags exist for instance data, bone data, and model matrices.
+
+---
+
+## GPU-Owned Model Transforms (Skeletal)
+
+`SetInstanceGPUOwnedTransform(index, owned)` marks an instance's model matrix as owned by an external GPU writer — the physics sync shader (`physics-sync-skeletal.wgsl`) — instead of the animator. It is a no-op on the simple backend.
+
+The skeletal backend tracks ownership in a per-instance tri-state `gpuOwnedModel []uint8`:
+
+| Value                  | Meaning                                                      |
+| ---------------------- | ------------------------------------------------------------ |
+| `gpuModelCPUOwned`     | `0` — CPU-owned; `Flush` uploads the instance normally       |
+| `gpuModelOwnedInitial` | `1` — initial CPU seed pending; upload once per frame slot   |
+| `gpuModelOwned`        | `2` — GPU-owned; CPU uploads are skipped                     |
+
+`Flush` uploads only contiguous sub-ranges of the dirty window whose entries are not `gpuModelOwned` (the staging slice is offset to the destination byte offset). `gpuModelOwnedInitial` entries are uploaded once per frame slot to seed the destination slot. Promotion from `gpuModelOwnedInitial` → `gpuModelOwned` happens only on the final flush pass (`modelFlushRemaining <= 1`): `model_data` is double-buffered per frame slot and the sync shader preserves scale from the destination slot's matrix, so both slots must receive the CPU seed first.
+
+`Grow` demotes `gpuModelOwned` entries back to `gpuModelOwnedInitial` so rebuilt buffers are re-seeded. `RemoveInstance` maps a swapped-in entry that is not CPU-owned to `gpuModelOwnedInitial` at the destination and clears the vacated slot to `gpuModelCPUOwned`.
 
 ---
 

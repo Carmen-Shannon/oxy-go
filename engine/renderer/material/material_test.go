@@ -64,6 +64,9 @@ func (suite *materialTest) TestNewMaterialDefaults() {
 	suite.Run("pipeline config should default to zero", func() {
 		suite.True(suite.m.PipelineConfig().IsZero())
 	})
+	suite.Run("gbuffer excluded should default to false", func() {
+		suite.False(suite.m.GBufferExcluded())
+	})
 }
 
 // --- WithName ---
@@ -185,6 +188,19 @@ func (suite *materialTest) TestWithPipelineOptions() {
 	})
 }
 
+// --- WithGBufferExcluded ---
+
+func (suite *materialTest) TestWithGBufferExcluded() {
+	suite.Run("should set gbuffer excluded to true", func() {
+		m := material.NewMaterial(material.WithGBufferExcluded(true))
+		suite.True(m.GBufferExcluded())
+	})
+	suite.Run("should set gbuffer excluded to false", func() {
+		m := material.NewMaterial(material.WithGBufferExcluded(false))
+		suite.False(m.GBufferExcluded())
+	})
+}
+
 // --- Snapshot ---
 
 func (suite *materialTest) TestSnapshot() {
@@ -211,6 +227,15 @@ func (suite *materialTest) TestSnapshot() {
 		suite.Equal(4, diffuse["height"])
 		suite.Equal(true, diffuse["hasData"])
 	})
+	suite.Run("should include gbuffer excluded flag", func() {
+		snap := suite.m.Snapshot()
+		suite.Equal(false, snap["gbufferExcluded"])
+	})
+	suite.Run("should reflect gbuffer excluded when set", func() {
+		m := material.NewMaterial(material.WithGBufferExcluded(true))
+		snap := m.Snapshot()
+		suite.Equal(true, snap["gbufferExcluded"])
+	})
 }
 
 // --- SetPipelineKey ---
@@ -232,6 +257,20 @@ func (suite *materialTest) TestSetBindGroupProvider() {
 	suite.Run("should allow setting bind group provider to nil", func() {
 		suite.m.SetBindGroupProvider(nil)
 		suite.Nil(suite.m.BindGroupProvider())
+	})
+}
+
+// --- SetGBufferExcluded ---
+
+func (suite *materialTest) TestSetGBufferExcluded() {
+	suite.Run("should set gbuffer excluded to true", func() {
+		suite.m.SetGBufferExcluded(true)
+		suite.True(suite.m.GBufferExcluded())
+	})
+	suite.Run("should toggle gbuffer excluded back to false", func() {
+		suite.m.SetGBufferExcluded(true)
+		suite.m.SetGBufferExcluded(false)
+		suite.False(suite.m.GBufferExcluded())
 	})
 }
 

@@ -40,6 +40,20 @@ func (suite *lightTest) TestNewLight() {
 	})
 }
 
+func (suite *lightTest) TestWithID() {
+	suite.Run("should set and return the light ID", func() {
+		l := light.NewLight(light.LightTypeDirectional, light.WithID(7))
+		suite.Equal(uint64(7), l.ID())
+	})
+}
+
+func (suite *lightTest) TestWithName() {
+	suite.Run("should set and return the light name", func() {
+		l := light.NewLight(light.LightTypeDirectional, light.WithName("sun"))
+		suite.Equal("sun", l.Name())
+	})
+}
+
 func (suite *lightTest) TestType() {
 	suite.Run("should return LightTypeDirectional", func() {
 		l := light.NewLight(light.LightTypeDirectional)
