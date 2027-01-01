@@ -4204,11 +4204,7 @@ func (s *scene) dispatchPhysicsSyncGroups(bodyCount uint32, skeletal bool) {
 	if len(s.physicsSyncGroup) == 0 || bodyCount == 0 {
 		return
 	}
-	ph := s.physicsHandler
-	if ph == nil {
-		return
-	}
-	skeletalKey := ph.PipelineKey("sync_skeletal")
+	skeletalKey := s.physicsHandler.PipelineKey("sync_skeletal")
 	syncDispatches := make([]renderer.ComputeDispatch, 0, len(s.physicsSyncGroup))
 	wgCache := make(map[string][3]uint32, 2)
 	for i := 0; i < len(s.physicsSyncGroup); i++ {
@@ -4218,7 +4214,7 @@ func (s *scene) dispatchPhysicsSyncGroups(bodyCount uint32, skeletal bool) {
 		}
 		key := s.physicsSyncPipeline[i]
 		if key == "" {
-			key = ph.PipelineKey("sync")
+			key = s.physicsHandler.PipelineKey("sync")
 		}
 		if (key == skeletalKey) != skeletal {
 			continue

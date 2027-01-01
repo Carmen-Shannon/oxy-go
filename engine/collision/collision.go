@@ -13,7 +13,6 @@ package collision
 
 import (
 	"sort"
-	"sync"
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 )
@@ -269,18 +268,14 @@ func (c *collisionImpl) Prepare(lookup func(uint64) (Transform, bool), boneLooku
 
 	current := make(map[[2]uint64]OverlapEvent, len(events))
 	for _, ev := range events {
-		a, b := ev.BoundingShapeA, ev.BoundingShapeB
-		if a > b {
-			a, b = b, a
-		}
-		current[[2]uint64{a, b}] = ev
+		current[[2]uint64{ev.BoundingShapeA, ev.BoundingShapeB}] = ev
 	}
 
 	c.mu.Lock()
 	prev := c.prevPairs
 	c.prevPairs = current
 	c.resolved, c.scratch = c.scratch, c.resolved
-	hasHandlers := len(c.overlapHandlers) > 0
+	hasHandlers := c.overlapHandlers.Len() > 0
 	if len(events) == 0 {
 		c.pending = nil
 	} else {
@@ -295,24 +290,7 @@ func (c *collisionImpl) Prepare(lookup func(uint64) (Transform, bool), boneLooku
 }
 
 func (c *collisionImpl) OnOverlapEvent(handler func(OverlapNotification)) func() {
-	c.mu.Lock()
-	h := &overlapHandler{fn: handler}
-	c.overlapHandlers = append(c.overlapHandlers, h)
-	c.mu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			c.mu.Lock()
-			for i, registered := range c.overlapHandlers {
-				if registered == h {
-					c.overlapHandlers = append(c.overlapHandlers[:i], c.overlapHandlers[i+1:]...)
-					break
-				}
-			}
-			c.mu.Unlock()
-		})
-	}
+	return c.overlapHandlers.Subscribe(handler)
 }
 
 func (c *collisionImpl) TakeOverlapEvents() []OverlapEvent {

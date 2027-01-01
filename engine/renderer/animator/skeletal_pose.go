@@ -22,13 +22,12 @@ func (s *skeletalAnimatorBackendImpl) BoneWorldMatrix(instanceIndex uint32, bone
 	if instanceIndex >= s.instanceCount {
 		return [16]float32{}, false
 	}
+	// Release nils instanceData without setting needsRebuild, so this guard also
+	// covers the post-Release state.
 	if int(instanceIndex) >= len(s.instanceData) {
 		return [16]float32{}, false
 	}
 	start := int(instanceIndex) * 16
-	if start+16 > len(s.instanceModelData) {
-		return [16]float32{}, false
-	}
 
 	anim := s.instanceData[instanceIndex]
 
@@ -38,10 +37,7 @@ func (s *skeletalAnimatorBackendImpl) BoneWorldMatrix(instanceIndex uint32, bone
 	}
 
 	if anim.BlendWeight > 0 && anim.BlendWeight < 1 {
-		secondary, ok := s.computeBoneWorldMatrices(anim.SecondaryAnimIndex, anim.SecondaryAnimTime, boneIndex)
-		if !ok {
-			return [16]float32{}, false
-		}
+		secondary, _ := s.computeBoneWorldMatrices(anim.SecondaryAnimIndex, anim.SecondaryAnimTime, boneIndex)
 		world = blendBoneMatrices(world, secondary, anim.BlendWeight)
 	}
 
@@ -180,16 +176,10 @@ func (s *skeletalAnimatorBackendImpl) sampleVec3Keyframes(time float32, offset, 
 	}
 
 	if key0 == key1 {
-		if int(key0) >= len(s.keyFrames) {
-			return defaultVec3Keyframe(isScale)
-		}
 		if isScale {
 			return s.keyFrames[key0].Scale
 		}
 		return s.keyFrames[key0].Translation
-	}
-	if int(key0) >= len(s.keyFrames) || int(key1) >= len(s.keyFrames) {
-		return defaultVec3Keyframe(isScale)
 	}
 
 	t0 := s.keyFrames[key0].Time
@@ -241,13 +231,7 @@ func (s *skeletalAnimatorBackendImpl) sampleQuatKeyframes(time float32, offset, 
 	}
 
 	if key0 == key1 {
-		if int(key0) >= len(s.keyFrames) {
-			return [4]float32{0, 0, 0, 1}
-		}
 		return s.keyFrames[key0].Rotation
-	}
-	if int(key0) >= len(s.keyFrames) || int(key1) >= len(s.keyFrames) {
-		return [4]float32{0, 0, 0, 1}
 	}
 
 	t0 := s.keyFrames[key0].Time

@@ -1234,6 +1234,36 @@ func (suite *collisionTest) TestBoneBinding() {
 		suite.Equal(uint64(3), events[0].BoundingShapeA)
 		suite.Equal(uint64(4), events[0].BoundingShapeB)
 	})
+
+	suite.Run("degenerate bone matrix skips the shape without panic", func() {
+		c := collision.NewCollision()
+		lookup := func(id uint64) (collision.Transform, bool) {
+			if id == 10 {
+				return collision.Transform{}, true
+			}
+			return collision.Transform{}, false
+		}
+		boneLookup := func(objectID uint64, boneIndex int32) ([16]float32, bool) {
+			if objectID == 10 && boneIndex == 0 {
+				return boneMatrix([3]float32{}, [3]float32{}, [3]float32{0, 0, 0}), true
+			}
+			return [16]float32{}, false
+		}
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeSphere),
+			collision.WithGameObject(10),
+			collision.WithBone(0),
+			collision.WithRadius(0.5),
+		)
+		c.AddBoundingShape(
+			collision.WithShapeType(collision.ShapeTypeSphere),
+			collision.WithPosition(5, 0, 0),
+			collision.WithRadius(0.5),
+		)
+
+		suite.NotPanics(func() { c.Prepare(lookup, boneLookup) })
+		suite.Nil(c.TakeOverlapEvents())
+	})
 }
 
 func (suite *collisionTest) TestOverlapNotifications() {

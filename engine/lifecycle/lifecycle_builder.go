@@ -1,6 +1,10 @@
 package lifecycle
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/Carmen-Shannon/oxy-go/common"
+)
 
 type LifecycleBuilderOption func(*lifecycleImpl)
 
@@ -30,8 +34,8 @@ func NewLifecycle(opts ...LifecycleBuilderOption) Lifecycle {
 		stateMu:      &sync.Mutex{},
 		hooksMu:      &sync.Mutex{},
 		state:        LifecycleStateRegistered,
-		toHooks:      make(map[LifecycleState][]*Hook),
-		fromHooks:    make(map[LifecycleState][]*Hook),
+		toHooks:      make(map[LifecycleState]*common.HandlerRegistry[Hook]),
+		fromHooks:    make(map[LifecycleState]*common.HandlerRegistry[Hook]),
 	}
 	for _, opt := range opts {
 		opt(l)

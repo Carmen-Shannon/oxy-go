@@ -4,7 +4,7 @@
 // DebugDraw queues wireframe boxes and spheres between [DebugDraw.BeginFrame]
 // and [DebugDraw.Render]. Render uploads the queued line vertices for a camera
 // view-projection matrix and issues one batched draw call, making the drawer a
-// self-contained overlay for visualising bounding shapes without touching scene
+// self-contained overlay for visualizing bounding shapes without touching scene
 // geometry. Instances are created via [NewDebugDraw] using functional options
 // and allocate GPU resources through [github.com/Carmen-Shannon/webgpu/wgpu].
 package debugdraw
@@ -45,7 +45,7 @@ type DebugDraw interface {
 	// vertices) are appended using color.
 	//
 	// Parameters:
-	//   - center: the box centre in world space
+	//   - center: the box center in world space
 	//   - basis: the orthonormal world-space axes of the box
 	//   - halfExtents: the half size along each local axis
 	//   - color: the RGBA line color
@@ -55,7 +55,7 @@ type DebugDraw interface {
 	// circles in the XY, XZ and YZ planes.
 	//
 	// Parameters:
-	//   - center: the sphere centre in world space
+	//   - center: the sphere center in world space
 	//   - radius: the sphere radius
 	//   - color: the RGBA line color
 	DrawSphere(center [3]float32, radius float32, color [4]float32)
@@ -84,18 +84,14 @@ type DebugDraw interface {
 
 var _ DebugDraw = &debugDrawImpl{}
 
-// Enabled reports whether debug primitives are queued and rendered.
 func (d *debugDrawImpl) Enabled() bool {
 	return d.enabled.Load()
 }
 
-// SetEnabled turns debug rendering on or off.
 func (d *debugDrawImpl) SetEnabled(enabled bool) {
 	d.enabled.Store(enabled)
 }
 
-// BeginFrame clears the queued primitives so a new frame can be built. It is
-// a no-op once the drawer has been released.
 func (d *debugDrawImpl) BeginFrame() {
 	if d.released.Load() {
 		return
@@ -103,7 +99,6 @@ func (d *debugDrawImpl) BeginFrame() {
 	d.vertices = d.vertices[:0]
 }
 
-// DrawBox queues a wireframe box. It is a no-op once the drawer has been released.
 func (d *debugDrawImpl) DrawBox(center [3]float32, basis [3][3]float32, halfExtents [3]float32, color [4]float32) {
 	if !d.enabled.Load() || d.released.Load() {
 		return
@@ -142,8 +137,6 @@ func (d *debugDrawImpl) DrawBox(center [3]float32, basis [3][3]float32, halfExte
 	}
 }
 
-// DrawSphere queues a wireframe sphere drawn as three orthogonal great circles.
-// It is a no-op once the drawer has been released.
 func (d *debugDrawImpl) DrawSphere(center [3]float32, radius float32, color [4]float32) {
 	if !d.enabled.Load() || d.released.Load() {
 		return
@@ -157,12 +150,6 @@ func (d *debugDrawImpl) DrawSphere(center [3]float32, radius float32, color [4]f
 	d.appendCircle(center, radius, color, circlePlaneYZ)
 }
 
-// Render uploads the queued line vertices for the given camera view-projection
-// matrix and issues the batched debug draw call. The wireframe pipeline is
-// registered lazily on the first non-empty Render call so it is compiled
-// against the render target format current at first use. It returns an error
-// once the drawer has been released, when pipeline registration fails, or when
-// the draw call fails.
 func (d *debugDrawImpl) Render(viewProjection [16]float32) error {
 	if d.released.Load() {
 		return errDrawerReleased
@@ -224,8 +211,6 @@ func (d *debugDrawImpl) isPipelineRegistered() bool {
 	return d.pipelineRegistered
 }
 
-// Release frees every GPU resource owned by the drawer and marks it as
-// released so subsequent draw calls become no-ops or return an error.
 func (d *debugDrawImpl) Release() {
 	if d.released.Swap(true) {
 		return
@@ -240,7 +225,6 @@ func (d *debugDrawImpl) Release() {
 	}
 }
 
-// Snapshot returns a JSON-serializable view of the drawer's state.
 func (d *debugDrawImpl) Snapshot() map[string]any {
 	return map[string]any{
 		"enabled":            d.enabled.Load(),

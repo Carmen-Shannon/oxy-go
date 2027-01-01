@@ -229,6 +229,27 @@ func (suite *collisionImplTest) TestBuildEdgeNotifications() {
 		suite.Equal(EventPhaseEnter, notifications[1].Phase)
 		suite.Equal(currEv, notifications[1].Event)
 	})
+
+	suite.Run("exit and enter groups tie-break on the second key element", func() {
+		ev12 := OverlapEvent{BoundingShapeA: 1, BoundingShapeB: 2}
+		ev13 := OverlapEvent{BoundingShapeA: 1, BoundingShapeB: 3}
+		ev14 := OverlapEvent{BoundingShapeA: 1, BoundingShapeB: 4}
+		ev15 := OverlapEvent{BoundingShapeA: 1, BoundingShapeB: 5}
+		notifications := buildEdgeNotifications(
+			map[[2]uint64]OverlapEvent{{1, 2}: ev12, {1, 3}: ev13},
+			map[[2]uint64]OverlapEvent{{1, 4}: ev14, {1, 5}: ev15},
+		)
+
+		suite.Len(notifications, 4)
+		suite.Equal(EventPhaseExit, notifications[0].Phase)
+		suite.Equal(ev12, notifications[0].Event)
+		suite.Equal(EventPhaseExit, notifications[1].Phase)
+		suite.Equal(ev13, notifications[1].Event)
+		suite.Equal(EventPhaseEnter, notifications[2].Phase)
+		suite.Equal(ev14, notifications[2].Event)
+		suite.Equal(EventPhaseEnter, notifications[3].Phase)
+		suite.Equal(ev15, notifications[3].Event)
+	})
 }
 
 func (suite *collisionImplTest) TestOverlapHandlerRegistry() {
@@ -237,25 +258,25 @@ func (suite *collisionImplTest) TestOverlapHandlerRegistry() {
 		unsub1 := c.OnOverlapEvent(func(OverlapNotification) {})
 		unsub2 := c.OnOverlapEvent(func(OverlapNotification) {})
 
-		suite.Len(c.overlapHandlers, 2)
+		suite.Equal(2, c.overlapHandlers.Len())
 
 		unsub1()
-		suite.Len(c.overlapHandlers, 1)
+		suite.Equal(1, c.overlapHandlers.Len())
 
 		unsub2()
-		suite.Empty(c.overlapHandlers)
+		suite.Equal(0, c.overlapHandlers.Len())
 	})
 
 	suite.Run("unsubscribe is idempotent", func() {
 		c := NewCollision().(*collisionImpl)
 		unsub := c.OnOverlapEvent(func(OverlapNotification) {})
 
-		suite.Len(c.overlapHandlers, 1)
+		suite.Equal(1, c.overlapHandlers.Len())
 
 		unsub()
 		unsub()
 		unsub()
 
-		suite.Empty(c.overlapHandlers)
+		suite.Equal(0, c.overlapHandlers.Len())
 	})
 }

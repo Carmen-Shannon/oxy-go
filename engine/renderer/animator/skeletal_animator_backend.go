@@ -521,7 +521,7 @@ func (s *skeletalAnimatorBackendImpl) Flush(instanceBinding, boneBinding, modelB
 		// would clobber the synced transform for two frames. Instances in state
 		// gpuModelOwnedInitial still receive CPU uploads until their per-instance
 		// seed counter is exhausted, so the GPU model buffer never observes a
-		// zero-initialised model matrix.
+		// zero-initialized model matrix.
 		for start := s.modelDirtyStart; start < s.modelDirtyEnd; {
 			if s.gpuOwnedModel[start] == gpuModelOwned {
 				start++

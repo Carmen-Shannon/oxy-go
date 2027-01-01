@@ -5,6 +5,7 @@ import (
 	"log"
 	"sync"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
 	"github.com/Carmen-Shannon/oxy-go/engine/scene"
@@ -37,68 +38,20 @@ type sceneEventNotification struct {
 	collision collision.CollisionEvent
 }
 
-// eventHandlerEntry wraps a registered handler so it can be removed by pointer
-// identity.
-type eventHandlerEntry[T any] struct {
-	fn T
+// sceneEventRegistry pairs the shared handler registry for one scene event kind
+// with the unsubscribe closure for the engine's internal callback attached to
+// the scene's source handler.
+type sceneEventRegistry[T any] struct {
+	common.HandlerRegistry[T]
+	unsub func()
 }
 
-// handlerRegistry holds the handlers for one scene and one event kind. It is
-// protected by the engine's eventMu.
-type handlerRegistry[T any] struct {
-	entries []*eventHandlerEntry[T]
-	unsub   func()
-}
-
-// add appends entry to the registry.
-//
-// Parameters:
-//   - entry: the handler entry to append
-func (r *handlerRegistry[T]) add(entry *eventHandlerEntry[T]) {
-	r.entries = append(r.entries, entry)
-}
-
-// remove deletes entry by pointer identity and returns the unsubscribe closure
-// to invoke when the last handler was removed (nil otherwise).
-//
-// Parameters:
-//   - entry: the handler entry to remove
-//
-// Returns:
-//   - func(): the unsubscribe closure when the last handler was removed, or nil
-func (r *handlerRegistry[T]) remove(entry *eventHandlerEntry[T]) (unsub func()) {
-	for i, h := range r.entries {
-		if h == entry {
-			r.entries = append(r.entries[:i], r.entries[i+1:]...)
-			if len(r.entries) == 0 {
-				unsub = r.unsub
-				r.unsub = nil
-			}
-			return unsub
-		}
-	}
-	return nil
-}
-
-// snapshot returns a copy of the registered handler functions in registration
-// order.
-//
-// Returns:
-//   - []T: a copy of the registered handler functions
-func (r *handlerRegistry[T]) snapshot() []T {
-	fns := make([]T, 0, len(r.entries))
-	for _, entry := range r.entries {
-		fns = append(fns, entry.fn)
-	}
-	return fns
-}
-
-// sceneEventSubscription holds the handler registries, their underlying handler
-// unsubscribe closures, and the handler instances they are bound to for one
-// scene key.
+// sceneEventSubscription holds the per-kind handler registries, their
+// underlying source unsubscribe closures, and the handler instances they are
+// bound to for one scene key.
 type sceneEventSubscription struct {
-	overlap        handlerRegistry[OverlapEventHandler]
-	collision      handlerRegistry[CollisionEventHandler]
+	overlap        sceneEventRegistry[OverlapEventHandler]
+	collision      sceneEventRegistry[CollisionEventHandler]
 	boundCollision collision.Collision
 	boundPhysics   physics.Physics
 }
@@ -110,7 +63,7 @@ type sceneEventSubscription struct {
 type sceneEventHandlerKind[T any] struct {
 	name       string
 	sourceName string
-	registry   func(*sceneEventSubscription) *handlerRegistry[T]
+	registry   func(*sceneEventSubscription) *sceneEventRegistry[T]
 	bound      func(*sceneEventSubscription) any
 	setBound   func(*sceneEventSubscription, any)
 	source     func(scene.Scene) any
@@ -129,7 +82,7 @@ func (e *engine) collisionEventKind(sceneKey int) sceneEventHandlerKind[Collisio
 	return sceneEventHandlerKind[CollisionEventHandler]{
 		name:       "OnCollisionEvent",
 		sourceName: "physics handler",
-		registry: func(sub *sceneEventSubscription) *handlerRegistry[CollisionEventHandler] {
+		registry: func(sub *sceneEventSubscription) *sceneEventRegistry[CollisionEventHandler] {
 			return &sub.collision
 		},
 		bound: func(sub *sceneEventSubscription) any {
@@ -170,7 +123,7 @@ func (e *engine) overlapEventKind(sceneKey int) sceneEventHandlerKind[OverlapEve
 	return sceneEventHandlerKind[OverlapEventHandler]{
 		name:       "OnOverlapEvent",
 		sourceName: "collision handler",
-		registry: func(sub *sceneEventSubscription) *handlerRegistry[OverlapEventHandler] {
+		registry: func(sub *sceneEventSubscription) *sceneEventRegistry[OverlapEventHandler] {
 			return &sub.overlap
 		},
 		bound: func(sub *sceneEventSubscription) any {
@@ -235,8 +188,6 @@ func registerSceneEventHandler[T any](e *engine, sceneKey int, handler T, kind s
 		return nil, fmt.Errorf("engine: %s: scene %d has no %s", kind.name, sceneKey, kind.sourceName)
 	}
 
-	entry := &eventHandlerEntry[T]{fn: handler}
-
 	e.eventMu.Lock()
 	src := kind.source(sc)
 	if src == nil {
@@ -263,7 +214,7 @@ func registerSceneEventHandler[T any](e *engine, sceneKey int, handler T, kind s
 		kind.setBound(sub, src)
 	}
 
-	reg.add(entry)
+	entry := reg.Add(handler)
 	e.eventMu.Unlock()
 
 	if unsubStale != nil {
@@ -384,13 +335,13 @@ func (e *engine) dispatchSceneEvents() {
 
 		switch n.kind {
 		case sceneEventKindOverlap:
-			for _, fn := range e.snapshotSceneHandlers(n.sceneKey, func(s *sceneEventSubscription) *handlerRegistry[OverlapEventHandler] {
+			for _, fn := range e.snapshotSceneHandlers(n.sceneKey, func(s *sceneEventSubscription) *sceneEventRegistry[OverlapEventHandler] {
 				return &s.overlap
 			}) {
 				e.invokeSceneEventHandler(func() { fn(sc, n.overlap, n.phase) })
 			}
 		case sceneEventKindCollision:
-			for _, fn := range e.snapshotSceneHandlers(n.sceneKey, func(s *sceneEventSubscription) *handlerRegistry[CollisionEventHandler] {
+			for _, fn := range e.snapshotSceneHandlers(n.sceneKey, func(s *sceneEventSubscription) *sceneEventRegistry[CollisionEventHandler] {
 				return &s.collision
 			}) {
 				e.invokeSceneEventHandler(func() { fn(sc, n.collision, n.phase) })
@@ -423,7 +374,7 @@ func (e *engine) invokeSceneEventHandler(fn func()) {
 //
 // Returns:
 //   - []T: a copy of the registered handler functions, or nil
-func (e *engine) snapshotSceneHandlers[T any](sceneKey int, registry func(*sceneEventSubscription) *handlerRegistry[T]) []T {
+func (e *engine) snapshotSceneHandlers[T any](sceneKey int, registry func(*sceneEventSubscription) *sceneEventRegistry[T]) []T {
 	e.eventMu.Lock()
 	defer e.eventMu.Unlock()
 
@@ -431,7 +382,7 @@ func (e *engine) snapshotSceneHandlers[T any](sceneKey int, registry func(*scene
 	if sub == nil {
 		return nil
 	}
-	return registry(sub).snapshot()
+	return registry(sub).Snapshot()
 }
 
 // dropSceneEventSubscriptions removes and unsubscribes all event handlers for
@@ -478,7 +429,7 @@ func (e *engine) dropSceneEventSubscriptions(sceneKey int) {
 //   - sceneKey: the z-index key of the target scene
 //   - entry: the handler entry to remove
 //   - registry: selector for the overlap or collision registry
-func (e *engine) removeSceneEventHandler[T any](sceneKey int, entry *eventHandlerEntry[T], registry func(*sceneEventSubscription) *handlerRegistry[T]) {
+func (e *engine) removeSceneEventHandler[T any](sceneKey int, entry *common.HandlerEntry[T], registry func(*sceneEventSubscription) *sceneEventRegistry[T]) {
 	e.eventMu.Lock()
 	sub := e.eventSubscriptions[sceneKey]
 	if sub == nil {
@@ -486,9 +437,15 @@ func (e *engine) removeSceneEventHandler[T any](sceneKey int, entry *eventHandle
 		return
 	}
 
-	unsub := registry(sub).remove(entry)
+	reg := registry(sub)
+	removed, empty := reg.Remove(entry)
+	var unsub func()
+	if removed && empty {
+		unsub = reg.unsub
+		reg.unsub = nil
+	}
 
-	if len(sub.overlap.entries) == 0 && len(sub.collision.entries) == 0 && sub.overlap.unsub == nil && sub.collision.unsub == nil {
+	if sub.overlap.Len() == 0 && sub.collision.Len() == 0 && sub.overlap.unsub == nil && sub.collision.unsub == nil {
 		delete(e.eventSubscriptions, sceneKey)
 	}
 

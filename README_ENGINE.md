@@ -92,12 +92,14 @@ Creates a new Engine with sensible defaults and applies each option in order. Wh
 
 ### Scene Management
 
-| Method                         | Description                                                      |
-| ------------------------------ | ---------------------------------------------------------------- |
-| `AddScene(key, s)`             | Registers a scene at the given z-index. Lower keys render first. |
-| `RemoveScene(key)`             | Removes the scene at the given z-index.                          |
-| `Scene(key) scene.Scene`       | Retrieves the scene at the given z-index, or `nil`.              |
-| `Scenes() map[int]scene.Scene` | Returns a copy of all registered scenes keyed by z-index.        |
+| Method                         | Description                                                                                                   |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `AddScene(key, s)`             | Registers a scene at the given z-index. Lower keys render first. Immediate when stopped; queued once running. |
+| `RemoveScene(key)`             | Removes the scene at the given z-index. Immediate when stopped; queued once running.                          |
+| `Scene(key) scene.Scene`       | Retrieves the scene at the given z-index, or `nil`.                                                           |
+| `Scenes() map[int]scene.Scene` | Returns a copy of all registered scenes keyed by z-index.                                                     |
+
+While the engine is stopped, `AddScene`/`RemoveScene` apply synchronously. Once the engine is running, the add/remove is submitted to the command queue's linear lane and applied asynchronously: a scene added while running is not immediately visible to `Scenes()` or to queue commands issued right after (which can surface `scene N is not registered`), and a scene removed while running is not immediately gone from either until the queued operation runs.
 
 ---
 

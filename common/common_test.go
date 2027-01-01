@@ -511,6 +511,40 @@ func (suite *commonTest) TestMat3ToQuat() {
 	})
 }
 
+func (suite *commonTest) TestEulerToQuaternion() {
+	suite.Run("zero angles returns identity quaternion", func() {
+		got := EulerToQuaternion([3]float32{0, 0, 0})
+		suite.InDelta(0.0, got[0], 1e-6)
+		suite.InDelta(0.0, got[1], 1e-6)
+		suite.InDelta(0.0, got[2], 1e-6)
+		suite.InDelta(1.0, got[3], 1e-6)
+	})
+
+	suite.Run("90 degrees around X", func() {
+		got := EulerToQuaternion([3]float32{math.Pi / 2, 0, 0})
+		suite.InDelta(math.Sqrt2/2, got[0], 1e-6)
+		suite.InDelta(0.0, got[1], 1e-6)
+		suite.InDelta(0.0, got[2], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
+	})
+
+	suite.Run("90 degrees around Y", func() {
+		got := EulerToQuaternion([3]float32{0, math.Pi / 2, 0})
+		suite.InDelta(0.0, got[0], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[1], 1e-6)
+		suite.InDelta(0.0, got[2], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
+	})
+
+	suite.Run("90 degrees around Z", func() {
+		got := EulerToQuaternion([3]float32{0, 0, math.Pi / 2})
+		suite.InDelta(0.0, got[0], 1e-6)
+		suite.InDelta(0.0, got[1], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[2], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
+	})
+}
+
 func (suite *commonTest) TestTransformAABB() {
 	suite.Run("should translate without swapping for positive scale", func() {
 		mn, mx := TransformAABB([3]float32{-1, -1, -1}, [3]float32{1, 1, 1}, [3]float32{2, 3, 4}, [3]float32{2, 2, 2})

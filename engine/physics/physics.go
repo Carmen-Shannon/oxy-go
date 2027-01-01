@@ -13,7 +13,6 @@ import (
 	"encoding/binary"
 	"math"
 	"sort"
-	"sync"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
@@ -523,10 +522,7 @@ func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
 	}
 
 	p.collisionMu.Lock()
-	current := make(map[collisionPairKey]collision.CollisionEvent, len(best))
-	for key, ev := range best {
-		current[key] = ev
-	}
+	current := best
 
 	notifications := make([]collision.CollisionNotification, 0, len(p.prevCollisions)+len(current))
 
@@ -586,13 +582,12 @@ func (p *physicsImpl) ProcessCollisionReadback(data []byte) {
 	p.collisionMu.Unlock()
 
 	for _, notification := range notifications {
-		p.collisionMu.Lock()
-		handlers := make([]*collisionHandler, len(p.collisionHandlers))
-		copy(handlers, p.collisionHandlers)
-		p.collisionMu.Unlock()
+		// Re-snapshot per notification deliberately: an unsubscribe made inside a
+		// handler takes effect for subsequent notifications in the same batch.
+		handlers := p.collisionHandlers.Snapshot()
 
 		for _, h := range handlers {
-			h.fn(notification)
+			h(notification)
 		}
 	}
 }
@@ -606,24 +601,7 @@ func (p *physicsImpl) TakeCollisionEvents() []collision.CollisionEvent {
 }
 
 func (p *physicsImpl) OnCollisionEvent(handler func(collision.CollisionNotification)) (unsubscribe func()) {
-	p.collisionMu.Lock()
-	entry := &collisionHandler{fn: handler}
-	p.collisionHandlers = append(p.collisionHandlers, entry)
-	p.collisionMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			p.collisionMu.Lock()
-			defer p.collisionMu.Unlock()
-			for i, h := range p.collisionHandlers {
-				if h == entry {
-					p.collisionHandlers = append(p.collisionHandlers[:i], p.collisionHandlers[i+1:]...)
-					return
-				}
-			}
-		})
-	}
+	return p.collisionHandlers.Subscribe(handler)
 }
 
 func (p *physicsImpl) RegisterBody(objID uint64, position, rotation [3]float32, rb RigidBody, instanceID uint32) int {

@@ -250,6 +250,14 @@ func (suite *skeletalPoseTest) TestBoneWorldMatrixInvalid() {
 
 		suite.False(ok)
 	})
+
+	suite.Run("release nils instanceData and the post-release guard returns false", func() {
+		suite.backend.Release()
+
+		_, ok := suite.backend.BoneWorldMatrix(0, 0)
+
+		suite.False(ok)
+	})
 }
 
 func (suite *skeletalPoseTest) TestBoneWorldMatrixModelTransform() {

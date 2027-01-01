@@ -14,7 +14,7 @@ type ResolvedBoundingShape struct {
 }
 
 // CollisionDebug is an optional debug-scoped capability exposing the resolved
-// world-space bounding shapes for visualisation. Consumers obtain it by type
+// world-space bounding shapes for visualization. Consumers obtain it by type
 // asserting a Collision value; it is not part of the Collision interface.
 type CollisionDebug interface {
 	// ResolvedBoundingShapes returns this frame's resolved shapes, sorted by the

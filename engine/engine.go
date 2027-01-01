@@ -56,12 +56,24 @@ type Engine interface {
 	// AddScene registers a scene at the given z-index key.
 	// Scenes are rendered in ascending key order during the render loop.
 	//
+	// When the engine is not yet running the scene is registered immediately.
+	// When the engine is running the add is submitted to the queue's linear lane
+	// and applied asynchronously, so a scene added while running is not
+	// immediately visible to [Engine.Scenes] or to queue commands issued right
+	// after (which can surface "scene N is not registered").
+	//
 	// Parameters:
 	//   - key: the z-index determining render order (lower renders first)
 	//   - s: the Scene to register
 	AddScene(key int, s scene.Scene)
 
 	// RemoveScene removes the scene at the given z-index key.
+	//
+	// When the engine is not yet running the scene is removed immediately. When
+	// the engine is running the removal is submitted to the queue's linear lane
+	// and applied asynchronously, so a scene removed while running is not
+	// immediately gone from [Engine.Scenes] or from queue commands issued right
+	// after.
 	//
 	// Parameters:
 	//   - key: the z-index of the scene to remove

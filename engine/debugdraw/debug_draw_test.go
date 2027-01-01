@@ -182,6 +182,36 @@ func (suite *debugDrawTest) TestDrawPrimitiveCounts() {
 	})
 }
 
+func (suite *debugDrawTest) TestDrawPrimitivesGrowCapacity() {
+	suite.Run("draw box grows a small initial capacity and still queues the geometry", func() {
+		r, _ := newTestDrawerRenderer(suite.T())
+		r.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+			func(buf *wgpu.Buffer, offset uint64, data []byte) {},
+		)
+		dd := debugdraw.NewDebugDraw(r, debugdraw.WithInitialVertexCapacity(8))
+		dd.SetEnabled(true)
+		drawTestBox(dd)
+
+		snap := dd.Snapshot()
+		suite.Equal(32, snap["vertexCapacity"])
+		suite.Equal(24, snap["queuedVertexCount"])
+	})
+
+	suite.Run("draw sphere grows a small initial capacity and still queues the geometry", func() {
+		r, _ := newTestDrawerRenderer(suite.T())
+		r.EXPECT().WriteRawBuffer(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+			func(buf *wgpu.Buffer, offset uint64, data []byte) {},
+		)
+		dd := debugdraw.NewDebugDraw(r, debugdraw.WithInitialVertexCapacity(8))
+		dd.SetEnabled(true)
+		dd.DrawSphere([3]float32{1, 2, 3}, 2, [4]float32{1, 1, 1, 1})
+
+		snap := dd.Snapshot()
+		suite.Equal(256, snap["vertexCapacity"])
+		suite.Equal(144, snap["queuedVertexCount"])
+	})
+}
+
 func (suite *debugDrawTest) TestRender() {
 	suite.Run("uploads vertices sets index count writes camera uniform and draws", func() {
 		r, _ := newTestDrawerRenderer(suite.T())

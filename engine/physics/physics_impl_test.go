@@ -2,7 +2,6 @@ package physics
 
 import (
 	"encoding/binary"
-	"math"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -60,40 +59,6 @@ func (s *stubRigidBody) ApplyForce(_ [3]float32)              {}
 func (s *stubRigidBody) ApplyTorque(_ [3]float32)             {}
 func (s *stubRigidBody) MeshCollider() bool                   { return false }
 func (s *stubRigidBody) Snapshot() map[string]any             { return map[string]any{} }
-
-func (suite *physicsImplTest) TestEulerToQuaternion() {
-	suite.Run("zero angles returns identity quaternion", func() {
-		got := common.EulerToQuaternion([3]float32{0, 0, 0})
-		suite.InDelta(0.0, got[0], 1e-6)
-		suite.InDelta(0.0, got[1], 1e-6)
-		suite.InDelta(0.0, got[2], 1e-6)
-		suite.InDelta(1.0, got[3], 1e-6)
-	})
-
-	suite.Run("90 degrees around X", func() {
-		got := common.EulerToQuaternion([3]float32{math.Pi / 2, 0, 0})
-		suite.InDelta(math.Sqrt2/2, got[0], 1e-6)
-		suite.InDelta(0.0, got[1], 1e-6)
-		suite.InDelta(0.0, got[2], 1e-6)
-		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
-	})
-
-	suite.Run("90 degrees around Y", func() {
-		got := common.EulerToQuaternion([3]float32{0, math.Pi / 2, 0})
-		suite.InDelta(0.0, got[0], 1e-6)
-		suite.InDelta(math.Sqrt2/2, got[1], 1e-6)
-		suite.InDelta(0.0, got[2], 1e-6)
-		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
-	})
-
-	suite.Run("90 degrees around Z", func() {
-		got := common.EulerToQuaternion([3]float32{0, 0, math.Pi / 2})
-		suite.InDelta(0.0, got[0], 1e-6)
-		suite.InDelta(0.0, got[1], 1e-6)
-		suite.InDelta(math.Sqrt2/2, got[2], 1e-6)
-		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
-	})
-}
 
 func (suite *physicsImplTest) TestPrepareStepNonRigidBody() {
 	suite.Run("stub body skipped and substeps still computed correctly", func() {
@@ -417,5 +382,24 @@ func (suite *physicsImplTest) TestRemoveBodyMeshColliderDeactivation() {
 			suite.NotEqual(8, w.Binding)
 		}
 		suite.Len(p.stagedWriteData, 2)
+	})
+
+	suite.Run("colliders owned by other bodies are skipped during removal", func() {
+		p := NewPhysics().(*physicsImpl)
+		idxA := p.RegisterBody(1, [3]float32{}, [3]float32{}, NewRigidBody(), 0)
+		idxB := p.RegisterBody(2, [3]float32{}, [3]float32{}, NewRigidBody(), 0)
+		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+
+		colliderOwned, err := p.RegisterMeshCollider(m, common.Identity4(), idxA)
+		suite.NoError(err)
+		colliderSkipped, err := p.RegisterMeshCollider(m, common.Identity4(), idxB)
+		suite.NoError(err)
+
+		p.StagedWriteData()
+		p.RemoveBody(1)
+
+		suite.Equal(-1, p.meshColliderOwners[colliderOwned])
+		suite.Equal(idxB, p.meshColliderOwners[colliderSkipped])
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	collision_mocks "github.com/Carmen-Shannon/oxy-go/engine/collision/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/command"
@@ -712,9 +713,9 @@ func (suite *engineTest) TestSceneEventHandlerInternalBranches() {
 
 	suite.Run("removing a handler with no subscription is a no-op", func() {
 		eImpl := suite.engine.(*engine)
-		entry := &eventHandlerEntry[CollisionEventHandler]{}
+		entry := &common.HandlerEntry[CollisionEventHandler]{}
 		suite.NotPanics(func() {
-			eImpl.removeSceneEventHandler(999, entry, func(sub *sceneEventSubscription) *handlerRegistry[CollisionEventHandler] {
+			eImpl.removeSceneEventHandler(999, entry, func(sub *sceneEventSubscription) *sceneEventRegistry[CollisionEventHandler] {
 				return &sub.collision
 			})
 		})
@@ -727,9 +728,9 @@ func (suite *engineTest) TestSceneEventHandlerInternalBranches() {
 		_, err := suite.engine.OnOverlapEvent(0, OverlapEventHandler(func(scene.Scene, collision.OverlapEvent, collision.EventPhase) {}))
 		suite.NoError(err)
 
-		bogus := &eventHandlerEntry[OverlapEventHandler]{}
+		bogus := &common.HandlerEntry[OverlapEventHandler]{}
 		suite.NotPanics(func() {
-			eImpl.removeSceneEventHandler(0, bogus, func(sub *sceneEventSubscription) *handlerRegistry[OverlapEventHandler] {
+			eImpl.removeSceneEventHandler(0, bogus, func(sub *sceneEventSubscription) *sceneEventRegistry[OverlapEventHandler] {
 				return &sub.overlap
 			})
 		})

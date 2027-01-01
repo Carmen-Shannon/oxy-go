@@ -420,6 +420,8 @@ The mesh collider storage buffer begins with a descriptor header sized `maxMeshC
 | `BodyIndex`        | `objID`                                     | `int, bool`    | Look up the slot index for an object ID                |
 | `BodyParticleInfo` | `bodyIndex`                                 | `start, count` | Particle range for a body slot                         |
 
+`RegisterBody` takes Euler rotation angles in radians (XYZ) and converts them to a quaternion via `common.EulerToQuaternion`. That function composes `Ry · Rx · Rz` (rotations applied around Y, then X, then Z), matching `common.BuildModelMatrix` and `common.RotationBasis`. This corrects the previous composition order, so it changes the spawn orientation of bodies registered with Euler rotation.
+
 **Simulation Loop**
 
 | Method            | Parameters | Returns                 | Description                                        |

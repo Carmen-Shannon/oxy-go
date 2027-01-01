@@ -510,6 +510,18 @@ func (suite *sceneImplTest) SetupSubTest() {
 	suite.scene.SetDelegate(suite.scene)
 }
 
+func (suite *sceneImplTest) TestDispatchPhysicsSyncGroupsSkipsMissingGroup() {
+	suite.Run("missing group index is skipped during dispatch", func() {
+		suite.scene.physicsSyncGroup = map[int]bind_group_provider.BindGroupProvider{1: bgp_mocks.NewMockBindGroupProvider(suite.T())}
+
+		phMock := physics_mocks.NewMockPhysics(suite.T())
+		phMock.EXPECT().PipelineKey("sync_skeletal").Return("sync_skeletal_key").Once()
+		suite.scene.physicsHandler = phMock
+
+		suite.NotPanics(func() { suite.scene.dispatchPhysicsSyncGroups(2, false) })
+	})
+}
+
 func (suite *sceneImplTest) TestGenerateSSAOKernel() {
 	suite.Run("clamps sampleCount below 1 to 1", func() {
 		buf := suite.scene.generateSSAOKernel(0)
@@ -9954,6 +9966,14 @@ func (suite *sceneImplTest) TestInitPhysics() {
 		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(11)
 		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(errors.New("collider refit err")).Once()
+		suite.Panics(func() { suite.scene.initPhysics() })
+	})
+
+	suite.Run("RegisterPipelines for sync skeletal panics", func() {
+		makeBase()
+		suite.rendererMock.EXPECT().InitBindGroup(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(nil).Times(12)
+		suite.rendererMock.EXPECT().RegisterPipelines(mock.Anything).Return(errors.New("sync skeletal err")).Once()
 		suite.Panics(func() { suite.scene.initPhysics() })
 	})
 }
@@ -21209,7 +21229,6 @@ type fluidForwardSetup struct {
 	prepassPoolBGP bind_group_provider.BindGroupProvider
 }
 
-// ─── PrepareCompute fluid integration coverage ─────────────────────────────
 // These tests exercise the fluid dispatch closures built inside PrepareCompute
 // (fluidDispatchGroups, fluidParticleDispatch, dispatchFluidSubstep,
 // dispatchFluidCoupling, dispatchFluidSurface) and the fluid-only / coupled /
@@ -21768,7 +21787,6 @@ func (suite *sceneImplTest) TestPrepareComputeFluidPaused() {
 	})
 }
 
-// ─── Remaining fluid integration coverage ──────────────────────────────────
 // These tests cover the fluid-specific lines that were still uncovered in
 // scene.go and scene_impl.go: the PrepareGBuffer depth snapshot, the DrawCalls
 // fluid forward error propagation, the AddGameObject mesh-collider/fluid
@@ -22034,6 +22052,28 @@ func (suite *sceneImplTest) TestDrawDebugForward() {
 		suite.scene.name = "test-scene"
 
 		err := suite.scene.drawDebugForward()
+		suite.Error(err)
+		suite.Contains(err.Error(), `debug draw failed in scene "test-scene"`)
+		suite.Contains(err.Error(), "draw boom")
+	})
+}
+
+func (suite *sceneImplTest) TestDrawCallsDebugForwardError() {
+	suite.Run("draw debug forward error propagates through draw calls", func() {
+		vp := [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1}
+		dd := debugdraw_mocks.NewMockDebugDraw(suite.T())
+		dd.EXPECT().Enabled().Return(true).Once()
+		dd.EXPECT().BeginFrame().Once()
+		dd.EXPECT().Render(vp).Return(errors.New("draw boom")).Once()
+
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().ViewProjectionMatrix().Return(vp).Once()
+
+		suite.scene.debugDraw = dd
+		suite.scene.cam = cam
+		suite.scene.name = "test-scene"
+
+		err := suite.scene.DrawCalls()
 		suite.Error(err)
 		suite.Contains(err.Error(), `debug draw failed in scene "test-scene"`)
 		suite.Contains(err.Error(), "draw boom")

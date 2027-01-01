@@ -872,6 +872,12 @@ func (suite *rendererImplTest) TestNewRendererNilWindowPanics() {
 			renderer.NewRenderer(renderer.BackendTypeWGPU, nil, renderer.WithMSAA(renderer.MSAA8x))
 		})
 	})
+
+	suite.Run("should still panic with nil window when present mode option is provided", func() {
+		suite.Panics(func() {
+			renderer.NewRenderer(renderer.BackendTypeWGPU, nil, renderer.WithPresentMode(renderer.PresentModeVSync))
+		})
+	})
 }
 
 func (suite *rendererImplTest) TestWithPipeline() {

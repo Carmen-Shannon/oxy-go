@@ -1,12 +1,13 @@
 package debugdraw
 
 import (
+	"github.com/Carmen-Shannon/webgpu/wgpu"
+
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	bgp "github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/shader"
-	"github.com/Carmen-Shannon/webgpu/wgpu"
 )
 
 // DebugDrawOption is a functional option for configuring a debugDrawImpl.

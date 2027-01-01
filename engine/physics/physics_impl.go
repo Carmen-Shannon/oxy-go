@@ -6,6 +6,7 @@ import (
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
@@ -20,11 +21,6 @@ const defaultCollisionEventBufferSize = 1024
 // colliding pair across readback frames.
 type collisionPairKey struct {
 	a, b uint64
-}
-
-// collisionHandler is a registered edge-triggered collision event subscriber.
-type collisionHandler struct {
-	fn func(collision.CollisionNotification)
 }
 
 // physicsImpl is the implementation of the Physics interface. It manages GPU-side
@@ -90,7 +86,7 @@ type physicsImpl struct {
 	collisionMu       sync.Mutex
 	pendingCollisions []collision.CollisionEvent
 
-	collisionHandlers []*collisionHandler
+	collisionHandlers common.HandlerRegistry[func(collision.CollisionNotification)]
 	prevCollisions    map[collisionPairKey]collision.CollisionEvent
 
 	lc lifecycle.Lifecycle

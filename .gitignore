@@ -3,5 +3,6 @@
 *.exe
 **/mocks/
 *.out
+coverage_*
 .vscode/
 server/

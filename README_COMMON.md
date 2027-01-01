@@ -12,6 +12,7 @@ The `common` package provides shared types, math utilities, and constants used t
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `delegate.go`                           | Generic delegation interface and embeddable implementation for mock/test routing                                                |
 | `frustum.go`                            | View frustum representation and plane extraction for culling                                                                    |
+| `handler_registry.go`                   | Generic concurrency-safe registry of handler callbacks with pointer-identity removal                                            |
 | `key_codes.go`                          | Cross-platform virtual key codes matching GLFW                                                                                  |
 | `math.go`                               | 4×4 matrix math, projection, view, model transforms, and unsafe byte conversions                                                |
 | `readfile_native.go` / `readfile_js.go` | Platform file-read abstraction: `ReadFile` uses the native filesystem on desktop builds and the browser Fetch API under GOOS=js |
@@ -200,6 +201,31 @@ Plain structs used to shuttle data between the loader, material, and bind group 
 | ------------ | -------------------------------------------------------------------------- |
 | `Coalesce()` | Returns the first non-zero value from a variadic list of comparable values |
 | `ToPtr()`    | Returns a pointer to the given value of any type `T`                       |
+
+---
+
+## Handler Registry (`handler_registry.go`)
+
+A generic, concurrency-safe registry of handler callbacks. The zero value is ready to use; registration order is preserved and entries are removed by pointer identity.
+
+### Types
+
+| Type                 | Description                                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `HandlerRegistry[T]` | Concurrency-safe registry of handler callbacks; zero value ready to use; registration order preserved; entries removed by pointer identity |
+| `HandlerEntry[T]`    | Opaque handle returned by Add, used to remove a registered handler                                                                         |
+
+### Methods
+
+| Method                                                 | Description                                                                                                                                                               |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Add(fn T) *HandlerEntry[T]`                           | Appends fn in registration order and returns its entry handle                                                                                                             |
+| `Remove(entry *HandlerEntry[T]) (removed, empty bool)` | Removes by pointer identity; returns whether it was found and whether the registry is now empty; unknown or already-removed entries are a no-op returning `false, false`  |
+| `Len() int`                                            | Returns the number of registered handlers                                                                                                                                 |
+| `Snapshot() []T`                                       | Returns a copy of the handlers in registration order; safe to invoke without holding the registry lock; mutating the returned slice does not affect the registry          |
+| `Subscribe(fn T) func()`                               | Registers fn and returns an idempotent unsubscribe closure that removes the entry by pointer identity; no lock is held during handler invocation |
+
+`engine/collision`, `engine/physics`, and `engine/events.go` use `HandlerRegistry` for their overlap, collision, and engine event handlers.
 
 ---
 

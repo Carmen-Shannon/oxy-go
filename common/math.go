@@ -397,7 +397,9 @@ func RotationBasis(rx, ry, rz float32) [3][3]float32 {
 // stored as [x, y, z, w].
 //
 // This function composes Ry·Rx·Rz (rotations applied around Y, then X, then Z),
-// matching the convention used by [RotationBasis] and [BuildModelMatrix].
+// matching the convention used by [RotationBasis] and [BuildModelMatrix]. It
+// corrects the previous composition order, which changes spawn orientation for
+// physics bodies registered with Euler rotation.
 //
 // Parameters:
 //   - euler: rotation angles as [3]float32 in XYZ order (radians)

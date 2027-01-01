@@ -25,7 +25,7 @@ type collisionImpl struct {
 	pending        []OverlapEvent
 
 	// overlapHandlers are the edge-triggered overlap notification subscribers.
-	overlapHandlers []*overlapHandler
+	overlapHandlers common.HandlerRegistry[func(OverlapNotification)]
 
 	// prevPairs tracks the previous Prepare call's overlapping pairs keyed by the
 	// normalized (min, max) bounding-shape ID pair, holding the event data used
@@ -52,12 +52,6 @@ type boundingShapeState struct {
 	extents   [3]float32    // world-scaled half extents (box shapes only)
 	radius    float32       // world-scaled radius (sphere shapes only)
 	worldAABB [6]float32    // minX, minY, minZ, maxX, maxY, maxZ
-}
-
-// overlapHandler wraps a subscribed edge-triggered overlap callback so that
-// subscribers can be removed by pointer identity.
-type overlapHandler struct {
-	fn func(OverlapNotification)
 }
 
 // composeLocalMatrix builds the shape's local T*R matrix from its Position and
@@ -149,20 +143,19 @@ func buildEdgeNotifications(prev, current map[[2]uint64]OverlapEvent) []OverlapN
 	return notifications
 }
 
-// dispatchOverlapNotifications snapshots the registered overlap handler
-// pointers per notification under the read lock, then invokes each handler
-// without holding the collision lock.
+// dispatchOverlapNotifications snapshots the registered overlap handlers per
+// notification under the registry read lock, then invokes each handler without
+// holding any lock.
 //
 // Parameters:
 //   - notifications: the edge notifications to deliver
 func (c *collisionImpl) dispatchOverlapNotifications(notifications []OverlapNotification) {
 	for _, notification := range notifications {
-		c.mu.RLock()
-		handlers := make([]*overlapHandler, len(c.overlapHandlers))
-		copy(handlers, c.overlapHandlers)
-		c.mu.RUnlock()
+		// Re-snapshot per notification deliberately: an unsubscribe made inside a
+		// handler takes effect for subsequent notifications in the same batch.
+		handlers := c.overlapHandlers.Snapshot()
 		for _, h := range handlers {
-			h.fn(notification)
+			h(notification)
 		}
 	}
 }

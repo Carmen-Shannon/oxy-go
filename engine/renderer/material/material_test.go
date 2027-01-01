@@ -188,8 +188,6 @@ func (suite *materialTest) TestWithPipelineOptions() {
 	})
 }
 
-// --- WithGBufferExcluded ---
-
 func (suite *materialTest) TestWithGBufferExcluded() {
 	suite.Run("should set gbuffer excluded to true", func() {
 		m := material.NewMaterial(material.WithGBufferExcluded(true))
@@ -200,8 +198,6 @@ func (suite *materialTest) TestWithGBufferExcluded() {
 		suite.False(m.GBufferExcluded())
 	})
 }
-
-// --- Snapshot ---
 
 func (suite *materialTest) TestSnapshot() {
 	suite.Run("should omit pipeline when pipeline config is zero", func() {
@@ -259,8 +255,6 @@ func (suite *materialTest) TestSetBindGroupProvider() {
 		suite.Nil(suite.m.BindGroupProvider())
 	})
 }
-
-// --- SetGBufferExcluded ---
 
 func (suite *materialTest) TestSetGBufferExcluded() {
 	suite.Run("should set gbuffer excluded to true", func() {
