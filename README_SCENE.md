@@ -1,6 +1,6 @@
 # Scene System
 
-The `engine/scene` package is the central orchestrator of the oxy-go engine. A Scene owns a Camera, a Renderer, and a pool of Animators. It manages GameObjects, lights, shadows, Forward+ light culling, and all per-frame GPU work — from compute dispatch through draw calls. Scenes can be hot-swapped via the `Active` flag to switch between views or levels.
+The `engine/scene` package is the central orchestrator of the oxy-go engine. A Scene owns a Camera, a Renderer, and a pool of Animators. It manages GameObjects, lights, shadows, Forward+ light culling, and all per-frame GPU work — from compute dispatch through draw calls. Scene execution and render eligibility are driven by lifecycle state — the engine renders `Running` scenes and runs compute-only phases for `Paused` scenes (see `Lifecycle()`).
 
 **Package path:** `github.com/Carmen-Shannon/oxy-go/engine/scene`
 
@@ -20,7 +20,7 @@ Scene (public interface)
       └── computePool      — DynamicWorkerPool for parallel CPU prep
 ```
 
-The Scene performs all GPU wiring automatically. When a GameObject is `Add`-ed, the Scene:
+The Scene performs all GPU wiring automatically. When a GameObject is added via `AddGameObject`, the Scene:
 
 1. Creates (or reuses) an Animator for the object's Model
 2. Registers compute and render pipelines on the Renderer
@@ -40,7 +40,7 @@ func NewScene(
 ) Scene
 ```
 
-Creates a new Scene. Both required arguments (camera, renderer) must be non-nil — panics otherwise. The vertex shader is loaded internally from the engine's standard shader assets.
+Creates a new Scene. Both required arguments (camera, renderer) must be non-nil — panics otherwise. The vertex shader is loaded internally from the engine's standard shader assets. The scene also records the camera bind group layout descriptor (`cameraGroupIndex` / `cameraGroupDesc`), seeded with the vertex-only camera layout from `simple-vert.wgsl`; lighting initialization updates it to the merged VERTEX|FRAGMENT layout, and the descriptor is passed as the override when registering material render pipelines (see GPU Resource Wiring).
 
 ---
 
@@ -48,19 +48,27 @@ Creates a new Scene. Both required arguments (camera, renderer) must be non-nil 
 
 The `NewScene` constructor accepts variadic `SceneBuilderOption` functions:
 
-| Option                                              | Description                                                                                                |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `WithActive(active)`                                | Sets whether the scene starts active for rendering. Default: `false`.                                      |
-| `WithObjects(objects...)`                           | Adds initial GameObjects. Assigns IDs and persists non-ephemeral objects.                                  |
-| `WithComputeWorkers(n)`                             | Sets the number of parallel CPU prep goroutines. Default: `max(runtime.NumCPU()-1, 1)`.                    |
-| `WithCullingDisabled(disabled)`                     | Disables GPU frustum culling. Default: `false` (culling enabled).                                          |
-| `WithLighting(handler)`                             | Sets the `light.LightingHandler` for the scene. Enables lighting, shadows, and Forward+ culling.           |
-| `WithPhysics(opts ...physics.PhysicsBuilderOption)` | Configures the physics subsystem with the given builder options; constructs the Physics handler internally |
-| `WithScreenSize(width, height)`                     | Sets the initial screen dimensions for light culling tile calculations and shadow map setup.               |
-| `WithMaxBonesGPU(n uint64)`                         | Sets the maximum number of bones per skinned model instance for GPU buffer allocation. Default: `64`.      |
-| `WithLODEnabled(enabled bool)`                      | Enables per-frame distance-based LOD mesh selection.                                                       |
-| `WithLODDistances(lod1, lod2 float32)`              | Camera distance thresholds: objects beyond `lod1` use LOD1; objects beyond `lod2` use LOD2.                |
-| `WithLODShadowBias(bias int)`                       | Extra LOD levels applied to shadow rendering. Default: `1` (shadow passes use one coarser LOD level).      |
+| Option                                               | Description                                                                                                |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `WithObjects(objects...)`                            | Adds initial GameObjects. Assigns IDs and persists non-ephemeral objects.                                  |
+| `WithComputeWorkers(n)`                              | Sets the number of parallel CPU prep goroutines. Default: `max(runtime.NumCPU()-1, 1)`.                    |
+| `WithCullingDisabled(disabled)`                      | Disables GPU frustum culling. Default: `false` (culling enabled).                                          |
+| `WithLighting(handler)`                              | Sets the `light.LightingHandler` for the scene. Enables lighting, shadows, and Forward+ culling.           |
+| `WithGBufferHandler(handler gbuffer.Handler)`        | Sets the `gbuffer.Handler` for G-buffer rendering.                                                         |
+| `WithSSAOHandler(handler ssao.Handler)`              | Sets the `ssao.Handler` for screen-space ambient occlusion.                                                |
+| `WithCompositionHandler(handler composition.Handler)`| Sets the `composition.Handler` for tone mapping and composition.                                           |
+| `WithSSRHandler(handler ssr.Handler)`                | Sets the `ssr.Handler` for screen-space reflections.                                                       |
+| `WithTAAHandler(handler taa.Handler)`                | Sets the `taa.Handler` for temporal anti-aliasing.                                                         |
+| `WithPhysicsHandler(handler physics.Physics)`        | Attaches the `physics.Physics` handler to the scene.                                                       |
+| `WithCollisionHandler(handler collision.Collision)`  | Attaches the optional CPU bounding-shape handler (opt-in; the scene's handler stays `nil` unless this option is provided). |
+| `WithCollisionEvents()`                               | Enables per-frame GPU collision-event readback from the physics contact buffer into the physics handler's event queue and allocates the collision staging buffer (opt-in; disabled by default — no staging buffer is allocated). |
+| `WithFluidHandler(handler fluid.Fluid)`              | Attaches the `fluid.Fluid` handler for particle-based (PBF) fluid simulation.                              |
+| `WithFluidFieldHandler(handler fluid.FluidField)`    | Attaches the `fluid.FluidField` handler for far-field shallow-water simulation.                            |
+| `WithScreenSize(width, height)`                      | Sets the initial screen dimensions for light culling tile calculations and shadow map setup.               |
+| `WithMaxBonesGPU(n uint64)`                          | Sets the maximum number of bones per skinned model instance for GPU buffer allocation. Default: `64`.      |
+| `WithLODEnabled(enabled bool)`                       | Enables per-frame distance-based LOD mesh selection.                                                       |
+| `WithLODDistances(lod1, lod2 float32)`               | Camera distance thresholds: objects beyond `lod1` use LOD1; objects beyond `lod2` use LOD2.                |
+| `WithLODShadowBias(bias int)`                        | Extra LOD levels applied to shadow rendering. Default: `1` (shadow passes use one coarser LOD level).      |
 
 ---
 
@@ -71,8 +79,8 @@ The `NewScene` constructor accepts variadic `SceneBuilderOption` functions:
 | Method                                       | Description                                                                                                            |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `AddGameObject(obj, pipelineOpts...) uint64` | Adds a GameObject, auto-creates/reuses an Animator, registers pipelines, inits GPU resources, returns the assigned ID. |
-| `Get(id) GameObject`                         | Retrieves a non-ephemeral object by ID, or `nil`.                                                                      |
-| `RemoveGameObject(id)`                       | Removes a non-ephemeral object and swap-removes its instance from the animator.                                        |
+| `Get(id) GameObject`                         | Retrieves a persisted or ephemeral object by ID, or `nil`.                                                                      |
+| `RemoveGameObject(id)`                       | Removes a persisted or ephemeral object and swap-removes its instance from the animator.                                        |
 | `Count() int`                                | Number of persisted (non-ephemeral) objects.                                                                           |
 | `CountEphemeral() int`                       | Total instance count across all animators.                                                                             |
 | `UpdateMaterial(mat material.Material) error` | Uploads the material's current scalar surface properties to its initialized `GPUMaterialParams` uniform. Returns an error if the material is nil, the scene has no renderer, or the material's params target is not initialized. |
@@ -88,8 +96,7 @@ Shaders are resolved automatically inside `AddGameObject` based on whether the m
 | ------------------------------ | ------------------------------------------ |
 | `Name() string`                | Returns the scene's identifier.            |
 | `SetName(name)`                | Sets the scene's identifier.               |
-| `Active() bool`                | Whether the scene is active for rendering. |
-| `SetActive(active)`            | Enables or disables the scene.             |
+| `Lifecycle() lifecycle.Lifecycle` | Returns the lifecycle manager; its state drives execution and render eligibility. |
 | `Camera() Camera`              | Returns the attached camera.               |
 | `SetCamera(cam)`               | Replaces the camera.                       |
 | `Renderer() Renderer`          | Returns the attached renderer.             |
@@ -102,6 +109,16 @@ Shaders are resolved automatically inside `AddGameObject` based on whether the m
 | Method                                  | Description                                  |
 | --------------------------------------- | -------------------------------------------- |
 | `SetPhysicsHandler(ph physics.Physics)` | Sets the physics handler for GPU simulation. |
+
+### Collision
+
+| Method                                  | Description                                                                                                       |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `CollisionHandler() collision.Collision` | Returns the scene's optional CPU bounding-shape handler, or `nil` when not configured via `WithCollisionHandler`. |
+
+The CPU bounding-shape handler is opt-in (`WithCollisionHandler`). When configured, `PrepareCompute` calls `handler.Prepare` every frame with a transform lookup plus a lock-free bone lookup closure that resolves `obj.Animator().BoneWorldMatrix(uint32(obj.AnimatorInstanceID()), boneIndex)` and returns `false` when the object or its animator is nil (see `README_ANIMATOR.md` for `BoneWorldMatrix` semantics).
+
+`WithCollisionEvents()` is separate from `WithCollisionHandler`: it enables GPU collision-event readback into the physics handler's event queue (allocating the collision staging buffer). With it enabled, the physics handler drives edge-triggered `Physics.OnCollisionEvent` notifications, and the engine-level `Engine.OnCollisionEvent` frame-boundary registry dispatches those transitions after `Present` (see `README_ENGINE.md`). `Engine.OnOverlapEvent`, by contrast, binds to `Scene.CollisionHandler()` (configured via `WithCollisionHandler`) and is fed by the CPU `Collision.Prepare` path, which runs whenever the collision handler exists. Without `WithCollisionEvents()`, no collision staging buffer is allocated and no physics contact events are produced.
 
 ### Resize
 
@@ -120,7 +137,7 @@ Shaders are resolved automatically inside `AddGameObject` based on whether the m
 | `AmbientColor() [3]float32` | Returns the scene’s ambient RGB color.                                                                                         |
 | `SetAmbientColor(color)`    | Sets the ambient RGB color.                                                                                                    |
 
-All lighting/shadow/culling initialization methods (`initLighting`, `initShadowMap`, `initCSMShadowLitBindGroup`, `initGBuffer`, `initSSAO`, `initSSAOLitBindGroup`, `initContactShadows`, `initLightCullResources`, `initComposition`, `initSSR`, `initLightBindGroup`, `initPhysics`) are **unexported** and called automatically by `AddLight` on the first light addition. Shadow configuration is handled by the `light.LightingHandler` and its sub-handlers passed via `WithLighting`.
+All lighting/shadow/culling initialization methods (`initLighting`, `initShadowMap`, `initCSMShadowLitBindGroup`, `initGBuffer`, `initSSAO`, `initSSAOLitBindGroup`, `initContactShadows`, `initLightCullResources`, `initComposition`, `initSSR`, `initLightBindGroup`, `reinitCameraBGPForLitPipeline`) are **unexported** and called automatically by `AddLight` on the first light addition. `initPhysics` is instead invoked by a `LifecycleStateStarting` hook registered in `SetPhysicsHandler`. Shadow configuration is handled by the `light.LightingHandler` and its sub-handlers passed via `WithLighting`.
 
 ### Frame Methods
 
@@ -132,7 +149,7 @@ All lighting/shadow/culling initialization methods (`initLighting`, `initShadowM
 | `PrepareShadows()`                | Renders all shadow depth passes: dual-cascade CSM + spot/point cube shadow atlas with viewport switching.                                                                         |
 | `PrepareLights()`                 | Marshals the current light list into the GPU light buffer. Must be called after `PrepareShadows` so shadow index assignments are up to date.                                      |
 | `PrepareLightCulling()`           | Updates the light cull uniform buffer and dispatches the Forward+ tile assignment compute shader.                                                                                 |
-| `PrepareGBuffer()`                | Renders the G-Buffer MRT pre-pass (normals, albedo, depth)                                                                                                                        |
+| `PrepareGBuffer()`                | Renders the G-Buffer MRT pre-pass (normals, albedo, depth). Skips materials whose `GBufferExcluded()` is true (checked before any bind-group work)                                                                                                                        |
 | `PrepareSSAO()`                   | Dispatches the SSAO compute pass and bilateral blur                                                                                                                               |
 | `PrepareContactShadows()`         | Dispatches the screen-space contact shadow ray march compute pass                                                                                                                 |
 | `PrepareSSR()`                    | Dispatches the Hi-Z SSR compute pass                                                                                                                                              |
@@ -151,7 +168,7 @@ The following sequence matches the engine's `handleRender` call order each frame
 2. `PrepareCompute` — camera update, animation advance, buffer writes, compute dispatch
 3. `PrepareShadows` — shadow depth passes (CSM + spot/point atlas)
 4. `PrepareLights` — marshal updated light list into the GPU light buffer
-5. `PrepareGBuffer` — G-Buffer MRT pre-pass (normals, albedo, depth)
+5. `PrepareGBuffer` — G-Buffer MRT pre-pass (normals, albedo, depth); skips G-Buffer-excluded materials
 6. `PrepareLightCulling` — Forward+ tile assignment compute shader
 7. `PrepareSSAO` — SSAO hemisphere sampling and bilateral blur
 8. `PrepareContactShadows` — contact shadow screen-space ray march
@@ -179,7 +196,7 @@ A typical frame follows this order:
 
 3. **Shadow pass** (`PrepareShadows`) — renders depth-only passes for the directional dual-cascade CSM atlas and any shadow-casting spot/point lights (16-tap Poisson PCF, no blur pass).
 
-4. (internal) G-Buffer pre-pass      — MRT geometry pass (position, normal, albedo) when GI is active
+4. (internal) G-Buffer pre-pass      — MRT geometry pass (normal, albedo, depth) when GI is active
 
 5. (internal) SSAO compute           — hemisphere sampling + bilateral blur when SSAO handler present
 
@@ -198,13 +215,13 @@ A typical frame follows this order:
 9. renderer.Present()
 ```
 
-Steps 2–8 are handled internally when lighting is enabled via `WithLighting` and lights have been added. For unlit scenes these steps are skipped automatically. GI steps (4–5, 7–7.7, 8) are only executed when the corresponding sub-handlers are present on the `LightingHandler`.
+Steps 2–8 are handled internally when lighting is enabled via `WithLighting` and lights have been added. When `BeginHDRFrame` fails (e.g. for an unlit scene) the engine falls back to `BeginFrame` and still runs `DrawCalls()`; the handler-gated `Prepare*` calls are no-ops via their `Enabled()` checks. The G-Buffer, SSAO, SSR, TAA, and Composition steps (4–5, 7–7.7, 8) each run only when their corresponding scene handler — set via `WithGBufferHandler`, `WithSSAOHandler`, `WithSSRHandler`, `WithTAAHandler`, and `WithCompositionHandler` — is enabled; only shadow and contact-shadow handling live on the `LightingHandler`.
 
 ---
 
 ## Animator Pool
 
-The Scene maintains an `animatorPool` mapping each unique `Model` to a slice of `Animator` instances. When `Add` is called:
+The Scene maintains an `animatorPool` mapping each unique `Model` to a slice of `Animator` instances. When `AddGameObject` is called:
 
 - If an Animator for the Model exists with capacity, the object is added as a new instance.
 - If all Animators for the Model are full, a new Animator is created with fresh pipelines and GPU resources.
@@ -232,6 +249,10 @@ The Scene uses shader annotation declarations to automatically wire bind groups 
 | `@oxy:provider animator`    | Animator's output BGP                    |
 
 Bind group types (`@oxy:group`) are also matched by their declared data type (e.g., `InstanceData`, `Camera`, `Light`, `ShadowData`, `TileUniforms`, etc.).
+
+The Scene also pins the camera bind group layout so material pipelines match the actual layout of the shared camera group. `NewScene` records the vertex-only camera layout from `simple-vert.wgsl`, and lighting initialization (`reinitCameraBGPForLitPipeline`) updates it to the merged VERTEX|FRAGMENT layout from the lit fragment shader. When registering a material's render pipeline, the scene appends `pipeline.WithBindGroupLayoutOverride(cameraGroupIndex, cameraGroupDesc)` (guarded by a non-nil descriptor), so material pipelines with custom fragment shaders (overlays/tints) match the camera bind group layout in both lit and unlit scenes.
+
+**Ordering:** lights must be added before game objects whose materials use custom fragment shaders. Material pipelines are registered at `AddGameObject` time with the descriptor snapshot current at that moment; adding a light later recreates the camera bind group with VERTEX|FRAGMENT visibility, which would leave an earlier-registered custom-fragment material pipeline mismatched.
 
 ---
 

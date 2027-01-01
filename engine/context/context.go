@@ -17,7 +17,8 @@ type Context interface {
 	//   - A boolean indicating whether the scene was found in the context (true) or not (false).
 	Scene(key int) (scene.Scene, bool)
 
-	// Scenes returns a map of all scenes currently registered in the context, where the keys are the unique identifiers for the scenes and the values are the corresponding scene instances.
+	// Scenes returns a defensive copy of a map of all scenes currently registered in the context, where the keys are the unique identifiers for the scenes and the values are the corresponding scene instances.
+	// The returned map is a copy; callers may safely read from or modify it without affecting the context.
 	//
 	// Returns:
 	//   - A map containing all registered scenes in the context, with scene keys as integers and scene instances as values.
@@ -60,7 +61,9 @@ func (c *context) Scene(key int) (scene.Scene, bool) {
 func (c *context) Scenes() map[int]scene.Scene {
 	c.sceneMu.Lock()
 	defer c.sceneMu.Unlock()
-	return c.scenes
+	copied := make(map[int]scene.Scene, len(c.scenes))
+	maps.Copy(copied, c.scenes)
+	return copied
 }
 
 func (c *context) SetScenes(scenes map[int]scene.Scene) {
@@ -83,3 +86,5 @@ func (c *context) Set(key string, value any) {
 	defer c.valuesMu.Unlock()
 	c.values[key] = value
 }
+
+var _ Context = &context{}

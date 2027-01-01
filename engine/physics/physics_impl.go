@@ -1,13 +1,27 @@
 package physics
 
 import (
-	"math"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 )
+
+// defaultCollisionEventBufferSize bounds the pendingCollisions queue. When a
+// frame's collision events would grow the queue beyond this size, the oldest
+// events are dropped to keep memory usage bounded.
+const defaultCollisionEventBufferSize = 1024
+
+// collisionPairKey is the normalized (min, max) object-ID pair identifying a
+// colliding pair across readback frames.
+type collisionPairKey struct {
+	a, b uint64
+}
 
 // physicsImpl is the implementation of the Physics interface. It manages GPU-side
 // rigid body simulation state including body/particle registration, fixed-timestep
@@ -41,11 +55,17 @@ type physicsImpl struct {
 	bodyIdxMask  uint32
 
 	meshColliderCount    int
+	maxMeshColliders     int
 	maxMeshColliderWords int
 	colliderWordOffset   int
 
 	meshColliderTriCounts  []uint32
 	meshColliderNodeCounts []uint32
+
+	// meshColliderOwners holds the owning body slot index per registered mesh
+	// collider ID, or -1 once the owning body has been removed and the
+	// collider deactivated.
+	meshColliderOwners []int
 
 	gravity [3]float32
 
@@ -53,34 +73,45 @@ type physicsImpl struct {
 	boundaryYRanges [6][4]float32
 	boundaryCount   int
 
-	readbackRequested bool
-	readbackPending   bool
+	readbackRequested atomic.Bool
+	readbackPending   atomic.Bool
 	stagingBuffer     *wgpu.Buffer
 	stagedWriteData   []bind_group_provider.BufferWrite
+
+	bodyObjectIDs []uint64 // reverse map: body slot index → object ID
+
+	collisionRecordCapacity int
+	collisionStagingBuffer  *wgpu.Buffer
+
+	collisionMu       sync.Mutex
+	pendingCollisions []collision.CollisionEvent
+
+	collisionHandlers common.HandlerRegistry[func(collision.CollisionNotification)]
+	prevCollisions    map[collisionPairKey]collision.CollisionEvent
 
 	lc lifecycle.Lifecycle
 }
 
-// eulerToQuaternion converts XYZ Euler angles (in radians) to a unit quaternion
-// stored as [x, y, z, w].
+// slotObjectID resolves a GPU body slot index to its registered object ID.
+// It reports false for out-of-range slots, deactivated (nil) bodies, or slots
+// whose object ID is zero (never registered).
 //
 // Parameters:
-//   - euler: rotation angles as [3]float32 in XYZ order (radians)
+//   - slot: the GPU body slot index from a contact record
 //
 // Returns:
-//   - [4]float32: unit quaternion as [x, y, z, w]
-func eulerToQuaternion(euler [3]float32) [4]float32 {
-	cx := float32(math.Cos(float64(euler[0] * 0.5)))
-	sx := float32(math.Sin(float64(euler[0] * 0.5)))
-	cy := float32(math.Cos(float64(euler[1] * 0.5)))
-	sy := float32(math.Sin(float64(euler[1] * 0.5)))
-	cz := float32(math.Cos(float64(euler[2] * 0.5)))
-	sz := float32(math.Sin(float64(euler[2] * 0.5)))
-
-	return [4]float32{
-		sx*cy*cz - cx*sy*sz,
-		cx*sy*cz + sx*cy*sz,
-		cx*cy*sz - sx*sy*cz,
-		cx*cy*cz + sx*sy*sz,
+//   - uint64: the object ID mapped to the slot
+//   - bool: true when the slot resolved to a live registered body
+func (p *physicsImpl) slotObjectID(slot uint32) (uint64, bool) {
+	if int(slot) >= len(p.bodies) || int(slot) >= len(p.bodyObjectIDs) {
+		return 0, false
 	}
+	if p.bodies[slot] == nil {
+		return 0, false
+	}
+	objID := p.bodyObjectIDs[slot]
+	if objID == 0 {
+		return 0, false
+	}
+	return objID, true
 }

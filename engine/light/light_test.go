@@ -40,6 +40,20 @@ func (suite *lightTest) TestNewLight() {
 	})
 }
 
+func (suite *lightTest) TestWithID() {
+	suite.Run("should set and return the light ID", func() {
+		l := light.NewLight(light.LightTypeDirectional, light.WithID(7))
+		suite.Equal(uint64(7), l.ID())
+	})
+}
+
+func (suite *lightTest) TestWithName() {
+	suite.Run("should set and return the light name", func() {
+		l := light.NewLight(light.LightTypeDirectional, light.WithName("sun"))
+		suite.Equal("sun", l.Name())
+	})
+}
+
 func (suite *lightTest) TestType() {
 	suite.Run("should return LightTypeDirectional", func() {
 		l := light.NewLight(light.LightTypeDirectional)
@@ -199,5 +213,48 @@ func (suite *lightTest) TestSetShadowBias() {
 	suite.Run("should update the shadow bias", func() {
 		suite.light.SetShadowBias(0.001)
 		suite.Equal(float32(0.001), suite.light.ShadowBias())
+	})
+}
+
+func (suite *lightTest) TestSnapshot() {
+	suite.Run("includes all editable fields with cone degrees", func() {
+		l := light.NewLight(
+			light.LightTypeSpot,
+			light.WithPosition(1, 2, 3),
+			light.WithDirection(0, -1, 0),
+			light.WithColor(1, 0, 0),
+			light.WithIntensity(2),
+			light.WithRange(50),
+			light.WithSpotCone(25, 35),
+			light.WithEnabled(false),
+			light.WithEphemeral(true),
+			light.WithCastsShadows(true),
+			light.WithShadowBias(0.001),
+		)
+		l.SetID(42)
+		l.SetName("sun")
+
+		snap := l.Snapshot()
+		suite.Equal(uint64(42), snap["id"])
+		suite.Equal("sun", snap["name"])
+		suite.Equal(light.LightTypeSpot, snap["type"])
+		suite.Equal([3]float32{1, 2, 3}, snap["position"])
+		suite.Equal([3]float32{0, -1, 0}, snap["direction"])
+		suite.Equal([3]float32{1, 0, 0}, snap["color"])
+		suite.InDelta(float32(2), snap["intensity"].(float32), 1e-6)
+		suite.InDelta(float32(50), snap["range"].(float32), 1e-6)
+		suite.InDelta(float32(25), snap["innerConeDegrees"].(float32), 1e-3)
+		suite.InDelta(float32(35), snap["outerConeDegrees"].(float32), 1e-3)
+		suite.Equal(false, snap["enabled"])
+		suite.Equal(true, snap["ephemeral"])
+		suite.Equal(true, snap["castsShadows"])
+		suite.InDelta(float32(0.001), snap["shadowBias"].(float32), 1e-6)
+	})
+
+	suite.Run("directional light reports default cone degrees", func() {
+		l := light.NewLight(light.LightTypeDirectional)
+		snap := l.Snapshot()
+		suite.InDelta(float32(25), snap["innerConeDegrees"].(float32), 1e-2)
+		suite.InDelta(float32(35), snap["outerConeDegrees"].(float32), 1e-2)
 	})
 }

@@ -22,6 +22,19 @@ func WithID(id uint64) GameObjectBuilderOption {
 	}
 }
 
+// WithName sets the name of the GameObject.
+//
+// Parameters:
+//   - name: the name to assign
+//
+// Returns:
+//   - GameObjectBuilderOption: functional option to set the Name
+func WithName(name string) GameObjectBuilderOption {
+	return func(obj *gameObject) {
+		obj.name = name
+	}
+}
+
 // WithEnabled sets whether the GameObject is enabled for rendering.
 //
 // Parameters:

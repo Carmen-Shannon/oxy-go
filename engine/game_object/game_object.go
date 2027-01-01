@@ -24,6 +24,18 @@ type GameObject interface {
 	//   - uint64: the object ID
 	ID() uint64
 
+	// Name returns the object's name.
+	//
+	// Returns:
+	//   - string: the object name
+	Name() string
+
+	// SetName sets the object's name.
+	//
+	// Parameters:
+	//   - name: the name to assign
+	SetName(name string)
+
 	// Enabled returns whether this object is enabled for rendering.
 	//
 	// Returns:
@@ -186,11 +198,23 @@ type GameObject interface {
 	// Parameters:
 	//   - excluded: true to mark the instance as contact-shadow excluded
 	SetContactShadowExcluded(excluded bool)
+
+	// Snapshot returns a JSON-serializable editor view of this GameObject.
+	// It exposes identity, enabled/ephemeral flags, contact-shadow exclusion,
+	// transform data (current and initial values), and snapshots of the attached
+	// model, light, and rigid body when present; GPU and animator internals are
+	// excluded.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the object's editable fields
+	Snapshot() map[string]any
 }
 
 var _ GameObject = &gameObject{}
 
 func (g *gameObject) ID() uint64                           { return g.id }
+func (g *gameObject) Name() string                         { return g.name }
+func (g *gameObject) SetName(name string)                  { g.name = name }
 func (g *gameObject) Enabled() bool                        { return g.enabled.Load() }
 func (g *gameObject) Ephemeral() bool                      { return g.ephemeral }
 func (g *gameObject) Model() model.Model                   { return g.mdl }
@@ -286,4 +310,38 @@ func (g *gameObject) SetScale(sx, sy, sz float32) {
 	}
 	pos, _ := g.animator.InstanceTransform(uint32(g.animatorInstanceID))
 	g.animator.SetInstanceTransform(uint32(g.animatorInstanceID), pos, [3]float32{sx, sy, sz})
+}
+
+func (g *gameObject) Snapshot() map[string]any {
+	pos, scale, rot, rotSpeed := g.TransformData()
+	snap := map[string]any{
+		"id":                    g.ID(),
+		"name":                  g.Name(),
+		"enabled":               g.Enabled(),
+		"ephemeral":             g.Ephemeral(),
+		"position":              pos,
+		"rotation":              rot,
+		"rotationSpeed":         rotSpeed,
+		"scale":                 scale,
+		"contactShadowExcluded": g.ContactShadowExcluded(),
+		"initialPosition":       g.initialPosition,
+		"initialScale":          g.initialScale,
+		"initialRotation":       g.initialRotation,
+		"initialRotationSpeed":  g.initialRotationSpeed,
+	}
+	if mdl := g.Model(); mdl != nil {
+		snap["model"] = mdl.Snapshot()
+	}
+	if l := g.Light(); l != nil {
+		snap["hasLight"] = true
+		snap["light"] = l.Snapshot()
+	} else {
+		snap["hasLight"] = false
+	}
+	if rb := g.RigidBody(); rb != nil {
+		if sn, ok := rb.(interface{ Snapshot() map[string]any }); ok {
+			snap["rigidBody"] = sn.Snapshot()
+		}
+	}
+	return snap
 }

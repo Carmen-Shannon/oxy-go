@@ -60,6 +60,14 @@ The package follows the standard oxy-go interface-first pattern: a single public
 | `SetRenderPipeline(p *wgpu.RenderPipeline)`   | Sets the GPU render pipeline  |
 | `SetComputePipeline(p *wgpu.ComputePipeline)` | Sets the GPU compute pipeline |
 
+### Bind Group Layout Overrides
+
+| Method                                                                  | Description                                                                                                                            |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `BindGroupLayoutOverride(group int) (wgpu.BindGroupLayoutDescriptor, bool)` | Returns the override descriptor registered for `group`, and whether one exists. `RegisterRenderPipeline` substitutes this descriptor for the merged group layout. |
+
+The renderer merges vertex and fragment `@oxy:group` declarations to build each render pipeline's bind group layouts. `WithBindGroupLayoutOverride` forces one group to use the provided `wgpu.BindGroupLayoutDescriptor` instead. This is required when a pipeline binds a shared group — such as the scene camera — whose actual layout differs from what the merged declarations produce (for example, a material with a custom fragment shader that does not declare the camera group).
+
 ---
 
 ## Builder Options
@@ -81,6 +89,7 @@ The `NewPipeline` constructor accepts variadic `PipelineBuilderOption` functions
 | `WithFrontFace(frontFace)`       | Sets the front face winding order             |
 | `WithWriteMask(mask)`            | Sets the color write mask                     |
 | `WithBlendState(state)`          | Sets the blend state (factors and operations) |
+| `WithBindGroupLayoutOverride(group, desc)` | Overrides the merged bind group layout for `group` with `desc` at pipeline registration (used when a pipeline must match a shared group's actual layout, e.g. the scene camera) |
 
 ---
 
@@ -108,4 +117,4 @@ Builder options are applied after defaults.
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `pipeline.go`         | `Pipeline` interface, `PipelineType` constants, compile-time implementation check, and exported method implementations |
 | `pipeline_impl.go`    | Unexported `pipeline` struct definition                                                                                |
-| `pipeline_builder.go` | `PipelineBuilderOption` type and 13 builder functions                                                                  |
+| `pipeline_builder.go` | `PipelineBuilderOption` type and 14 builder functions                                                                  |

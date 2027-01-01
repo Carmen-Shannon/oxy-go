@@ -51,6 +51,7 @@ func newPlatformWindow(w *window) (platformBackend, error) {
 		if key == glfw.KeyEscape && action == glfw.Press {
 			gw.running = false
 			win.SetShouldClose(true)
+			w.notifyClose()
 			return
 		}
 		switch action {
@@ -106,6 +107,12 @@ func newPlatformWindow(w *window) (platformBackend, error) {
 		if w.onResize != nil {
 			w.onResize(width, height)
 		}
+	})
+
+	// Notify the application when a close is requested (e.g. the titlebar close button).
+	// Reference: https://pkg.go.dev/github.com/go-gl/glfw/v3.4/glfw#Window.SetCloseCallback
+	win.SetCloseCallback(func(_ *glfw.Window) {
+		w.notifyClose()
 	})
 
 	// Update stored dimensions to reflect actual framebuffer size (may differ from requested on high-DPI).

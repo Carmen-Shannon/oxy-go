@@ -24,7 +24,7 @@ type EngineBuilderOption func(*engine)
 // Returns:
 //   - EngineBuilderOption: option function to apply
 func WithProfiling(enabled bool) EngineBuilderOption {
-	return func(e *engine) { e.profilingEnabled = enabled }
+	return func(e *engine) { e.profilingEnabled.Store(enabled) }
 }
 
 // WithTickRate sets the engine tick rate in frames per second.
@@ -41,12 +41,12 @@ func WithTickRate(fps float64) EngineBuilderOption {
 		if fps <= 0 {
 			fps = 60.0
 		}
-		e.engineTickRate = time.Second / time.Duration(fps)
+		e.engineTickRate.Store(int64(time.Second / time.Duration(fps)))
 	}
 }
 
-// WithWindow sets a custom configured window for the engine to use rather than allowing the engine
-// to create and manage one internally.
+// WithWindow sets a custom configured window for the engine to use. The engine does not
+// create a window internally — callers construct one with window.NewWindow and pass it here.
 //
 // Parameters:
 //   - w: a pre-configured Window instance
@@ -81,10 +81,10 @@ func WithScene(key int, s scene.Scene) EngineBuilderOption {
 func WithRenderFrameLimit(fps float64) EngineBuilderOption {
 	return func(e *engine) {
 		if fps <= 0 {
-			e.renderFrameLimit = 0
+			e.renderFrameLimit.Store(0)
 			return
 		}
-		e.renderFrameLimit = time.Second / time.Duration(fps)
+		e.renderFrameLimit.Store(int64(time.Second / time.Duration(fps)))
 	}
 }
 
@@ -99,25 +99,25 @@ func WithRenderFrameLimit(fps float64) EngineBuilderOption {
 //   - Engine: the newly created engine
 func NewEngine(options ...EngineBuilderOption) Engine {
 	e := &engine{
-		tickRateChannel:  make(chan time.Duration, 1),
-		resizeEvents:     make(chan [2]int, 1),
-		frameRequestCh:   make(chan struct{}),
-		quitChannel:      make(chan struct{}),
-		scenes:           make(map[int]scene.Scene),
-		running:          false,
-		wg:               sync.WaitGroup{},
-		profiler:         profiler.NewProfiler(),
-		profilingEnabled: false,
-		engineTickRate:   time.Second / 60,
-		cmdCtx:           context.NewContext(),
-		cmdQueue:         queue.NewQueue[command.Command](),
+		tickRateChannel:    make(chan time.Duration, 1),
+		resizeEvents:       make(chan [2]int, 1),
+		frameRequestCh:     make(chan struct{}),
+		quitChannel:        make(chan struct{}),
+		scenes:             make(map[int]scene.Scene),
+		wg:                 sync.WaitGroup{},
+		profiler:           profiler.NewProfiler(),
+		cmdCtx:             context.NewContext(),
+		cmdQueue:           queue.NewQueue[command.Command](),
+		eventSubscriptions: make(map[int]*sceneEventSubscription),
 	}
+	e.engineTickRate.Store(int64(time.Second / 60))
 	for _, opt := range options {
 		opt(e)
 	}
 
 	if e.window != nil {
 		e.window.SetResizeCallback(e.resizeCallback)
+		e.window.SetCloseCallback(e.windowCloseCallback)
 	}
 	return e
 }

@@ -6,12 +6,8 @@ import (
 	"math"
 	"sort"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
-)
-
-const (
-	fluidStaticVertexStride  = 64
-	fluidSkinnedVertexStride = 96
 )
 
 // Heightmap is a CPU-side height field used as an optional fluid boundary.
@@ -210,75 +206,6 @@ type fluidBounds struct {
 	min, max [3]float32
 }
 
-// fluidIdentityMatrix returns a column-major 4x4 identity matrix.
-//
-// Returns:
-//   - [16]float32: the identity matrix.
-func fluidIdentityMatrix() [16]float32 {
-	return [16]float32{
-		1, 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, 1, 0,
-		0, 0, 0, 1,
-	}
-}
-
-// fluidTransformPoint transforms a point by a column-major 4x4 matrix.
-//
-// Parameters:
-//   - m: the column-major transform matrix.
-//   - p: the point to transform.
-//
-// Returns:
-//   - [3]float32: the transformed point.
-func fluidTransformPoint(m *[16]float32, p [3]float32) [3]float32 {
-	return [3]float32{
-		m[0]*p[0] + m[4]*p[1] + m[8]*p[2] + m[12],
-		m[1]*p[0] + m[5]*p[1] + m[9]*p[2] + m[13],
-		m[2]*p[0] + m[6]*p[1] + m[10]*p[2] + m[14],
-	}
-}
-
-// fluidSub returns the component-wise difference of two vec3 values.
-//
-// Parameters:
-//   - a: the minuend.
-//   - b: the subtrahend.
-//
-// Returns:
-//   - [3]float32: a - b.
-func fluidSub(a, b [3]float32) [3]float32 {
-	return [3]float32{a[0] - b[0], a[1] - b[1], a[2] - b[2]}
-}
-
-// fluidCross returns the cross product of two vec3 values.
-//
-// Parameters:
-//   - a: the first vector.
-//   - b: the second vector.
-//
-// Returns:
-//   - [3]float32: a × b.
-func fluidCross(a, b [3]float32) [3]float32 {
-	return [3]float32{
-		a[1]*b[2] - a[2]*b[1],
-		a[2]*b[0] - a[0]*b[2],
-		a[0]*b[1] - a[1]*b[0],
-	}
-}
-
-// fluidDot returns the dot product of two vec3 values.
-//
-// Parameters:
-//   - a: the first vector.
-//   - b: the second vector.
-//
-// Returns:
-//   - float32: a · b.
-func fluidDot(a, b [3]float32) float32 {
-	return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
-}
-
 // fluidTriangleSolidAngle returns the signed solid angle subtended by triangle
 // t at point p, computed with the generalized winding solid-angle formula
 // (van Oosterom & Strackee). The result lies in the range (-2π, 2π).
@@ -290,14 +217,14 @@ func fluidDot(a, b [3]float32) float32 {
 // Returns:
 //   - float32: the signed solid angle in radians.
 func fluidTriangleSolidAngle(p [3]float32, t fluidTriangle) float32 {
-	a := fluidSub(t.a, p)
-	b := fluidSub(t.b, p)
-	c := fluidSub(t.c, p)
-	la := float32(math.Sqrt(float64(fluidDot(a, a))))
-	lb := float32(math.Sqrt(float64(fluidDot(b, b))))
-	lc := float32(math.Sqrt(float64(fluidDot(c, c))))
-	num := fluidDot(a, fluidCross(b, c))
-	den := la*lb*lc + fluidDot(a, b)*lc + fluidDot(b, c)*la + fluidDot(c, a)*lb
+	a := common.Sub3(t.a, p)
+	b := common.Sub3(t.b, p)
+	c := common.Sub3(t.c, p)
+	la := float32(math.Sqrt(float64(common.Dot3(a, a))))
+	lb := float32(math.Sqrt(float64(common.Dot3(b, b))))
+	lc := float32(math.Sqrt(float64(common.Dot3(c, c))))
+	num := common.Dot3(a, common.Cross3(b, c))
+	den := la*lb*lc + common.Dot3(a, b)*lc + common.Dot3(b, c)*la + common.Dot3(c, a)*lb
 	return 2 * float32(math.Atan2(float64(num), float64(den)))
 }
 
@@ -373,9 +300,9 @@ func decodeStaticCollider(c staticCollider) ([]fluidTriangle, [3]float32, [3]flo
 		return nil, zero, zero, errors.New("fluid: static collider model has no index data")
 	}
 
-	stride := fluidStaticVertexStride
+	stride := model.StaticVertexStride
 	if c.mdl.Skinned() {
-		stride = fluidSkinnedVertexStride
+		stride = model.SkinnedVertexStride
 	}
 	vertexCount := len(vertexData) / stride
 	if vertexCount == 0 {
@@ -385,7 +312,7 @@ func decodeStaticCollider(c staticCollider) ([]fluidTriangle, [3]float32, [3]flo
 	positions := make([][3]float32, vertexCount)
 	for i := 0; i < vertexCount; i++ {
 		base := i * stride
-		positions[i] = fluidTransformPoint(&c.modelMatrix, [3]float32{
+		positions[i] = common.TransformPoint(c.modelMatrix[:], [3]float32{
 			math.Float32frombits(binary.LittleEndian.Uint32(vertexData[base : base+4])),
 			math.Float32frombits(binary.LittleEndian.Uint32(vertexData[base+4 : base+8])),
 			math.Float32frombits(binary.LittleEndian.Uint32(vertexData[base+8 : base+12])),
@@ -411,10 +338,10 @@ func decodeStaticCollider(c staticCollider) ([]fluidTriangle, [3]float32, [3]flo
 		p0 := positions[i0]
 		p1 := positions[i1]
 		p2 := positions[i2]
-		e1 := fluidSub(p1, p0)
-		e2 := fluidSub(p2, p0)
-		cross := fluidCross(e1, e2)
-		if fluidDot(cross, cross) <= 1e-12 {
+		e1 := common.Sub3(p1, p0)
+		e2 := common.Sub3(p2, p0)
+		cross := common.Cross3(e1, e2)
+		if common.Dot3(cross, cross) <= 1e-12 {
 			continue
 		}
 
@@ -564,7 +491,7 @@ func bakeStaticSDF(colliders []staticCollider, cellSize float32, maxSamples int)
 					case aw < 0.25:
 						inside = false
 					default:
-						inside = fluidDot(fluidSub(p, q), n) < 0
+						inside = common.Dot3(common.Sub3(p, q), n) < 0
 					}
 					if inside {
 						d = -d
@@ -636,8 +563,8 @@ func buildFluidBVH(tris []fluidTriangle) *fluidBVH {
 			(min[1] + max[1]) * 0.5,
 			(min[2] + max[2]) * 0.5,
 		}
-		n := fluidCross(fluidSub(t.b, t.a), fluidSub(t.c, t.a))
-		l := float32(math.Sqrt(float64(fluidDot(n, n))))
+		n := common.Cross3(common.Sub3(t.b, t.a), common.Sub3(t.c, t.a))
+		l := float32(math.Sqrt(float64(common.Dot3(n, n))))
 		if l > 1e-8 {
 			b.normals[i] = [3]float32{n[0] / l, n[1] / l, n[2] / l}
 		}
@@ -751,8 +678,8 @@ func (b *fluidBVH) closestTriangleDistance(p [3]float32) (float32, [3]float32, [
 		for i := node.triStart; i < node.triStart+node.triCount; i++ {
 			ti := b.order[i]
 			cq := closestPointOnTriangle(p, b.tris[ti])
-			delta := fluidSub(cq, p)
-			dd := fluidDot(delta, delta)
+			delta := common.Sub3(cq, p)
+			dd := common.Dot3(delta, delta)
 			if dd < best {
 				best = dd
 				bestQ = cq
@@ -774,19 +701,19 @@ func (b *fluidBVH) closestTriangleDistance(p [3]float32) (float32, [3]float32, [
 //   - [3]float32: the closest point on the triangle.
 func closestPointOnTriangle(p [3]float32, t fluidTriangle) [3]float32 {
 	a, b, c := t.a, t.b, t.c
-	ab := fluidSub(b, a)
-	ac := fluidSub(c, a)
-	ap := fluidSub(p, a)
+	ab := common.Sub3(b, a)
+	ac := common.Sub3(c, a)
+	ap := common.Sub3(p, a)
 
-	d1 := fluidDot(ab, ap)
-	d2 := fluidDot(ac, ap)
+	d1 := common.Dot3(ab, ap)
+	d2 := common.Dot3(ac, ap)
 	if d1 <= 0 && d2 <= 0 {
 		return a
 	}
 
-	bp := fluidSub(p, b)
-	d3 := fluidDot(ab, bp)
-	d4 := fluidDot(ac, bp)
+	bp := common.Sub3(p, b)
+	d3 := common.Dot3(ab, bp)
+	d4 := common.Dot3(ac, bp)
 	if d3 >= 0 && d4 <= d3 {
 		return b
 	}
@@ -801,9 +728,9 @@ func closestPointOnTriangle(p [3]float32, t fluidTriangle) [3]float32 {
 		}
 	}
 
-	cp := fluidSub(p, c)
-	d5 := fluidDot(ab, cp)
-	d6 := fluidDot(ac, cp)
+	cp := common.Sub3(p, c)
+	d5 := common.Dot3(ab, cp)
+	d6 := common.Dot3(ac, cp)
 	if d6 >= 0 && d5 <= d6 {
 		return c
 	}

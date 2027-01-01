@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/Carmen-Shannon/oxy-go/common"
 )
 
 type meshBVHTest struct {
@@ -35,43 +37,31 @@ func (suite *meshBVHTest) TestIsLeaf() {
 
 func (suite *meshBVHTest) TestBvhVec3Add() {
 	suite.Run("adds component-wise", func() {
-		suite.Equal([3]float32{5, 7, 9}, bvhVec3Add([3]float32{1, 2, 3}, [3]float32{4, 5, 6}))
+		suite.Equal([3]float32{5, 7, 9}, common.Add3([3]float32{1, 2, 3}, [3]float32{4, 5, 6}))
 	})
 }
 
 func (suite *meshBVHTest) TestBvhVec3Sub() {
 	suite.Run("subtracts component-wise", func() {
-		suite.Equal([3]float32{-3, -3, -3}, bvhVec3Sub([3]float32{1, 2, 3}, [3]float32{4, 5, 6}))
+		suite.Equal([3]float32{-3, -3, -3}, common.Sub3([3]float32{1, 2, 3}, [3]float32{4, 5, 6}))
 	})
 }
 
 func (suite *meshBVHTest) TestBvhVec3Scale() {
 	suite.Run("scales component-wise", func() {
-		suite.Equal([3]float32{2, 4, 6}, bvhVec3Scale([3]float32{1, 2, 3}, 2))
-	})
-}
-
-func (suite *meshBVHTest) TestBvhVec3Min() {
-	suite.Run("takes component-wise minimum", func() {
-		suite.Equal([3]float32{1, -5, 0}, bvhVec3Min([3]float32{1, -2, 0}, [3]float32{3, -5, 0.5}))
-	})
-}
-
-func (suite *meshBVHTest) TestBvhVec3Max() {
-	suite.Run("takes component-wise maximum", func() {
-		suite.Equal([3]float32{3, -2, 0.5}, bvhVec3Max([3]float32{1, -2, 0}, [3]float32{3, -5, 0.5}))
+		suite.Equal([3]float32{2, 4, 6}, common.Scale3([3]float32{1, 2, 3}, 2))
 	})
 }
 
 func (suite *meshBVHTest) TestBvhVec3Dot() {
 	suite.Run("computes the dot product", func() {
-		suite.Equal(float32(32), bvhVec3Dot([3]float32{1, 2, 3}, [3]float32{4, 5, 6}))
+		suite.Equal(float32(32), common.Dot3([3]float32{1, 2, 3}, [3]float32{4, 5, 6}))
 	})
 }
 
 func (suite *meshBVHTest) TestBvhVec3Cross() {
 	suite.Run("computes the cross product", func() {
-		suite.Equal([3]float32{-3, 6, -3}, bvhVec3Cross([3]float32{1, 2, 3}, [3]float32{4, 5, 6}))
+		suite.Equal([3]float32{-3, 6, -3}, common.Cross3([3]float32{1, 2, 3}, [3]float32{4, 5, 6}))
 	})
 }
 

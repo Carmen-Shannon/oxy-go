@@ -14,6 +14,7 @@ import (
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipelineconfig"
 )
 
 // Material defines the interface for a render material, encapsulating surface
@@ -61,6 +62,16 @@ type Material interface {
 	//   - float32: the alpha cutoff threshold
 	AlphaCutoff() float32
 
+	// GBufferExcluded reports whether this material is skipped by the G-Buffer
+	// pre-pass. Materials with a non-standard group-2 bind group layout (for
+	// example overlay shaders that bind a uniform instead of surface textures)
+	// must opt out so the fixed G-Buffer pipeline layouts are not bound to an
+	// incompatible bind group.
+	//
+	// Returns:
+	//   - bool: true when the material is excluded from the G-Buffer pass
+	GBufferExcluded() bool
+
 	// SetBaseColor updates the albedo/diffuse RGBA color of the material.
 	// The supplied array is copied, so later mutation of the caller's array
 	// does not affect the material.
@@ -89,6 +100,15 @@ type Material interface {
 	// Parameters:
 	//   - cutoff: the new alpha cutoff threshold
 	SetAlphaCutoff(cutoff float32)
+
+	// SetGBufferExcluded sets whether this material is skipped by the G-Buffer
+	// pre-pass. Overlay materials with a non-standard group-2 bind group layout
+	// must opt out so the fixed G-Buffer pipeline layouts are not bound to an
+	// incompatible bind group.
+	//
+	// Parameters:
+	//   - excluded: true to exclude this material from the G-Buffer pass
+	SetGBufferExcluded(excluded bool)
 
 	// DiffuseTexture retrieves the diffuse/albedo texture data reference, or nil if none is set.
 	//
@@ -162,13 +182,13 @@ type Material interface {
 	//   - provider: the bind group provider containing GPU resources for this material
 	SetBindGroupProvider(provider bind_group_provider.BindGroupProvider)
 
-	// PipelineOptions retrieves the pipeline builder options associated with this material.
-	// These are applied when the scene registers the material's render pipeline at Add time.
-	// Each value is a pipeline.PipelineBuilderOption passed as any to avoid import cycles.
+	// PipelineConfig retrieves the typed render pipeline configuration for this
+	// material. The scene applies these overrides (shaders, depth, blend, cull,
+	// topology, etc.) when registering the material's render pipeline at Add time.
 	//
 	// Returns:
-	//   - []any: the pipeline builder options, or nil if none are set
-	PipelineOptions() []any
+	//   - pipelineconfig.PipelineConfig: the pipeline configuration, or the zero value when none is set
+	PipelineConfig() pipelineconfig.PipelineConfig
 
 	// Provider retrieves the bind group provider associated with the specified group index.
 	// Returns nil if no provider has been set for the given group.
@@ -211,6 +231,15 @@ type Material interface {
 	// Returns:
 	//   - []bind_group_provider.BufferWrite: the staged writes, or nil
 	ParamsWrites() []bind_group_provider.BufferWrite
+
+	// Snapshot returns a JSON-serializable editor view of this Material.
+	// It exposes scalar surface properties, texture references, the pipeline
+	// key, the typed pipeline configuration, and G-Buffer pass participation;
+	// GPU resource references (bind groups) are excluded.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the material's editable fields
+	Snapshot() map[string]any
 }
 
 var _ Material = &material{}
@@ -220,15 +249,17 @@ func (m *material) BaseColor() [4]float32                   { return m.baseColor
 func (m *material) Metallic() float32                       { return m.metallic }
 func (m *material) Roughness() float32                      { return m.roughness }
 func (m *material) AlphaCutoff() float32                    { return m.alphaCutoff }
+func (m *material) GBufferExcluded() bool                   { return m.gbufferExcluded }
 func (m *material) DiffuseTexture() *common.ImportedTexture { return m.diffuseTexture }
 func (m *material) NormalTexture() *common.ImportedTexture  { return m.normalTexture }
-func (m *material) PipelineOptions() []any                  { return m.pipelineOpts }
 func (m *material) PipelineKey() string                     { return m.pipelineKey }
 func (m *material) SetPipelineKey(key string)               { m.pipelineKey = key }
 
 func (m *material) MetallicRoughnessTexture() *common.ImportedTexture {
 	return m.metallicRoughnessTexture
 }
+
+func (m *material) PipelineConfig() pipelineconfig.PipelineConfig { return m.pipelineConfig }
 
 func (m *material) BindGroupProvider() bind_group_provider.BindGroupProvider {
 	return m.bindGroupProvider
@@ -246,75 +277,34 @@ func (m *material) SetProvider(group int, provider bind_group_provider.BindGroup
 	m.providers[group] = provider
 }
 
-// SetBaseColor updates the albedo/diffuse RGBA color of the material.
-// The supplied array is copied, so later mutation of the caller's array
-// does not affect the material.
-//
-// Parameters:
-//   - color: the new base color as RGBA values
 func (m *material) SetBaseColor(color [4]float32) {
 	m.baseColor = color
 }
 
-// SetMetallic updates the metallic factor of the material.
-// The value is clamped to [0,1]; NaN is mapped to 0.
-//
-// Parameters:
-//   - metallic: the new metallic factor (0.0 = dielectric, 1.0 = metal)
 func (m *material) SetMetallic(metallic float32) {
 	m.metallic = clampUnit(metallic)
 }
 
-// SetRoughness updates the roughness factor of the material.
-// The value is clamped to [0,1]; NaN is mapped to 0.
-//
-// Parameters:
-//   - roughness: the new roughness factor (0.0 = smooth, 1.0 = rough)
 func (m *material) SetRoughness(roughness float32) {
 	m.roughness = clampUnit(roughness)
 }
 
-// SetAlphaCutoff updates the alpha discard threshold for the material.
-// The value is clamped to [0,1]; NaN is mapped to 0.
-//
-// Parameters:
-//   - cutoff: the new alpha cutoff threshold
 func (m *material) SetAlphaCutoff(cutoff float32) {
 	m.alphaCutoff = clampUnit(cutoff)
 }
 
-// SetDiffuseTexture replaces the diffuse/albedo texture reference. A nil texture
-// clears the slot so the scene falls back to its default diffuse texture.
-// Updating a texture only changes CPU-side material state; call
-// Scene.UpdateMaterialTextures to upload the new texture and rebuild the GPU
-// bindings.
-//
-// Parameters:
-//   - tex: the new diffuse texture, or nil to restore the fallback
+func (m *material) SetGBufferExcluded(excluded bool) {
+	m.gbufferExcluded = excluded
+}
+
 func (m *material) SetDiffuseTexture(tex *common.ImportedTexture) {
 	m.diffuseTexture = tex
 }
 
-// SetNormalTexture replaces the normal map texture reference. A nil texture
-// clears the slot so the scene falls back to its default normal texture.
-// Updating a texture only changes CPU-side material state; call
-// Scene.UpdateMaterialTextures to upload the new texture and rebuild the GPU
-// bindings.
-//
-// Parameters:
-//   - tex: the new normal texture, or nil to restore the fallback
 func (m *material) SetNormalTexture(tex *common.ImportedTexture) {
 	m.normalTexture = tex
 }
 
-// SetMetallicRoughnessTexture replaces the metallic-roughness texture reference.
-// A nil texture clears the slot so the scene falls back to its default
-// metallic-roughness texture. Updating a texture only changes CPU-side material
-// state; call Scene.UpdateMaterialTextures to upload the new texture and rebuild
-// the GPU bindings.
-//
-// Parameters:
-//   - tex: the new metallic-roughness texture, or nil to restore the fallback
 func (m *material) SetMetallicRoughnessTexture(tex *common.ImportedTexture) {
 	m.metallicRoughnessTexture = tex
 }
@@ -339,8 +329,6 @@ func clampUnit(v float32) float32 {
 	return v
 }
 
-// InitializeParamsTarget records the params uniform target and returns the full
-// initial GPUMaterialParams write for the material's current scalar properties.
 func (m *material) InitializeParamsTarget(provider bind_group_provider.BindGroupProvider, binding int) bind_group_provider.BufferWrite {
 	m.paramsProvider = provider
 	m.paramsBinding = binding
@@ -366,8 +354,6 @@ func (m *material) InitializeParamsTarget(provider bind_group_provider.BindGroup
 	}
 }
 
-// ParamsWrites stages the scalar surface and UseMRTexture writes for the recorded
-// params target, returning nil when no target has been recorded.
 func (m *material) ParamsWrites() []bind_group_provider.BufferWrite {
 	if m.paramsProvider == nil {
 		return nil
@@ -393,5 +379,47 @@ func (m *material) ParamsWrites() []bind_group_provider.BufferWrite {
 		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 0, Data: alpha},
 		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 32, Data: scalars},
 		{Provider: m.paramsProvider, Binding: m.paramsBinding, Offset: 56, Data: useMR},
+	}
+}
+
+func (m *material) Snapshot() map[string]any {
+	snapshot := map[string]any{
+		"name":                     m.Name(),
+		"baseColor":                m.BaseColor(),
+		"metallic":                 m.Metallic(),
+		"roughness":                m.Roughness(),
+		"alphaCutoff":              m.AlphaCutoff(),
+		"gbufferExcluded":          m.GBufferExcluded(),
+		"pipelineKey":              m.PipelineKey(),
+		"diffuseTexture":           textureSnapshot(m.DiffuseTexture()),
+		"normalTexture":            textureSnapshot(m.NormalTexture()),
+		"metallicRoughnessTexture": textureSnapshot(m.MetallicRoughnessTexture()),
+	}
+	if cfg := m.PipelineConfig(); !cfg.IsZero() {
+		snapshot["pipeline"] = cfg.Snapshot()
+	}
+	return snapshot
+}
+
+// textureSnapshot converts a *common.ImportedTexture into a JSON-ready map of
+// texture metadata. It returns nil for a nil texture and never copies pixel
+// bytes.
+//
+// Parameters:
+//   - t: the imported texture to snapshot, or nil
+//
+// Returns:
+//   - map[string]any: the texture metadata map, or nil if t is nil
+func textureSnapshot(t *common.ImportedTexture) map[string]any {
+	if t == nil {
+		return nil
+	}
+	return map[string]any{
+		"name":     t.Name,
+		"path":     t.Path,
+		"mimeType": t.MimeType,
+		"width":    t.Width,
+		"height":   t.Height,
+		"hasData":  len(t.Data) > 0,
 	}
 }

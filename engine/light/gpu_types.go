@@ -277,7 +277,7 @@ func (g *GPUCSMData) ComputeCascades(
 	resolution int,
 ) {
 	upX, upY, upZ := float32(0), float32(1), float32(0)
-	if absF32(lightDir[1]) > 0.99 {
+	if float32(math.Abs(float64(lightDir[1]))) > 0.99 {
 		upX, upY, upZ = 1, 0, 0
 	}
 	nearPad := float32(1.0)
@@ -327,7 +327,7 @@ func (g *GPUCSMData) ComputeCascades(
 		common.LookAt(lightView[:], snapEyeX, snapEyeY, snapEyeZ, snapCx, snapCy, snapCz, upX, upY, upZ)
 
 		var proj [16]float32
-		ortho(proj[:], -sphereRadius, sphereRadius, -sphereRadius, sphereRadius, shadowNear, shadowFar)
+		common.Ortho(proj[:], -sphereRadius, sphereRadius, -sphereRadius, sphereRadius, shadowNear, shadowFar)
 		common.Mul4(g.Cascades[0].LightVP[:], proj[:], lightView[:])
 
 		g.Cascades[0].ShadowNear = shadowNear
@@ -361,7 +361,7 @@ func (g *GPUCSMData) ComputeCascades(
 
 		var worldCorners [8][3]float32
 		for j, vc := range viewCorners {
-			worldCorners[j] = transformPoint(invView[:], vc)
+			worldCorners[j] = common.TransformPoint(invView[:], vc)
 		}
 
 		var cx, cy, cz float32
@@ -440,7 +440,7 @@ func (g *GPUCSMData) ComputeCascades(
 		common.LookAt(lightView[:], snapEyeX, snapEyeY, snapEyeZ, snapCx, snapCy, snapCz, upX, upY, upZ)
 
 		var proj [16]float32
-		ortho(proj[:], -sphereRadius, sphereRadius, -sphereRadius, sphereRadius, shadowNear, shadowFar)
+		common.Ortho(proj[:], -sphereRadius, sphereRadius, -sphereRadius, sphereRadius, shadowNear, shadowFar)
 		common.Mul4(g.Cascades[1].LightVP[:], proj[:], lightView[:])
 
 		g.Cascades[1].ShadowNear = shadowNear
@@ -654,40 +654,6 @@ func ToGPULight(l Light) GPULight {
 		CastsShadows: shadowVal,
 		ShadowIndex:  0xFFFFFFFF,
 	}
-}
-
-// ortho builds an orthographic projection matrix compatible with WebGPU's
-// clip-space convention: X/Y in [-1, 1], Z in [0, 1].
-// Output is column-major.
-func ortho(out []float32, left, right, bottom, top, near, far float32) {
-	common.Identity(out)
-	rl := right - left
-	tb := top - bottom
-	fn := far - near
-
-	out[0] = 2.0 / rl
-	out[5] = 2.0 / tb
-	out[10] = -1.0 / fn // WebGPU Z: [0, 1]
-	out[12] = -(right + left) / rl
-	out[13] = -(top + bottom) / tb
-	out[14] = -near / fn
-}
-
-// absF32 returns the absolute value of a float32.
-func absF32(v float32) float32 {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
-
-// transformPoint multiplies a column-major 4×4 matrix m by a 3D point p (w=1)
-// and returns the transformed xyz components.
-func transformPoint(m []float32, p [3]float32) [3]float32 {
-	x := m[0]*p[0] + m[4]*p[1] + m[8]*p[2] + m[12]
-	y := m[1]*p[0] + m[5]*p[1] + m[9]*p[2] + m[13]
-	z := m[2]*p[0] + m[6]*p[1] + m[10]*p[2] + m[14]
-	return [3]float32{x, y, z}
 }
 
 // GPUContactShadowParamsSource is the canonical WGSL definition of the ContactShadowParams struct.

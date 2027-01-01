@@ -10,6 +10,8 @@ import (
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
 	"github.com/Carmen-Shannon/oxy-go/engine/camera"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
+	"github.com/Carmen-Shannon/oxy-go/engine/debugdraw"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
@@ -45,12 +47,19 @@ type SceneBuilderOption func(s *scene)
 func WithObjects(objects ...game_object.GameObject) SceneBuilderOption {
 	return func(s *scene) {
 		for _, obj := range objects {
-			if id := obj.ID(); id == 0 {
-				obj.SetID(s.allocateID())
+			id := obj.ID()
+			if id == 0 {
+				id = s.allocateID()
+				obj.SetID(id)
 			} else {
 				s.reserveID(id)
 			}
-			if !obj.Ephemeral() {
+			if obj.Ephemeral() {
+				if s.ephemeralRegistry == nil {
+					s.ephemeralRegistry = make(map[uint64]game_object.GameObject)
+				}
+				s.ephemeralRegistry[id] = obj
+			} else {
 				s.registry[obj.ID()] = obj
 			}
 		}
@@ -178,20 +187,64 @@ func WithTAAHandler(handler taa.Handler) SceneBuilderOption {
 	}
 }
 
-// WithPhysicsHandler creates a Physics instance with the given options and attaches it
-// to the scene. GPU resources are initialized lazily when the first rigid body
-// object is added via Add. If not called, objects with RigidBodies will be
-// rendered without physics simulation — no forces, collisions, or integration
-// will be applied.
+// WithPhysicsHandler attaches a pre-configured Physics handler to the scene.
+// GPU resources are initialized lazily when the first rigid body object is
+// added via Add. If not called, objects with RigidBodies will be rendered
+// without physics simulation — no forces, collisions, or integration will be
+// applied.
 //
 // Parameters:
-//   - opts: variadic physics builder options to configure the physics simulation
+//   - handler: the pre-configured Physics handler
 //
 // Returns:
 //   - SceneBuilderOption: option function to apply
 func WithPhysicsHandler(handler physics.Physics) SceneBuilderOption {
 	return func(s *scene) {
 		s.SetPhysicsHandler(handler)
+	}
+}
+
+// WithCollisionHandler attaches a pre-configured bounding-shape handler to
+// the scene. Bounding shapes bound to GameObjects are resolved against their
+// transforms during PrepareCompute and overlapping pairs are emitted as
+// OverlapEvents. If not called, no collision detection is performed.
+//
+// Parameters:
+//   - handler: the pre-configured Collision handler
+//
+// Returns:
+//   - SceneBuilderOption: option function to apply
+func WithCollisionHandler(handler collision.Collision) SceneBuilderOption {
+	return func(s *scene) {
+		s.collisionHandler = handler
+	}
+}
+
+// WithDebugDraw attaches a debug drawer to the scene. While the drawer is
+// enabled, the scene feeds it the collision handler's resolved bounding
+// shapes each frame and renders them as wireframes in the geometry pass.
+// Passing nil leaves the scene without a debug drawer.
+//
+// Parameters:
+//   - dd: the debug drawer to attach (may be nil)
+//
+// Returns:
+//   - SceneBuilderOption: option function to apply
+func WithDebugDraw(dd debugdraw.DebugDraw) SceneBuilderOption {
+	return func(s *scene) {
+		s.debugDraw = dd
+	}
+}
+
+// WithCollisionEvents enables per-frame collision-event readback from the
+// physics contact buffer into CollisionEvents. Disabled by default so scenes
+// that never drain collision events avoid the full-buffer copy and GPU map.
+//
+// Returns:
+//   - SceneBuilderOption: option function to apply
+func WithCollisionEvents() SceneBuilderOption {
+	return func(s *scene) {
+		s.collisionEventsEnabled = true
 	}
 }
 
@@ -339,6 +392,7 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 		r:                        r,
 		animatorPool:             make(map[model.Model][]animator.Animator),
 		registry:                 make(map[uint64]game_object.GameObject),
+		ephemeralRegistry:        make(map[uint64]game_object.GameObject),
 		instanceLookup:           make(map[animator.Animator]map[uint32]uint64),
 		shadowIndirectBuffers:    make(map[animator.Animator]*wgpu.Buffer),
 		animIndirectBinding:      make(map[animator.Animator]int),
@@ -357,6 +411,7 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 		ssrHandler:               ssr.NewHandler(),
 		taaHandler:               taa.NewHandler(),
 		physicsSyncGroup:         make(map[int]bind_group_provider.BindGroupProvider),
+		physicsSyncPipeline:      make(map[int]string),
 		physicsAnimBinding:       -1,
 		lodLevelCache:            make(map[animator.Animator]int),
 		lodShadowBias:            1,
@@ -368,6 +423,9 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 	for _, option := range options {
 		option(s)
 	}
+
+	s.initialScreenWidth = s.screenWidth
+	s.initialScreenHeight = s.screenHeight
 
 	s.buildInjectionMap()
 	s.r.SetInjections(s.injections)
@@ -388,12 +446,15 @@ func NewScene(name string, cam camera.Camera, r renderer.Renderer, options ...Sc
 			break
 		}
 	}
+	cameraGroupDesc := cameraVertShader.BindGroupLayoutDescriptor(cameraGroup)
+	s.cameraGroupIndex = cameraGroup
+	s.cameraGroupDesc = cameraGroupDesc
 	if bgp := cam.BindGroupProvider(); bgp != nil {
-		if err := r.InitBindGroup(bgp, cameraVertShader.BindGroupLayoutDescriptor(cameraGroup), nil, nil); err != nil {
+		if err := r.InitBindGroup(bgp, cameraGroupDesc, nil, nil); err != nil {
 			panic(fmt.Sprintf("scene: failed to init camera bind group: %v", err))
 		}
 		bgp.SetSlot(1)
-		if err := r.InitBindGroup(bgp, cameraVertShader.BindGroupLayoutDescriptor(cameraGroup), nil, nil); err != nil {
+		if err := r.InitBindGroup(bgp, cameraGroupDesc, nil, nil); err != nil {
 			panic(fmt.Sprintf("scene: failed to init camera bind group slot 1: %v", err))
 		}
 		bgp.SetSlot(0)

@@ -53,7 +53,7 @@ Set during the scene's GPU-init phase after construction.
 | `SetBindGroupProvider(provider bind_group_provider.BindGroupProvider)`   | Updates the bind group provider                         |
 | `Provider(group int) bind_group_provider.BindGroupProvider`              | Per-group bind group provider lookup                    |
 | `SetProvider(group int, provider bind_group_provider.BindGroupProvider)` | Sets the bind group provider for a specific group index |
-| `PipelineOptions() []any`                                                | Additional pipeline options passed during pipeline init |
+| `PipelineConfig() pipelineconfig.PipelineConfig`                        | Pipeline configuration, or the zero value when unset   |
 
 ### Material Params Target
 
@@ -69,6 +69,14 @@ Live scalar updates are applied through `Scene.UpdateMaterial(mat)`, which calls
 ### Live Texture Refresh
 
 `Scene.UpdateMaterialTextures(mat)` refreshes the texture bindings of a material at runtime. It pre-decodes each non-nil material texture before mutating any GPU state, rebuilds the texture/sampler bindings and bind groups in place for every material group, and releases the old bind group, texture views, and samplers on success. Params buffers and renderer flags are preserved, and the same provider objects are reused so forward draw caches remain valid. It must be called at a frame boundary.
+
+### G-Buffer Excluded
+
+`GBufferExcluded()` reports and `SetGBufferExcluded(excluded bool)` controls whether the scene's `PrepareGBuffer` pre-pass skips this material. Excluded materials are skipped before any G-Buffer bind-group work, so they never bind into the fixed `gbuffer_static` / `gbuffer_skinned` pipeline layouts.
+
+The flag exists for materials with a non-standard group-2 bind group layout — overlay/decal shaders that bind a uniform at group 2 instead of the surface textures. The G-Buffer pipelines require the standard 7-entry material layout, so binding such a material previously failed pipeline validation. Mark those materials excluded (or pass `WithGBufferExcluded(true)` at construction) and render them only in the main draw pass.
+
+`Material.Snapshot()` includes the state under the `"gbufferExcluded"` key.
 
 ---
 
@@ -88,7 +96,8 @@ The `NewMaterial` constructor accepts variadic `MaterialBuilderOption` functions
 | `WithPipelineKey(key)`              | Sets the render pipeline key                    |
 | `WithBindGroupProvider(provider)`   | Sets the bind group provider                    |
 | `WithAlphaCutoff(cutoff)`           | Sets the alpha discard threshold                |
-| `WithPipelineOptions(opts ...any)`  | Sets additional pipeline initialization options |
+| `WithGBufferExcluded(excluded)`      | Excludes the material from the G-Buffer pre-pass (see [G-Buffer Excluded](#g-buffer-excluded)) |
+| `WithPipelineOptions(opts ...pipelineconfig.Option)` | Sets the typed pipeline configuration (render state, shaders, etc.) |
 
 ---
 
@@ -131,7 +140,7 @@ The package also exports the embedded WGSL source strings for each type:
 | --------------------- | ------------------------------------------------------------------- |
 | `material.go`         | `Material` interface and exported forwarding method implementations                              |
 | `material_impl.go`    | Unexported `material` struct and internal field definitions                                      |
-| `material_builder.go` | `MaterialBuilderOption` type and 11 builder functions                                            |
+| `material_builder.go` | `MaterialBuilderOption` type and 12 builder functions                                            |
 | `gpu_types.go`        | `GPUMaterialParams`, `GPUOverlayParams`, `GPUEffectParams` with Size/Marshal + WGSL              |
 
 ### Assets

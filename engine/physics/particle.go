@@ -10,6 +10,7 @@ import (
 
 	"github.com/Carmen-Shannon/automation/tools/worker"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
@@ -59,9 +60,9 @@ type Particle struct {
 //   - []Particle: the generated particle set in body-local space, or nil if the Model
 //     has insufficient vertex/index data
 func VoxelizeMesh(src model.Model, particleRadius float32, surfaceOnly bool) []Particle {
-	stride := 64
+	stride := model.StaticVertexStride
 	if src.Skinned() {
-		stride = 96
+		stride = model.SkinnedVertexStride
 	}
 
 	// Decode vertex positions from raw byte data.
@@ -275,12 +276,8 @@ func VoxelizeMesh(src model.Model, particleRadius float32, surfaceOnly bool) []P
 						continue
 					}
 					// Normalize the surface normal
-					snLen := float32(math.Sqrt(float64(snX*snX + snY*snY + snZ*snZ)))
-					if snLen > 0 {
-						snX /= snLen
-						snY /= snLen
-						snZ /= snLen
-					}
+					sn := common.Normalize3([3]float32{snX, snY, snZ})
+					snX, snY, snZ = sn[0], sn[1], sn[2]
 				}
 
 				particles = append(particles, Particle{
@@ -319,8 +316,8 @@ func AssignBoneIndices(particles []Particle, src model.Model) {
 	}
 
 	vertData := src.VertexData()
-	const stride = 96 // GPUSkinnedVertex size
-	numVerts := len(vertData) / stride
+	// GPUSkinnedVertex size
+	numVerts := len(vertData) / model.SkinnedVertexStride
 	if numVerts == 0 {
 		return
 	}
@@ -333,7 +330,7 @@ func AssignBoneIndices(particles []Particle, src model.Model) {
 	}
 	verts := make([]vertInfo, numVerts)
 	for v := range numVerts {
-		off := v * stride
+		off := v * model.SkinnedVertexStride
 		verts[v].pos = [3]float32{
 			math.Float32frombits(binary.LittleEndian.Uint32(vertData[off : off+4])),
 			math.Float32frombits(binary.LittleEndian.Uint32(vertData[off+4 : off+8])),

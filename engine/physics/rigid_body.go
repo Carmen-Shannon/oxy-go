@@ -107,6 +107,14 @@ type RigidBody interface {
 	//   - bool: True if only surface particles are generated during voxelization, false otherwise.
 	SurfaceOnly() bool
 
+	// MeshCollider reports whether the rigid body opts into GPU mesh collider
+	// collision using the model's exact BVH triangle mesh instead of voxelized
+	// particles.
+	//
+	// Returns:
+	//   - bool: True if the rigid body uses a mesh collider, false otherwise.
+	MeshCollider() bool
+
 	// SetVelocity sets the linear velocity of the rigid body.
 	//
 	// Parameters:
@@ -216,6 +224,15 @@ type RigidBody interface {
 	// Parameters:
 	//   - torque: the torque vector (XYZ) to accumulate.
 	ApplyTorque(torque [3]float32)
+
+	// Snapshot returns a JSON-serializable editor view of the rigid body.
+	// It exposes the body's world transform, velocities, physical coefficients,
+	// state flags, and particle list; inverse inertia, pending forces/torques,
+	// the delegate, the mutex, and runtime indices are excluded.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the rigid body's editable fields.
+	Snapshot() map[string]any
 }
 
 var _ RigidBody = &rigidBody{}
@@ -238,12 +255,6 @@ func (r *rigidBody) ParticleRadius() float32              { return r.particleRad
 func (r *rigidBody) SurfaceOnly() bool                    { return r.surfaceOnly }
 func (r *rigidBody) SetVelocity(velocity [3]float32)      { r.velocity = velocity }
 
-// MeshCollider reports whether this rigid body opts into GPU mesh collider
-// collision using the model's exact BVH triangle mesh instead of voxelized
-// particles.
-//
-// Returns:
-//   - bool: true when the body uses a mesh collider, false otherwise.
 func (r *rigidBody) MeshCollider() bool                 { return r.meshCollider }
 func (r *rigidBody) SetMass(mass float32)               { r.mass = mass }
 func (r *rigidBody) SetInverseMass(inverseMass float32) { r.inverseMass = inverseMass }
@@ -283,4 +294,33 @@ func (r *rigidBody) ApplyTorque(torque [3]float32) {
 	r.pendingTorque[1] += torque[1]
 	r.pendingTorque[2] += torque[2]
 	r.mu.Unlock()
+}
+
+func (r *rigidBody) Snapshot() map[string]any {
+	particles := make([]map[string]any, 0, len(r.particles))
+	for _, p := range r.particles {
+		particles = append(particles, map[string]any{
+			"localPosition": p.LocalPosition,
+			"surfaceNormal": p.SurfaceNormal,
+		})
+	}
+	return map[string]any{
+		"position":          r.position,
+		"quaternion":        r.quaternion,
+		"velocity":          r.velocity,
+		"angularVelocity":   r.angularVelocity,
+		"mass":              r.mass,
+		"inverseMass":       r.inverseMass,
+		"bounce":            r.bounce,
+		"friction":          r.friction,
+		"rollingResistance": r.rollingResistance,
+		"active":            r.active,
+		"static":            r.static,
+		"kinematic":         r.kinematic,
+		"particleRadius":    r.particleRadius,
+		"surfaceOnly":       r.surfaceOnly,
+		"meshCollider":      r.meshCollider,
+		"particles":         particles,
+		"particleCount":     len(r.particles),
+	}
 }

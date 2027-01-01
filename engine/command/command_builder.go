@@ -15,6 +15,19 @@ func WithCommandFunc(cb CommandFunc) CommandBuilderOption {
 	}
 }
 
+// WithCommandName is a CommandBuilderOption that sets the name for a command.
+//
+// Parameters:
+//   - name: The name to assign to the command, retrievable via Command.Name.
+//
+// Returns:
+//   - A CommandBuilderOption that can be passed to NewCommand to configure the command's name.
+func WithCommandName(name string) CommandBuilderOption {
+	return func(c *command) {
+		c.name = name
+	}
+}
+
 // NewCommand creates a new Command based on the provided CommandType and applies any given builder options to it.
 // This function will return an instance of either AsyncCommand or LinearCommand depending on the CommandType specified.
 // If an unsupported CommandType is provided, it will return nil.

@@ -1,11 +1,11 @@
 # Oxy Post-Processing System
 
-The `postprocessing` package provides the screen-space post-processing pipeline handlers for the Oxy engine. It contains four sub-handlers extracted from the former `engine/light` package:
+The screen-space post-processing pipeline lives in four packages under `engine/renderer/postprocessing/` — `ssao`, `composition`, `ssr`, and `taa` — extracted from the former `engine/light` package:
 
-- **SSAOHandler** — Screen-Space Ambient Occlusion with hemisphere sampling and bilateral blur
-- **CompositionHandler** — HDR composition with ACES tone mapping, auto-exposure, and bloom
-- **SSRHandler** — Screen-Space Reflections via Hi-Z ray marching
-- **TAAHandler** — Temporal Anti-Aliasing with Halton jitter, YCoCg neighborhood clamping, and CAS sharpening
+- **`ssao.Handler`** — Screen-Space Ambient Occlusion with hemisphere sampling and bilateral blur
+- **`composition.Handler`** — HDR composition with ACES tone mapping, auto-exposure, and bloom
+- **`ssr.Handler`** — Screen-Space Reflections via Hi-Z ray marching
+- **`taa.Handler`** — Temporal Anti-Aliasing with Halton jitter, YCoCg neighborhood clamping, and CAS sharpening
 
 Each handler manages its own textures, pipeline keys, and bind group providers. GPU resources are initialized lazily by the scene.
 
@@ -16,30 +16,30 @@ Each handler manages its own textures, pipeline keys, and bind group providers. 
 ## Table of Contents
 
 - [Overview](#overview)
-- [SSAOHandler](#ssaohandler)
-  - [Creating an SSAOHandler](#creating-an-ssaohandler)
-  - [SSAOHandler Builder Options](#ssaohandler-builder-options)
-  - [SSAOHandler Interface](#ssaohandler-interface)
+- [ssao.Handler](#ssaohandler)
+  - [Creating an ssao.Handler](#creating-an-ssaohandler)
+  - [ssao.Handler Builder Options](#ssaohandler-builder-options)
+  - [ssao.Handler Interface](#ssaohandler-interface)
   - [SSAO Textures](#ssao-textures)
   - [SSAO Default BGPs](#ssao-default-bgps)
-- [CompositionHandler](#compositionhandler)
-  - [Creating a CompositionHandler](#creating-a-compositionhandler)
-  - [CompositionHandler Builder Options](#compositionhandler-builder-options)
-  - [CompositionHandler Interface](#compositionhandler-interface)
+- [composition.Handler](#compositionhandler)
+  - [Creating a composition.Handler](#creating-a-compositionhandler)
+  - [composition.Handler Builder Options](#compositionhandler-builder-options)
+  - [composition.Handler Interface](#compositionhandler-interface)
   - [Composition Textures](#composition-textures)
   - [Composition Default BGPs](#composition-default-bgps)
   - [Bloom](#bloom)
-- [SSRHandler](#ssrhandler)
-  - [Creating an SSRHandler](#creating-an-ssrhandler)
-  - [SSRHandler Builder Options](#ssrhandler-builder-options)
-  - [SSRHandler Interface](#ssrhandler-interface)
+- [ssr.Handler](#ssrhandler)
+  - [Creating an ssr.Handler](#creating-an-ssrhandler)
+  - [ssr.Handler Builder Options](#ssrhandler-builder-options)
+  - [ssr.Handler Interface](#ssrhandler-interface)
   - [SSR Textures](#ssr-textures)
   - [Hi-Z Pyramid](#hi-z-pyramid)
   - [SSR Default BGPs](#ssr-default-bgps)
-- [TAAHandler](#taahandler)
-  - [Creating a TAAHandler](#creating-a-taahandler)
-  - [TAAHandler Builder Options](#taahandler-builder-options)
-  - [TAAHandler Interface](#taahandler-interface)
+- [taa.Handler](#taahandler)
+  - [Creating a taa.Handler](#creating-a-taahandler)
+  - [taa.Handler Builder Options](#taahandler-builder-options)
+  - [taa.Handler Interface](#taahandler-interface)
   - [TAA Textures](#taa-textures)
   - [TAA Default BGPs](#taa-default-bgps)
 - [GPU Types](#gpu-types)
@@ -60,7 +60,7 @@ Each handler manages its own textures, pipeline keys, and bind group providers. 
 The post-processing system is organized as four independent handler interfaces, each following the same pattern:
 
 1. **Handler** — An exported interface with getters, setters, texture accessors, pipeline key storage, and bind group provider maps.
-2. **Builder** — A functional-option constructor (`New*Handler(opts ...)`) that applies defaults then user overrides.
+2. **Builder** — A functional-option constructor (`NewHandler(opts ...)`) that applies defaults then user overrides.
 3. **GPU Types** — `Marshal()`-able structs matching WGSL uniform layouts, uploaded to GPU each frame.
 
 All four handlers share a common lifecycle:
@@ -72,21 +72,21 @@ All four handlers share a common lifecycle:
 
 ---
 
-## SSAOHandler
+## ssao.Handler
 
-The `SSAOHandler` manages Screen-Space Ambient Occlusion — a hemisphere-sampling compute pass that detects local occlusion from the G-Buffer depth and normal textures, followed by a separable bilateral blur pass.
+The `ssao.Handler` manages Screen-Space Ambient Occlusion — a hemisphere-sampling compute pass that detects local occlusion from the G-Buffer depth and normal textures, followed by a separable bilateral blur pass.
 
-### Creating an SSAOHandler
+### Creating an ssao.Handler
 
 ```go
-ssao := postprocessing.NewSSAOHandler(
-    postprocessing.WithSSAOScreenSize(1280, 720),
-    postprocessing.WithSSAOSampleCount(16),
-    postprocessing.WithSSAOScreenRadius(24.0),
-    postprocessing.WithSSAOBias(0.025),
-    postprocessing.WithSSAOPower(2.0),
-    postprocessing.WithSSAOBlurRadius(4),
-    postprocessing.WithSSAOHalfResolution(false),
+handler := ssao.NewHandler(
+    ssao.WithSSAOScreenSize(1280, 720),
+    ssao.WithSSAOSampleCount(16),
+    ssao.WithSSAOScreenRadius(24.0),
+    ssao.WithSSAOBias(0.025),
+    ssao.WithSSAOPower(2.0),
+    ssao.WithSSAOBlurRadius(4),
+    ssao.WithSSAOHalfResolution(false),
 )
 ```
 
@@ -103,9 +103,9 @@ Defaults applied before options:
 | BlurRadius     | `4`     |
 | HalfResolution | `false` |
 
-### SSAOHandler Builder Options
+### ssao.Handler Builder Options
 
-All options follow the `SSAOHandlerOption` functional option pattern.
+All options follow the `ssao.HandlerOption` functional option pattern.
 
 | Option                   | Parameters          | Default | Description                                                                                 |
 | ------------------------ | ------------------- | ------- | ------------------------------------------------------------------------------------------- |
@@ -118,7 +118,7 @@ All options follow the `SSAOHandlerOption` functional option pattern.
 | `WithSSAOBlurRadius`     | `radius int`        | `4`     | Bilateral blur half-width in texels                                                         |
 | `WithSSAOHalfResolution` | `enabled bool`      | `false` | Allocate textures at half resolution (¼ pixel count)                                        |
 
-### SSAOHandler Interface
+### ssao.Handler Interface
 
 | Method                                              | Description                            |
 | --------------------------------------------------- | -------------------------------------- |
@@ -133,11 +133,14 @@ All options follow the `SSAOHandlerOption` functional option pattern.
 | `BlurRadius() int`                                  | Bilateral blur half-width              |
 | `HalfResolution() bool` / `SetHalfResolution(bool)` | Whether SSAO runs at half resolution   |
 | `RawTexture()` / `SetRawTexture`                    | Pre-blur SSAO output texture           |
+| `RawTextureView()` / `SetRawTextureView`            | View for the raw SSAO texture (active slot) |
 | `BlurredTexture()` / `SetBlurredTexture`            | Final AO texture bound to lit shader   |
+| `BlurredTextureView()` / `SetBlurredTextureView`    | View for the blurred SSAO texture (active slot) |
 | `ScratchTexture()` / `SetScratchTexture`            | Intermediate blur texture              |
+| `ScratchTextureView()` / `SetScratchTextureView`    | View for the scratch blur texture (active slot) |
 | `LinearSampler()` / `SetLinearSampler`              | Linear sampler for texture lookups     |
 | `PipelineKey(name)` / `SetPipelineKey(name, key)`   | Pipeline key storage                   |
-| `Bgp(key)` / `Bgps()`                               | Bind group provider access             |
+| `Bgp(key)` / `Bgps()` / `SetBgp(key, bgp)`          | Bind group provider access             |
 | `Resize(width, height)`                             | Updates stored screen dimensions       |
 
 ### SSAO Textures
@@ -154,24 +157,24 @@ All options follow the `SSAOHandlerOption` functional option pattern.
 
 ---
 
-## CompositionHandler
+## composition.Handler
 
-The `CompositionHandler` manages the HDR composition pass — ACES tone mapping, manual or auto-exposure, and bloom. It owns the offscreen HDR render target (`RGBA16Float`) that the lit shader writes into, plus the MSAA and depth attachments for that render pass.
+The `composition.Handler` manages the HDR composition pass — ACES tone mapping, manual or auto-exposure, and bloom. It owns the offscreen HDR render target (`RGBA16Float`) that the lit shader writes into, plus the MSAA and depth attachments for that render pass.
 
-### Creating a CompositionHandler
+### Creating a composition.Handler
 
 ```go
-comp := postprocessing.NewCompositionHandler(
-    postprocessing.WithCompositionScreenSize(1280, 720),
-    postprocessing.WithToneMappingEnabled(true),
-    postprocessing.WithExposure(1.0),
-    postprocessing.WithAutoExposure(true),
-    postprocessing.WithAdaptSpeed(1.0),
-    postprocessing.WithMinExposure(0.1),
-    postprocessing.WithMaxExposure(10.0),
-    postprocessing.WithBloomEnabled(true),
-    postprocessing.WithBloomThreshold(1.0),
-    postprocessing.WithBloomIntensity(0.5),
+comp := composition.NewHandler(
+    composition.WithCompositionScreenSize(1280, 720),
+    composition.WithToneMappingEnabled(true),
+    composition.WithExposure(1.0),
+    composition.WithAutoExposure(true),
+    composition.WithAdaptSpeed(1.0),
+    composition.WithMinExposure(0.1),
+    composition.WithMaxExposure(10.0),
+    composition.WithBloomEnabled(true),
+    composition.WithBloomThreshold(1.0),
+    composition.WithBloomIntensity(0.5),
 )
 ```
 
@@ -191,9 +194,9 @@ Defaults applied before options:
 | BloomThreshold         | `1.0`   |
 | BloomIntensity         | `0.5`   |
 
-### CompositionHandler Builder Options
+### composition.Handler Builder Options
 
-All options follow the `CompositionHandlerOption` functional option pattern.
+All options follow the `composition.HandlerOption` functional option pattern.
 
 | Option                       | Parameters          | Default | Description                                           |
 | ---------------------------- | ------------------- | ------- | ----------------------------------------------------- |
@@ -209,7 +212,7 @@ All options follow the `CompositionHandlerOption` functional option pattern.
 | `WithBloomThreshold`         | `threshold float32` | `1.0`   | Brightness threshold for bloom extraction (soft-knee) |
 | `WithBloomIntensity`         | `intensity float32` | `0.5`   | Multiplier for bloom contribution                     |
 
-### CompositionHandler Interface
+### composition.Handler Interface
 
 | Method                                                        | Description                                  |
 | ------------------------------------------------------------- | -------------------------------------------- |
@@ -228,14 +231,17 @@ All options follow the `CompositionHandlerOption` functional option pattern.
 | `BloomThreshold() float32` / `SetBloomThreshold(float32)`     | Bloom extraction threshold                   |
 | `BloomIntensity() float32` / `SetBloomIntensity(float32)`     | Bloom contribution multiplier                |
 | `BloomMipCount() int` / `SetBloomMipCount(int)`               | Number of bloom mip levels                   |
-| `BloomDownTexture()` / `BloomDownViews()`                     | Bloom downsample mip chain texture and views |
-| `BloomUpTexture()` / `BloomUpViews()`                         | Bloom upsample mip chain texture and views   |
+| `BloomDownTexture()` / `BloomDownReadViews()` / `BloomDownStorageViews()` | Bloom downsample mip chain texture and per-mip read/storage views |
+| `BloomUpTexture()` / `BloomUpReadViews()` / `BloomUpStorageViews()`       | Bloom upsample mip chain texture and per-mip read/storage views   |
 | `HDRTexture()` / `SetHDRTexture`                              | Offscreen HDR render target                  |
+| `HDRTextureView()` / `SetHDRTextureView`                      | View for the HDR render target (active slot) |
 | `MSAATexture()` / `SetMSAATexture`                            | MSAA color attachment                        |
+| `MSAATextureView()` / `SetMSAATextureView`                    | View for the MSAA texture (active slot)      |
 | `DepthTexture()` / `SetDepthTexture`                          | Depth buffer for HDR pass                    |
+| `DepthTextureView()` / `SetDepthTextureView`                  | View for the offscreen depth texture (active slot) |
 | `LinearSampler()` / `SetLinearSampler`                        | Linear sampler                               |
 | `PipelineKey(name)` / `SetPipelineKey(name, key)`             | Pipeline key storage                         |
-| `Bgp(key)` / `Bgps()`                                         | Bind group provider access                   |
+| `Bgp(key)` / `Bgps()` / `SetBgp(key, bgp)`                    | Bind group provider access                   |
 | `Resize(width, height)`                                       | Updates stored screen dimensions             |
 
 ### Composition Textures
@@ -248,7 +254,7 @@ All options follow the `CompositionHandlerOption` functional option pattern.
 
 ### Composition Default BGPs
 
-`"composition"`
+`"composition"`, `"luminance_compute"`
 
 ### Bloom
 
@@ -261,20 +267,20 @@ The bloom system extracts bright pixels from the HDR buffer using a soft-knee br
 
 ---
 
-## SSRHandler
+## ssr.Handler
 
-The `SSRHandler` manages Screen-Space Reflections via hierarchical ray marching against a Hi-Z depth pyramid. It produces a half-resolution result texture bound to the composition shader.
+The `ssr.Handler` manages Screen-Space Reflections via hierarchical ray marching against a Hi-Z depth pyramid. It produces a half-resolution result texture bound to the composition shader.
 
-### Creating an SSRHandler
+### Creating an ssr.Handler
 
 ```go
-ssr := postprocessing.NewSSRHandler(
-    postprocessing.WithSSRScreenSize(1280, 720),
-    postprocessing.WithSSRMaxSteps(64),
-    postprocessing.WithSSRMaxDistance(50.0),
-    postprocessing.WithSSRThickness(0.1),
-    postprocessing.WithSSRStride(1.0),
-    postprocessing.WithSSRRoughnessCutoff(0.5),
+handler := ssr.NewHandler(
+    ssr.WithSSRScreenSize(1280, 720),
+    ssr.WithSSRMaxSteps(64),
+    ssr.WithSSRMaxDistance(50.0),
+    ssr.WithSSRThickness(0.1),
+    ssr.WithSSRStride(1.0),
+    ssr.WithSSRRoughnessCutoff(0.5),
 )
 ```
 
@@ -289,9 +295,9 @@ Defaults applied before options:
 | Stride          | `1.0`   |
 | RoughnessCutoff | `0.5`   |
 
-### SSRHandler Builder Options
+### ssr.Handler Builder Options
 
-All options follow the `SSRHandlerOption` functional option pattern.
+All options follow the `ssr.HandlerOption` functional option pattern.
 
 | Option                   | Parameters          | Default | Description                              |
 | ------------------------ | ------------------- | ------- | ---------------------------------------- |
@@ -302,7 +308,7 @@ All options follow the `SSRHandlerOption` functional option pattern.
 | `WithSSRStride`          | `stride float32`    | `1.0`   | Step stride multiplier                   |
 | `WithSSRRoughnessCutoff` | `cutoff float32`    | `0.5`   | Roughness above which SSR is skipped     |
 
-### SSRHandler Interface
+### ssr.Handler Interface
 
 | Method                                                              | Description                                    |
 | ------------------------------------------------------------------- | ---------------------------------------------- |
@@ -315,13 +321,16 @@ All options follow the `SSRHandlerOption` functional option pattern.
 | `Stride() float32`                                                  | Step stride multiplier                         |
 | `RoughnessCutoff() float32`                                         | Roughness above which SSR is skipped           |
 | `SSRTexture()` / `SetSSRTexture`                                    | SSR result texture                             |
+| `SSRTextureView()` / `SetSSRTextureView`                            | View for the SSR result texture (active slot)  |
 | `HiZTexture()` / `SetHiZTexture`                                    | Hi-Z depth pyramid texture                     |
+| `HiZTextureView()` / `SetHiZTextureView`                            | Full mip chain view for the Hi-Z pyramid (active slot) |
 | `HiZMipCount()` / `SetHiZMipCount`                                  | Number of Hi-Z mip levels                      |
 | `HiZMipReadViews()` / `HiZStorageViews()`                           | Per-mip read/storage views for Hi-Z downsample |
 | `HiZMaxTexture()` / `HiZMaxMipReadViews()` / `HiZMaxStorageViews()` | MAX Hi-Z pyramid for occlusion culling         |
+| `HiZMaxTextureView()` / `SetHiZMaxTextureView`                      | Full mip chain view for the MAX Hi-Z pyramid (active slot) |
 | `LinearSampler()` / `SetLinearSampler`                              | Linear sampler                                 |
 | `PipelineKey(name)` / `SetPipelineKey(name, key)`                   | Pipeline key storage                           |
-| `Bgp(key)` / `Bgps()`                                               | Bind group provider access                     |
+| `Bgp(key)` / `Bgps()` / `SetBgp(key, bgp)`                          | Bind group provider access                     |
 | `Resize(width, height)`                                             | Updates stored screen dimensions               |
 
 ### SSR Textures
@@ -347,18 +356,18 @@ Both pyramids use `R32Float` format with per-mip storage views for the downsampl
 
 ---
 
-## TAAHandler
+## taa.Handler
 
-The `TAAHandler` manages Temporal Anti-Aliasing. Each frame, the camera projection is sub-pixel jittered using a Halton(2,3) sequence. A compute shader reprojects the previous frame's resolved output into the current frame's coordinate space, clamps the historical sample using YCoCg neighborhood min/max, and blends with the current frame. A final CAS (Contrast Adaptive Sharpening) pass counteracts the slight softening introduced by temporal accumulation.
+The `taa.Handler` manages Temporal Anti-Aliasing. Each frame, the camera projection is sub-pixel jittered using a Halton(2,3) sequence. A compute shader reprojects the previous frame's resolved output into the current frame's coordinate space, clamps the historical sample using YCoCg neighborhood min/max, and blends with the current frame. A final CAS (Contrast Adaptive Sharpening) pass counteracts the slight softening introduced by temporal accumulation.
 
-### Creating a TAAHandler
+### Creating a taa.Handler
 
 ```go
-taa := postprocessing.NewTAAHandler(
-    postprocessing.WithTAAScreenSize(1280, 720),
-    postprocessing.WithTAABlendFactor(0.1),
-    postprocessing.WithTAAHistoryRectificationScale(1.0),
-    postprocessing.WithTAAJitterScale(1.0),
+handler := taa.NewHandler(
+    taa.WithTAAScreenSize(1280, 720),
+    taa.WithTAABlendFactor(0.1),
+    taa.WithTAAHistoryRectificationScale(1.0),
+    taa.WithTAAJitterScale(1.0),
 )
 ```
 
@@ -371,9 +380,9 @@ Defaults applied before options:
 | HistoryRectificationScale | `1.0`   |
 | JitterScale               | `1.0`   |
 
-### TAAHandler Builder Options
+### taa.Handler Builder Options
 
-All options follow the `TAAHandlerOption` functional option pattern.
+All options follow the `taa.HandlerOption` functional option pattern.
 
 | Option                             | Parameters          | Default | Description                                                                                              |
 | ---------------------------------- | ------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
@@ -382,7 +391,7 @@ All options follow the `TAAHandlerOption` functional option pattern.
 | `WithTAAHistoryRectificationScale` | `scale float32`     | `1.0`   | Expansion scale for YCoCg history clamp box                                                              |
 | `WithTAAJitterScale`               | `scale float32`     | `1.0`   | Multiplier applied to Halton jitter offsets. Higher = more sub-pixel jitter amplitude                    |
 
-### TAAHandler Interface
+### taa.Handler Interface
 
 | Method                                                                          | Description                                                                  |
 | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -398,10 +407,12 @@ All options follow the `TAAHandlerOption` functional option pattern.
 | `FrameIndex() uint64`                                                           | Current TAA frame counter                                                    |
 | `AdvanceFrame(jitterX, jitterY float32)`                                        | Promotes current jitter to previous, sets new jitter, increments frame index |
 | `TAATexture()` / `SetTAATexture`                                                | Ping-pong resolved output texture                                            |
+| `TAATextureView()` / `SetTAATextureView`                                        | View for the active ping-pong texture                                        |
 | `SharpenTexture()` / `SetSharpenTexture`                                        | CAS sharpened output texture                                                 |
+| `SharpenTextureView()` / `SetSharpenTextureView`                                | View for the CAS output texture                                              |
 | `LinearSampler()` / `SetLinearSampler`                                          | Linear sampler                                                               |
 | `PipelineKey(name)` / `SetPipelineKey(name, key)`                               | Pipeline key storage                                                         |
-| `Bgp(key)` / `Bgps()`                                                           | Bind group provider access                                                   |
+| `Bgp(key)` / `Bgps()` / `SetBgp(key, bgp)`                                      | Bind group provider access                                                   |
 | `Resize(width, height)`                                                         | Updates stored screen dimensions                                             |
 
 ### TAA Textures
@@ -423,7 +434,7 @@ All GPU types have a corresponding embedded WGSL source (`*Source` variable) tha
 
 Each GPU struct provides:
 
-- `Size() int` — struct size in bytes
+- `Size() int` — struct size in bytes (`uint64` on `GPULuminanceParams`)
 - `Marshal() []byte` — serializes to a byte buffer for GPU upload
 
 ### GPUSSAOParams
@@ -567,18 +578,21 @@ All GPU types have a corresponding `//go:embed` variable for shader injection vi
 
 ## Files
 
-| File                             | Contents                                                                                |
-| -------------------------------- | --------------------------------------------------------------------------------------- |
-| `ssao_handler.go`                | `SSAOHandler` interface                                                                 |
-| `ssao_handler_impl.go`           | Unexported `ssaoHandlerImpl` struct                                                     |
-| `ssao_handler_builder.go`        | `SSAOHandlerOption` type, `With*` functions, `NewSSAOHandler` constructor               |
-| `composition_handler.go`         | `CompositionHandler` interface                                                          |
-| `composition_handler_impl.go`    | Unexported `compositionHandlerImpl` struct                                              |
-| `composition_handler_builder.go` | `CompositionHandlerOption` type, `With*` functions, `NewCompositionHandler` constructor |
-| `ssr_handler.go`                 | `SSRHandler` interface                                                                  |
-| `ssr_handler_impl.go`            | Unexported `ssrHandlerImpl` struct                                                      |
-| `ssr_handler_builder.go`         | `SSRHandlerOption` type, `With*` functions, `NewSSRHandler` constructor                 |
-| `taa_handler.go`                 | `TAAHandler` interface                                                                  |
-| `taa_handler_impl.go`            | Unexported `taaHandlerImpl` struct                                                      |
-| `taa_handler_builder.go`         | `TAAHandlerOption` type, `With*` functions, `NewTAAHandler` constructor                 |
-| `gpu_types.go`                   | All GPU-marshaled structs and embedded WGSL sources                                     |
+| File                             | Contents                                                          |
+| -------------------------------- | ----------------------------------------------------------------- |
+| `ssao/handler.go`                | `Handler` interface                                               |
+| `ssao/handler_impl.go`           | Unexported `handlerImpl` struct                                   |
+| `ssao/handler_builder.go`        | `HandlerOption` type, `With*` functions, `NewHandler` constructor |
+| `ssao/gpu_types.go`              | GPU-marshaled structs and embedded WGSL sources                   |
+| `composition/handler.go`         | `Handler` interface                                               |
+| `composition/handler_impl.go`    | Unexported `handlerImpl` struct                                   |
+| `composition/handler_builder.go` | `HandlerOption` type, `With*` functions, `NewHandler` constructor |
+| `composition/gpu_types.go`       | GPU-marshaled structs and embedded WGSL sources                   |
+| `ssr/handler.go`                 | `Handler` interface                                               |
+| `ssr/handler_impl.go`            | Unexported `handlerImpl` struct                                   |
+| `ssr/handler_builder.go`         | `HandlerOption` type, `With*` functions, `NewHandler` constructor |
+| `ssr/gpu_types.go`               | GPU-marshaled structs and embedded WGSL sources                   |
+| `taa/handler.go`                 | `Handler` interface                                               |
+| `taa/handler_impl.go`            | Unexported `handlerImpl` struct                                   |
+| `taa/handler_builder.go`         | `HandlerOption` type, `With*` functions, `NewHandler` constructor |
+| `taa/gpu_types.go`               | GPU-marshaled structs and embedded WGSL sources                   |

@@ -231,3 +231,63 @@ func (suite *pipelineTest) TestPipelineKey() {
 		suite.Equal("key", suite.p.PipelineKey())
 	})
 }
+
+func (suite *pipelineTest) TestWithBindGroupLayoutOverride() {
+	suite.Run("override is retrievable for a single group", func() {
+		desc := wgpu.BindGroupLayoutDescriptor{
+			Label:   "camera",
+			Entries: []wgpu.BindGroupLayoutEntry{{Binding: 0, Visibility: wgpu.ShaderStageVertex}},
+		}
+		p := pipeline.NewPipeline("k", pipeline.PipelineTypeRender, pipeline.WithBindGroupLayoutOverride(0, desc))
+		got, ok := p.BindGroupLayoutOverride(0)
+		suite.True(ok)
+		suite.Equal(desc, got)
+	})
+
+	suite.Run("overrides for multiple groups are independent", func() {
+		desc0 := wgpu.BindGroupLayoutDescriptor{
+			Label:   "group-zero",
+			Entries: []wgpu.BindGroupLayoutEntry{{Binding: 0, Visibility: wgpu.ShaderStageVertex}},
+		}
+		desc1 := wgpu.BindGroupLayoutDescriptor{
+			Label:   "group-one",
+			Entries: []wgpu.BindGroupLayoutEntry{{Binding: 1, Visibility: wgpu.ShaderStageFragment}},
+		}
+		p := pipeline.NewPipeline("k", pipeline.PipelineTypeRender,
+			pipeline.WithBindGroupLayoutOverride(0, desc0),
+			pipeline.WithBindGroupLayoutOverride(1, desc1),
+		)
+		got0, ok0 := p.BindGroupLayoutOverride(0)
+		suite.True(ok0)
+		suite.Equal(desc0, got0)
+		got1, ok1 := p.BindGroupLayoutOverride(1)
+		suite.True(ok1)
+		suite.Equal(desc1, got1)
+	})
+
+	suite.Run("later option for the same group replaces the earlier one", func() {
+		first := wgpu.BindGroupLayoutDescriptor{
+			Label:   "first",
+			Entries: []wgpu.BindGroupLayoutEntry{{Binding: 0, Visibility: wgpu.ShaderStageVertex}},
+		}
+		second := wgpu.BindGroupLayoutDescriptor{
+			Label:   "second",
+			Entries: []wgpu.BindGroupLayoutEntry{{Binding: 0, Visibility: wgpu.ShaderStageFragment}},
+		}
+		p := pipeline.NewPipeline("k", pipeline.PipelineTypeRender,
+			pipeline.WithBindGroupLayoutOverride(0, first),
+			pipeline.WithBindGroupLayoutOverride(0, second),
+		)
+		got, ok := p.BindGroupLayoutOverride(0)
+		suite.True(ok)
+		suite.Equal(second, got)
+	})
+}
+
+func (suite *pipelineTest) TestBindGroupLayoutOverride() {
+	suite.Run("returns false when no override is registered for the group", func() {
+		got, ok := suite.p.BindGroupLayoutOverride(0)
+		suite.False(ok)
+		suite.Equal(wgpu.BindGroupLayoutDescriptor{}, got)
+	})
+}

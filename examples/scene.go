@@ -15,8 +15,7 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
-	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline"
-	"github.com/Carmen-Shannon/oxy-go/engine/renderer/shader"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipelineconfig"
 	"github.com/Carmen-Shannon/oxy-go/engine/scene"
 	"github.com/Carmen-Shannon/oxy-go/engine/window"
 )
@@ -77,7 +76,9 @@ func main() {
 				material.WithName("rainbow_cube"),
 				material.WithPipelineKey("rainbow_cube_material"),
 				material.WithPipelineOptions(
-					pipeline.WithFragmentShader(shader.NewShader("rainbow_cube_frag", shader.ShaderTypeFragment, "examples/assets/shaders/rainbow-frag.wgsl")),
+					pipelineconfig.WithFragmentShader(pipelineconfig.NewShaderConfig(
+						"rainbow_cube_frag", pipelineconfig.ShaderTypeFragment, "examples/assets/shaders/rainbow-frag.wgsl", nil,
+					)),
 				),
 			)),
 		)),

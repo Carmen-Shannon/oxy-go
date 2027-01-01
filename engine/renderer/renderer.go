@@ -7,6 +7,7 @@ package renderer
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/Carmen-Shannon/webgpu/wgpu"
 
@@ -124,6 +125,8 @@ type Renderer interface {
 	// InitBindGroup creates GPU buffers and a bind group from a layout descriptor and stores them
 	// on the given BindGroupProvider. Textures and samplers must be initialized via InitTextureView
 	// and InitSampler before calling this method. Buffer usage and size can be overridden per binding.
+	// Any previous bind-group handle on the provider is released and replaced; buffers, textures,
+	// samplers, and the bind group layout are retained.
 	//
 	// Parameters:
 	//   - provider: the BindGroupProvider to store the created bind group on
@@ -642,7 +645,9 @@ type Renderer interface {
 	EndCompositionFrame()
 
 	// FlushFrame submits all accumulated per-frame command buffers to the GPU in a
-	// single queue submission and clears the pending slice.
+	// single queue submission, releases each command buffer, and clears the pending
+	// slice. It stores the returned SubmissionIndex for the current frame slot,
+	// advances the slot, and returns the index so callers can observe it.
 	FlushFrame() wgpu.SubmissionIndex
 
 	// WaitIdle blocks until all in-flight GPU work has completed.
@@ -685,19 +690,35 @@ type Renderer interface {
 	// a library-level bug in github.com/Carmen-Shannon/webgpu.
 	GPUTimings() map[string]float64
 
-	// SyncGPUTimestamps is retained for interface compatibility. It performs a frames-in-flight
-	// fence via Device.Poll; GPU timestamp readback via MapAsync is permanently disabled due to
-	// a library-level bug in github.com/Carmen-Shannon/webgpu.
+	// SyncGPUTimestamps is retained for interface compatibility. It waits for the prior
+	// occupant of the current frame slot to complete via a scoped Device.Poll targeted at
+	// that slot's SubmissionIndex. This avoids a full GPU drain while still ensuring the
+	// slot's resources are safe to reuse; it is a no-op when no submission has been
+	// recorded for the slot yet. GPU timestamp readback via MapAsync is permanently
+	// disabled due to a library-level bug in github.com/Carmen-Shannon/webgpu.
 	SyncGPUTimestamps()
 
 	// CurrentFrameSlot returns the index of the frame slot currently being encoded (0 or 1).
 	CurrentFrameSlot() int
+
+	// Snapshot returns a JSON-ready map capturing the renderer's configuration —
+	// backend type, resolved present mode, MSAA sample count, software renderer
+	// forcing, GPU serialized profiling, and shader injections. The pipeline
+	// cache, backend GPU handles, and runtime frame state are intentionally
+	// excluded.
+	//
+	// Returns:
+	//   - map[string]any: the JSON-ready renderer snapshot map
+	Snapshot() map[string]any
 }
 
 var _ Renderer = &renderer{}
 
-func (r *renderer) Resize(width, height int)                            { r.backend.ConfigureSurface(width, height) }
-func (r *renderer) SetPresentMode(mode PresentMode)                     { r.backend.SetPresentMode(mode) }
+func (r *renderer) Resize(width, height int) { r.backend.ConfigureSurface(width, height) }
+func (r *renderer) SetPresentMode(mode PresentMode) {
+	r.presentMode = mode
+	r.backend.SetPresentMode(mode)
+}
 func (r *renderer) Pipelines() map[string]pipeline.Pipeline             { return r.pipelineCache }
 func (r *renderer) SetPipelines(pipelines map[string]pipeline.Pipeline) { r.pipelineCache = pipelines }
 func (r *renderer) BeginComputeFrame()                                  { r.backend.BeginComputeFrame() }
@@ -1093,4 +1114,18 @@ func (r *renderer) CompositionDrawCall(pipelineKey string, bindGroups []bind_gro
 
 func (r *renderer) SetRenderTargetFormat(format wgpu.TextureFormat) {
 	r.backend.SetRenderTargetFormat(format)
+}
+
+func (r *renderer) Snapshot() map[string]any {
+	injections := make(map[string]string, len(r.injections))
+	maps.Copy(injections, r.injections)
+
+	return map[string]any{
+		"backend":                backendTypeString(r.backendType),
+		"presentMode":            presentModeString(r.presentMode),
+		"msaaSampleCount":        uint32(r.msaa),
+		"forceSoftwareRenderer":  r.forceFallbackAdapter,
+		"gpuSerializedProfiling": r.gpuSerializedProfiling,
+		"shaderInjections":       injections,
+	}
 }

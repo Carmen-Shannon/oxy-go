@@ -1,6 +1,7 @@
 package context
 
 import (
+	"maps"
 	"sync"
 
 	"github.com/Carmen-Shannon/oxy-go/engine/scene"
@@ -17,7 +18,9 @@ type ContextBuilderOption func(*context)
 //   - A ContextBuilderOption that can be passed to NewContext to set the initial scenes for the Context.
 func WithScenes(scenes map[int]scene.Scene) ContextBuilderOption {
 	return func(c *context) {
-		c.scenes = scenes
+		copied := make(map[int]scene.Scene, len(scenes))
+		maps.Copy(copied, scenes)
+		c.scenes = copied
 	}
 }
 

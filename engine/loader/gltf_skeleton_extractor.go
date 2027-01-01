@@ -2,8 +2,8 @@ package loader
 
 import (
 	"fmt"
-	"math"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
@@ -114,7 +114,7 @@ func (e *gltfSkeletonExtractorImpl) extractSkeletonInternal(skinIndex int) (*mod
 		if i < len(inverseBindMatrices) {
 			bone.InverseBindMatrix = inverseBindMatrices[i]
 		} else {
-			bone.InverseBindMatrix = gltfIdentityMatrix()
+			bone.InverseBindMatrix = common.Identity4()
 		}
 
 		bone.LocalTransform = gltfExtractNodeTransform(node)
@@ -188,16 +188,6 @@ func gltfExtractNodeTransform(node *gltfNode) model.Transform {
 	return transform
 }
 
-// gltfIdentityMatrix returns a 4x4 identity matrix.
-func gltfIdentityMatrix() [16]float32 {
-	return [16]float32{
-		1, 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, 1, 0,
-		0, 0, 0, 1,
-	}
-}
-
 // gltfDecomposeMatrix decomposes a 4x4 column-major matrix into translation, rotation (quaternion), and scale.
 // This is an approximation that assumes no shear.
 func gltfDecomposeMatrix(m [16]float32) model.Transform {
@@ -207,9 +197,9 @@ func gltfDecomposeMatrix(m [16]float32) model.Transform {
 	t.Translation = [3]float32{m[12], m[13], m[14]}
 
 	// Extract scale (length of each column)
-	sx := gltfVectorLength(m[0], m[1], m[2])
-	sy := gltfVectorLength(m[4], m[5], m[6])
-	sz := gltfVectorLength(m[8], m[9], m[10])
+	sx := common.Length3([3]float32{m[0], m[1], m[2]})
+	sy := common.Length3([3]float32{m[4], m[5], m[6]})
+	sz := common.Length3([3]float32{m[8], m[9], m[10]})
 	t.Scale = [3]float32{sx, sy, sz}
 
 	// Avoid division by zero
@@ -223,72 +213,17 @@ func gltfDecomposeMatrix(m [16]float32) model.Transform {
 		sz = 1
 	}
 
-	// Build rotation matrix (normalized columns)
+	// Build rotation matrix (row-major, normalized columns)
 	r := [9]float32{
-		m[0] / sx, m[1] / sx, m[2] / sx,
-		m[4] / sy, m[5] / sy, m[6] / sy,
-		m[8] / sz, m[9] / sz, m[10] / sz,
+		m[0] / sx, m[4] / sy, m[8] / sz,
+		m[1] / sx, m[5] / sy, m[9] / sz,
+		m[2] / sx, m[6] / sy, m[10] / sz,
 	}
 
 	// Extract quaternion from rotation matrix
-	t.Rotation = gltfMatrixToQuaternion(r)
+	t.Rotation = common.Mat3ToQuat(r)
 
 	return t
-}
-
-// gltfVectorLength computes the length of a 3D vector.
-func gltfVectorLength(x, y, z float32) float32 {
-	return float32(math.Sqrt(float64(x*x + y*y + z*z)))
-}
-
-// gltfMatrixToQuaternion converts a 3x3 rotation matrix to a quaternion.
-// Matrix is in row-major order: [r00, r01, r02, r10, r11, r12, r20, r21, r22].
-// Returns quaternion as [x, y, z, w].
-func gltfMatrixToQuaternion(m [9]float32) [4]float32 {
-	r00, r01, r02 := m[0], m[1], m[2]
-	r10, r11, r12 := m[3], m[4], m[5]
-	r20, r21, r22 := m[6], m[7], m[8]
-
-	trace := r00 + r11 + r22
-
-	var x, y, z, w float32
-
-	if trace > 0 {
-		s := float32(math.Sqrt(float64(trace+1.0))) * 2
-		w = 0.25 * s
-		x = (r21 - r12) / s
-		y = (r02 - r20) / s
-		z = (r10 - r01) / s
-	} else if r00 > r11 && r00 > r22 {
-		s := float32(math.Sqrt(float64(1.0+r00-r11-r22))) * 2
-		w = (r21 - r12) / s
-		x = 0.25 * s
-		y = (r01 + r10) / s
-		z = (r02 + r20) / s
-	} else if r11 > r22 {
-		s := float32(math.Sqrt(float64(1.0+r11-r00-r22))) * 2
-		w = (r02 - r20) / s
-		x = (r01 + r10) / s
-		y = 0.25 * s
-		z = (r12 + r21) / s
-	} else {
-		s := float32(math.Sqrt(float64(1.0+r22-r00-r11))) * 2
-		w = (r10 - r01) / s
-		x = (r02 + r20) / s
-		y = (r12 + r21) / s
-		z = 0.25 * s
-	}
-
-	// Normalize quaternion
-	length := float32(math.Sqrt(float64(x*x + y*y + z*z + w*w)))
-	if length > 0.0001 {
-		x /= length
-		y /= length
-		z /= length
-		w /= length
-	}
-
-	return [4]float32{x, y, z, w}
 }
 
 // gltfTopologicalSortBones sorts bones so that parents always come before children.

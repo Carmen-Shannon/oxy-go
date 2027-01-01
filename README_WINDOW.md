@@ -1,6 +1,6 @@
 # Window System
 
-The `engine/window` package provides a platform-abstracted windowing layer built on GLFW. It handles window creation, input callbacks (keyboard, mouse, scroll), resize events, and exposes a `wgpu.SurfaceDescriptor` for WebGPU surface creation. The window runs the main message loop and drives the engine's update cycle.
+The `engine/window` package provides a platform-abstracted windowing layer built on GLFW. It handles window creation, input callbacks (keyboard, mouse, scroll), resize events, and exposes a `wgpu.SurfaceDescriptor` for WebGPU surface creation. The window runs the main message loop; it does not drive the engine's update cycle — the engine ticks on its own ticker goroutine (`handleEngine`) and renders per frame request produced by the native pump or the js `requestAnimationFrame` callback. The engine wires only the window's resize and close callbacks (`SetUpdateCallback` is never set by the engine).
 
 **Package path:** `github.com/Carmen-Shannon/oxy-go/engine/window`
 
@@ -64,9 +64,9 @@ The `Window` interface embeds `common.Delegate[Window]`, exposing `SetDelegate(d
 
 | Method              | Description                                                                                                                                                  |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ProcessMessages()` | Runs the blocking message loop. Polls GLFW events, calls the update callback, and yields with `runtime.Gosched()` each iteration until the window is closed. |
+| `ProcessMessages()` | Runs the message loop. On native (GLFW) builds it polls GLFW events, calls the update callback, and yields with `runtime.Gosched()` each iteration until the window is closed; under `GOOS=js` it returns immediately (the browser event loop drives it). |
 | `IsRunning() bool`  | Returns `true` if the window is still active (not closed).                                                                                                   |
-| `Close() error`     | Destroys the GLFW window and terminates the GLFW library.                                                                                                    |
+| `Close() error`     | Closes the window. On native (GLFW) builds it destroys the GLFW window and terminates the GLFW library; under `GOOS=js` it detaches DOM event listeners and releases retained `js.Func` values. |
 
 ### Dimensions
 
@@ -79,7 +79,7 @@ The `Window` interface embeds `common.Delegate[Window]`, exposing `SetDelegate(d
 
 | Method                                        | Description                                                                                                                                   |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SurfaceDescriptor() *wgpu.SurfaceDescriptor` | Returns a platform-appropriate WebGPU surface descriptor from the GLFW window via `wgpuglfw`. Returns `nil` if the window is not initialized. |
+| `SurfaceDescriptor() *wgpu.SurfaceDescriptor` | Returns a platform-appropriate WebGPU surface descriptor: on native (GLFW) builds from the GLFW window via `wgpuglfw`, under `GOOS=js` from the canvas (`&wgpu.SurfaceDescriptor{Canvas: ...}`). Returns `nil` if the window is not initialized. |
 
 ### Input Callbacks
 
@@ -95,6 +95,7 @@ All callbacks accept a function (or `nil` to disable):
 | `SetMiddleMouseDownCallback` | `func(x, y int32)`        | Middle mouse button press with cursor position.    |
 | `SetMiddleMouseUpCallback`   | `func(x, y int32)`        | Middle mouse button release with cursor position.  |
 | `SetMouseMoveCallback`       | `func(x, y int32)`        | Mouse cursor movement.                             |
+| `SetCloseCallback`           | `func()`                  | Called when a window close is requested (native GLFW only: titlebar close or Escape). |
 
 ---
 
@@ -106,15 +107,16 @@ The platform layer lives in `window_glfw.go` and handles all GLFW-specific logic
 - **High-DPI handling** — Uses `SetFramebufferSizeCallback` and `GetFramebufferSize` for pixel-accurate dimensions. On Retina/HiDPI displays, framebuffer size may differ from the requested window size.
 - **Surface descriptor** — Uses the `wgpuglfw` bridge package for per-platform surface creation (Windows HWND, X11, Wayland, macOS Metal).
 - **Message loop** — `glfw.PollEvents()` dispatches pending events without blocking.
-- **Escape key** — Hardcoded to close the window via `SetShouldClose(true)`.
+- **Escape key** — Hardcoded to close the window via `SetShouldClose(true)` and invoke the close callback.
+- **Close notification** — The GLFW close callback (`SetCloseCallback`) and the Escape key invoke `notifyClose()`, which calls the registered `Window` close callback.
 
 ### Dependencies
 
 | Package                                                                                  | Purpose                            |
 | ---------------------------------------------------------------------------------------- | ---------------------------------- |
 | [`go-gl/glfw/v3.4/glfw`](https://pkg.go.dev/github.com/go-gl/glfw/v3.4/glfw)             | GLFW bindings for Go               |
-| [`oliverbestmann/webgpu/wgpu`](https://pkg.go.dev/github.com/oliverbestmann/webgpu/wgpu)         | WebGPU types (`SurfaceDescriptor`) |
-| [`oliverbestmann/webgpu/wgpuglfw`](https://pkg.go.dev/github.com/oliverbestmann/webgpu/wgpuglfw) | GLFW → WebGPU surface bridge       |
+| [`Carmen-Shannon/webgpu/wgpu`](https://pkg.go.dev/github.com/Carmen-Shannon/webgpu/wgpu)         | WebGPU types (`SurfaceDescriptor`) |
+| [`Carmen-Shannon/webgpu/wgpuglfw`](https://pkg.go.dev/github.com/Carmen-Shannon/webgpu/wgpuglfw) | GLFW → WebGPU surface bridge       |
 
 ---
 
@@ -132,13 +134,13 @@ win.SetResizeCallback(func(w, h int) {
 })
 
 win.SetUpdateCallback(func() {
-    // per-frame engine tick + render
+    // raw window-side hook; the engine's tick/render loops do not run here
 })
 
-win.ProcessMessages() // blocks until window is closed
+win.ProcessMessages() // native: blocks until the window is closed (under GOOS=js it returns immediately)
 ```
 
-The Engine constructor typically creates the window and wires it into the engine loop — see `engine.go` and the examples for full integration.
+The Engine does not create the window — callers create it with `window.NewWindow(...)` and pass it via `engine.WithWindow(...)`; `NewEngine` (in `engine/engine_builder.go`, not `engine.go`) wires it into the engine loop. See the examples for full integration.
 
 ---
 
@@ -149,4 +151,5 @@ The Engine constructor typically creates the window and wires it into the engine
 | `window.go`         | `Window` interface and exported method implementations (callback setters, `ProcessMessages`) |
 | `window_impl.go`    | `platformBackend` interface, unexported `window` struct definition                           |
 | `window_builder.go` | `WindowBuilderOption` type and 7 builder functions                                           |
-| `window_glfw.go`    | GLFW platform layer: window creation, input callbacks, surface descriptor, message polling   |
+| `window_glfw.go`    | GLFW platform layer (native builds only): window creation, input callbacks, surface descriptor, message polling |
+| `window_js.go`      | Browser platform layer (`GOOS=js`): canvas window, DOM event handling, immediate-return `processMessages`, Escape sets `running` false, no close-callback wiring |

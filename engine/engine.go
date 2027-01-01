@@ -7,9 +7,11 @@
 package engine
 
 import (
+	"maps"
 	"time"
 
 	"github.com/Carmen-Shannon/oxy-go/engine/command"
+	"github.com/Carmen-Shannon/oxy-go/engine/context"
 	"github.com/Carmen-Shannon/oxy-go/engine/queue"
 	"github.com/Carmen-Shannon/oxy-go/engine/scene"
 	"github.com/Carmen-Shannon/oxy-go/engine/window"
@@ -54,12 +56,24 @@ type Engine interface {
 	// AddScene registers a scene at the given z-index key.
 	// Scenes are rendered in ascending key order during the render loop.
 	//
+	// When the engine is not yet running the scene is registered immediately.
+	// When the engine is running the add is submitted to the queue's linear lane
+	// and applied asynchronously, so a scene added while running is not
+	// immediately visible to [Engine.Scenes] or to queue commands issued right
+	// after (which can surface "scene N is not registered").
+	//
 	// Parameters:
 	//   - key: the z-index determining render order (lower renders first)
 	//   - s: the Scene to register
 	AddScene(key int, s scene.Scene)
 
 	// RemoveScene removes the scene at the given z-index key.
+	//
+	// When the engine is not yet running the scene is removed immediately. When
+	// the engine is running the removal is submitted to the queue's linear lane
+	// and applied asynchronously, so a scene removed while running is not
+	// immediately gone from [Engine.Scenes] or from queue commands issued right
+	// after.
 	//
 	// Parameters:
 	//   - key: the z-index of the scene to remove
@@ -81,6 +95,34 @@ type Engine interface {
 	//   - map[int]scene.Scene: a copy of the scenes map
 	Scenes() map[int]scene.Scene
 
+	// OnCollisionEvent registers a handler for physics contact enter/exit
+	// transitions of the scene registered at sceneKey. Handlers run on the
+	// render goroutine at the end of a frame after Present, outside all scene
+	// locks, and only on frames where a transition occurred. Requires the scene
+	// to be configured with scene.WithCollisionEvents().
+	//
+	// Parameters:
+	//   - sceneKey: the z-index key of the target scene
+	//   - handler: the notification callback
+	//
+	// Returns:
+	//   - func(): idempotent cleanup closure that unregisters the handler
+	//   - error: when the handler is nil, the scene is missing, or it has no physics handler
+	OnCollisionEvent(sceneKey int, handler CollisionEventHandler) (unsubscribe func(), err error)
+
+	// OnOverlapEvent registers a handler for CPU bounding-shape overlap
+	// enter/exit transitions of the scene registered at sceneKey. Handlers run
+	// at the same frame-boundary point as OnCollisionEvent.
+	//
+	// Parameters:
+	//   - sceneKey: the z-index key of the target scene
+	//   - handler: the notification callback
+	//
+	// Returns:
+	//   - func(): idempotent cleanup closure that unregisters the handler
+	//   - error: when the handler is nil, the scene is missing, or it has no collision handler
+	OnOverlapEvent(sceneKey int, handler OverlapEventHandler) (unsubscribe func(), err error)
+
 	// Run starts the main engine loop and blocks until the engine quits.
 	// Blocking behavior is build-specific: native builds run the window message
 	// loop, while GOOS=js builds wait on the quit channel and then keep the
@@ -88,7 +130,8 @@ type Engine interface {
 	Run()
 
 	// Quit signals all engine goroutines to stop and shuts down the engine.
-	// This is an alternative to submitting a MessageShutdown message.
+	// It calls signalQuit(), which closes the quit channel exactly once via
+	// sync.Once and marks the engine not running, causing the loops to exit.
 	// Safe to call multiple times; subsequent calls are no-ops.
 	Quit()
 
@@ -104,43 +147,110 @@ type Engine interface {
 	// Returns:
 	//   - queue.Queue[command.Command]: the engine's command queue
 	CommandQueue() queue.Queue[command.Command]
+
+	// Snapshot returns a JSON-ready map capturing the engine's configuration and
+	// attached resources: profiling state, tick and render frame rates, the
+	// window snapshot, and snapshots of all registered scenes ordered by
+	// z-index. Channels, goroutines, profiler stats, the command queue, context,
+	// callbacks, and lifecycle/runtime state are intentionally excluded.
+	//
+	// Returns:
+	//   - map[string]any: the JSON-ready engine snapshot map
+	Snapshot() map[string]any
 }
 
 var _ Engine = &engine{}
 
-func (e *engine) Quit()                                            { e.signalQuit() }
-func (e *engine) EnableProfiler()                                  { e.profilingEnabled = true }
-func (e *engine) DisableProfiler()                                 { e.profilingEnabled = false }
-func (e *engine) SetTickCallback(callback func(deltaTime float32)) { e.tickCallback = callback }
-func (e *engine) Scene(key int) scene.Scene                        { return e.scenes[key] }
-func (e *engine) Scenes() map[int]scene.Scene                      { return e.scenes }
-func (e *engine) Window() window.Window                            { return e.window }
-func (e *engine) SubmitCommand(cmd command.Command)                { e.cmdQueue.Submit(cmd) }
-func (e *engine) CommandQueue() queue.Queue[command.Command]       { return e.cmdQueue }
+func (e *engine) Quit()            { e.signalQuit() }
+func (e *engine) EnableProfiler()  { e.profilingEnabled.Store(true) }
+func (e *engine) DisableProfiler() { e.profilingEnabled.Store(false) }
+
+func (e *engine) SetTickCallback(callback func(deltaTime float32)) {
+	if callback == nil {
+		e.tickCallback.Store(nil)
+		return
+	}
+	c := callback
+	e.tickCallback.Store(&c)
+}
+func (e *engine) Scene(key int) scene.Scene {
+	e.sceneMu.RLock()
+	defer e.sceneMu.RUnlock()
+	return e.scenes[key]
+}
+
+func (e *engine) Scenes() map[int]scene.Scene {
+	e.sceneMu.RLock()
+	defer e.sceneMu.RUnlock()
+	return maps.Clone(e.scenes)
+}
+func (e *engine) Window() window.Window                      { return e.window }
+func (e *engine) SubmitCommand(cmd command.Command)          { e.cmdQueue.Submit(cmd) }
+func (e *engine) CommandQueue() queue.Queue[command.Command] { return e.cmdQueue }
 
 func (e *engine) AddScene(key int, s scene.Scene) {
-	e.scenes[key] = s
-	e.startSceneLifecycle(s)
-	e.cmdCtx.SetScenes(e.scenes)
+	addScene := func(_ context.Context) error {
+		e.sceneMu.Lock()
+		prev := e.scenes[key]
+		e.scenes[key] = s
+		e.cmdCtx.SetScenes(e.scenes)
+		e.sceneMu.Unlock()
+
+		if prev != nil && prev != s {
+			e.dropSceneEventSubscriptions(key)
+		}
+
+		e.startSceneLifecycle(s)
+		return nil
+	}
+
+	if e.queueStarted.Load() {
+		e.SubmitCommand(command.NewCommand(command.CommandTypeLinear, command.WithCommandName("AddScene"), command.WithCommandFunc(addScene)))
+		return
+	}
+
+	_ = addScene(e.cmdCtx)
 }
 
 func (e *engine) RemoveScene(key int) {
-	s, exists := e.scenes[key]
-	if !exists || s == nil {
+	removeScene := func(_ context.Context) error {
+		e.sceneMu.RLock()
+		s := e.scenes[key]
+		e.sceneMu.RUnlock()
+
+		if s == nil {
+			return nil
+		}
+
+		if !e.shutdownSceneLifecycle(s) {
+			return nil
+		}
+
+		e.sceneMu.Lock()
+		if e.scenes[key] == s {
+			delete(e.scenes, key)
+		}
+		e.cmdCtx.SetScenes(e.scenes)
+		e.sceneMu.Unlock()
+
+		e.dropSceneEventSubscriptions(key)
+
+		return nil
+	}
+
+	if e.queueStarted.Load() {
+		e.SubmitCommand(command.NewCommand(command.CommandTypeLinear, command.WithCommandName("RemoveScene"), command.WithCommandFunc(removeScene)))
 		return
 	}
 
-	if !e.shutdownSceneLifecycle(s) {
-		return
-	}
-
-	delete(e.scenes, key)
-	e.cmdCtx.SetScenes(e.scenes)
+	_ = removeScene(e.cmdCtx)
 }
 
 func (e *engine) Run() {
 	e.handle()
 	e.runWindowLoop()
+	e.signalQuit()
+	e.wg.Wait()
 }
 
 func (e *engine) SetTickRate(fps float64) {
@@ -149,7 +259,7 @@ func (e *engine) SetTickRate(fps float64) {
 	}
 	newRate := time.Second / time.Duration(fps)
 
-	if e.running {
+	if e.running.Load() {
 		// Send to channel for immediate update in running engine loop
 		// Non-blocking send - if channel is full, replace the pending value
 		select {
@@ -164,14 +274,14 @@ func (e *engine) SetTickRate(fps float64) {
 		}
 	} else {
 		// Engine not running, just update the field
-		e.engineTickRate = newRate
+		e.engineTickRate.Store(int64(newRate))
 	}
 }
 
 func (e *engine) SetRenderFrameLimit(fps float64) {
 	if fps <= 0 {
-		e.renderFrameLimit = 0
+		e.renderFrameLimit.Store(0)
 		return
 	}
-	e.renderFrameLimit = time.Second / time.Duration(fps)
+	e.renderFrameLimit.Store(int64(time.Second / time.Duration(fps)))
 }

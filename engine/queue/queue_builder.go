@@ -33,6 +33,21 @@ func WithLinearBufferSize[T command.Command](size int) QueueBuilderOption[T] {
 	}
 }
 
+// WithErrorHandler sets the handler invoked when a queued command returns an error or panics.
+// When set, the handler is called instead of the default logging behavior.
+//
+// Parameters:
+//   - handler: The function called with the failing command and the resulting error. If nil,
+//     errors are logged with the standard logger.
+//
+// Returns:
+//   - A QueueBuilderOption that can be passed to NewQueue to configure error handling.
+func WithErrorHandler[T command.Command](handler func(cmd T, err error)) QueueBuilderOption[T] {
+	return func(q *queue[T]) {
+		q.errHandler = handler
+	}
+}
+
 // NewQueue creates a new Queue instance with optional configuration.
 //
 // Parameters:

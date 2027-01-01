@@ -418,6 +418,34 @@ const (
 	// Go source: engine/physics/physics.go — rigid body flag constants.
 	annotationArgInjectFlagKinematic AnnotationArg = "flag_kinematic"
 
+	// annotationArgInjectMeshColliderDescWords injects the mesh collider descriptor stride in u32 words.
+	// Go source: engine/physics/mesh_collider.go — MeshColliderDescWords constant.
+	annotationArgInjectMeshColliderDescWords AnnotationArg = "mesh_collider_desc_words"
+
+	// annotationArgInjectBVHNodeWords injects the BVH node stride in u32 words.
+	// Go source: engine/physics/mesh_collider.go — BVHNodeWords constant.
+	annotationArgInjectBVHNodeWords AnnotationArg = "bvh_node_words"
+
+	// annotationArgInjectMeshTriangleWords injects the mesh triangle record stride in u32 words.
+	// Go source: engine/physics/mesh_collider.go — MeshTriangleWords constant.
+	annotationArgInjectMeshTriangleWords AnnotationArg = "mesh_triangle_words"
+
+	// annotationArgInjectMeshVertexSkinWords injects the per-vertex skin record stride in u32 words.
+	// Go source: engine/physics/mesh_collider.go — MeshVertexSkinWords constant.
+	annotationArgInjectMeshVertexSkinWords AnnotationArg = "mesh_vertex_skin_words"
+
+	// annotationArgInjectFlagMeshColliderStatic injects the mesh collider "static" flag bit value.
+	// Go source: engine/physics/mesh_collider.go — MeshColliderFlagStatic constant.
+	annotationArgInjectFlagMeshColliderStatic AnnotationArg = "flag_mesh_collider_static"
+
+	// annotationArgInjectFlagMeshColliderSkinned injects the mesh collider "skinned" flag bit value.
+	// Go source: engine/physics/mesh_collider.go — MeshColliderFlagSkinned constant.
+	annotationArgInjectFlagMeshColliderSkinned AnnotationArg = "flag_mesh_collider_skinned"
+
+	// annotationArgInjectMeshColliderOwnerShift injects the bit position of the owning body slot inside the mesh collider descriptor's flags word.
+	// Go source: engine/physics/mesh_collider.go — MeshColliderOwnerShift constant.
+	annotationArgInjectMeshColliderOwnerShift AnnotationArg = "mesh_collider_owner_shift"
+
 	// annotationArgInjectEmptySentinel injects the empty-cell sentinel value used in physics
 	// grid cells to mark unused slots (typically 0xFFFFFFFF).
 	// Go source: engine/scene/scene.go — grid cell initialization constant.
@@ -563,6 +591,13 @@ var validInjectionKeys = []AnnotationArg{
 	annotationArgInjectFlagActive,
 	annotationArgInjectFlagStatic,
 	annotationArgInjectFlagKinematic,
+	annotationArgInjectMeshColliderDescWords,
+	annotationArgInjectBVHNodeWords,
+	annotationArgInjectMeshTriangleWords,
+	annotationArgInjectMeshVertexSkinWords,
+	annotationArgInjectFlagMeshColliderStatic,
+	annotationArgInjectFlagMeshColliderSkinned,
+	annotationArgInjectMeshColliderOwnerShift,
 	annotationArgInjectEmptySentinel,
 	annotationArgInjectBodyIdxMask,
 	annotationArgInjectPCFSamples,

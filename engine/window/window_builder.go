@@ -118,6 +118,8 @@ func NewWindow(options ...WindowBuilderOption) Window {
 	for _, opt := range options {
 		opt(w)
 	}
+	w.initialWidth = w.width
+	w.initialHeight = w.height
 	backend, err := newPlatformWindow(w)
 	if err != nil {
 		panic(fmt.Sprintf("failed to create platform window: %v", err))

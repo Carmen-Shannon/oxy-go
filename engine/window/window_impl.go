@@ -41,6 +41,12 @@ type window struct {
 	// height is the current window client area height in pixels.
 	height int
 
+	// initialWidth is the window client area width at creation time.
+	initialWidth int
+
+	// initialHeight is the window client area height at creation time.
+	initialHeight int
+
 	// backend is the platform-specific windowing backend.
 	backend platformBackend
 
@@ -68,4 +74,14 @@ type window struct {
 
 	// onMouseMove is called when the mouse moves within the window.
 	onMouseMove func(x, y int32)
+
+	// onClose is called when a window close is requested.
+	onClose func()
+}
+
+// notifyClose invokes the onClose callback if one is registered.
+func (w *window) notifyClose() {
+	if w.onClose != nil {
+		w.onClose()
+	}
 }

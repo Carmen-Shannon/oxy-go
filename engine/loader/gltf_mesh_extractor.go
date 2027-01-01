@@ -427,33 +427,6 @@ func (e *gltfMeshExtractorImpl) readColorAccessor(accessorIndex int) ([][4]float
 	return nil, fmt.Errorf("unsupported color format: type=%s, componentType=%d", acc.Type, acc.ComponentType)
 }
 
-// gltfQuatToMatrix converts a unit quaternion (xyzw, GLTF convention) to a
-// column-major 4×4 rotation matrix.
-//
-// Parameters:
-//   - q: quaternion as [x, y, z, w]
-//
-// Returns:
-//   - [16]float32: column-major 4×4 rotation matrix
-func gltfQuatToMatrix(q [4]float32) [16]float32 {
-	x, y, z, w := q[0], q[1], q[2], q[3]
-	var m [16]float32
-	m[0] = 1 - 2*(y*y+z*z)
-	m[1] = 2 * (x*y + w*z)
-	m[2] = 2 * (x*z - w*y)
-	m[3] = 0
-	m[4] = 2 * (x*y - w*z)
-	m[5] = 1 - 2*(x*x+z*z)
-	m[6] = 2 * (y*z + w*x)
-	m[7] = 0
-	m[8] = 2 * (x*z + w*y)
-	m[9] = 2 * (y*z - w*x)
-	m[10] = 1 - 2*(x*x+y*y)
-	m[11] = 0
-	m[12], m[13], m[14], m[15] = 0, 0, 0, 1
-	return m
-}
-
 // gltfNodeLocalMatrix builds the local column-major 4×4 transform for a glTF node.
 // If the node specifies a Matrix it is returned directly (GLTF stores it column-major).
 // Otherwise the TRS components are composed as T × R × S using default identity
@@ -483,7 +456,7 @@ func gltfNodeLocalMatrix(node *gltfNode) [16]float32 {
 		scale = *node.Scale
 	}
 
-	rot := gltfQuatToMatrix(rotation)
+	rot := common.QuatToMat4(rotation)
 	sx, sy, sz := scale[0], scale[1], scale[2]
 	tx, ty, tz := translation[0], translation[1], translation[2]
 
@@ -505,22 +478,6 @@ func gltfNodeLocalMatrix(node *gltfNode) [16]float32 {
 	m[14] = tz
 	m[15] = 1
 	return m
-}
-
-// gltfTransformPoint applies a column-major 4×4 matrix to a 3D point (w=1).
-//
-// Parameters:
-//   - m: column-major 4×4 transform matrix
-//   - p: the 3D point to transform
-//
-// Returns:
-//   - [3]float32: the transformed point
-func gltfTransformPoint(m [16]float32, p [3]float32) [3]float32 {
-	return [3]float32{
-		m[0]*p[0] + m[4]*p[1] + m[8]*p[2] + m[12],
-		m[1]*p[0] + m[5]*p[1] + m[9]*p[2] + m[13],
-		m[2]*p[0] + m[6]*p[1] + m[10]*p[2] + m[14],
-	}
 }
 
 // gltfTransformNormal applies the inverse-transpose of a column-major 4×4 matrix
@@ -565,7 +522,7 @@ func gltfApplyWorldTransform(imported *model.ImportedMesh, worldMat [16]float32)
 	for i := range imported.Vertices {
 		v := &imported.Vertices[i]
 
-		v.Position = gltfTransformPoint(worldMat, v.Position)
+		v.Position = common.TransformPoint(worldMat[:], v.Position)
 		v.Normal = gltfTransformNormal(worldMat, v.Normal)
 
 		txyz := gltfTransformNormal(worldMat, [3]float32{v.Tangent[0], v.Tangent[1], v.Tangent[2]})
@@ -656,18 +613,13 @@ func generateNormals(vertices []model.GPUSkinnedVertex, indices []uint32) {
 
 	// Normalize accumulated normals
 	for i := range n {
-		length := float32(math.Sqrt(float64(accum[i][0]*accum[i][0] + accum[i][1]*accum[i][1] + accum[i][2]*accum[i][2])))
+		length := common.Length3(accum[i])
 		if length < 1e-6 {
 			// Degenerate: default to up vector
 			vertices[i].Normal = [3]float32{0, 1, 0}
 			continue
 		}
-		invLen := 1.0 / length
-		vertices[i].Normal = [3]float32{
-			accum[i][0] * invLen,
-			accum[i][1] * invLen,
-			accum[i][2] * invLen,
-		}
+		vertices[i].Normal = common.Normalize3(accum[i])
 	}
 }
 
@@ -739,16 +691,13 @@ func generateTangents(vertices []model.GPUSkinnedVertex, indices []uint32) {
 			t[2] - normal[2]*nDotT,
 		}
 
-		length := float32(math.Sqrt(float64(ortho[0]*ortho[0] + ortho[1]*ortho[1] + ortho[2]*ortho[2])))
+		length := common.Length3(ortho)
 		if length < 1e-6 {
 			// Degenerate tangent: use a default tangent perpendicular to the normal.
 			vertices[i].Tangent = [4]float32{1, 0, 0, 1}
 			continue
 		}
-		invLen := 1.0 / length
-		ortho[0] *= invLen
-		ortho[1] *= invLen
-		ortho[2] *= invLen
+		ortho = common.Normalize3(ortho)
 
 		// Handedness: sign of dot(cross(N, T), B) determines if bitangent is flipped.
 		cross := [3]float32{

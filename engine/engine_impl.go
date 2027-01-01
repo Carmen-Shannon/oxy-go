@@ -5,6 +5,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Carmen-Shannon/oxy-go/engine/command"
@@ -25,30 +26,39 @@ type engine struct {
 	cmdCtx          context.Context
 	cmdQueue        queue.Queue[command.Command]
 
-	running bool
+	running atomic.Bool
 	wg      sync.WaitGroup
 
 	quitChannel chan struct{}
 	quitOnce    sync.Once
 
+	// sceneMu protects only the engine's scenes map; each scene guards its own
+	// internal state via its own mutex.
+	sceneMu      sync.RWMutex
+	queueStarted atomic.Bool
+
 	window window.Window
 
 	profiler         profiler.Profiler
-	profilingEnabled bool
+	profilingEnabled atomic.Bool
 
-	engineTickRate               time.Duration
-	tickCallback, renderCallback func(deltaTime float32)
+	engineTickRate atomic.Int64
+	tickCallback   atomic.Pointer[func(deltaTime float32)]
 
 	scenes map[int]scene.Scene
 
-	renderFrameLimit time.Duration
+	renderFrameLimit atomic.Int64
+
+	eventMu            sync.Mutex
+	eventSubscriptions map[int]*sceneEventSubscription
+	pendingEvents      []sceneEventNotification
 }
 
 // signalQuit closes the quit channel to signal all goroutines to exit.
 // Uses sync.Once to ensure the channel is only closed once.
 func (e *engine) signalQuit() {
 	e.quitOnce.Do(func() {
-		e.running = false
+		e.running.Store(false)
 		close(e.quitChannel)
 	})
 }
@@ -144,16 +154,24 @@ func (e *engine) shutdownSceneLifecycle(s scene.Scene) bool {
 	return true
 }
 
-// handle launches the engine, render, and quit goroutines.
+// handle launches the engine and render goroutines.
 // Each goroutine is tracked by the engine's WaitGroup.
 func (e *engine) handle() {
-	e.running = true
+	e.running.Store(true)
+	e.queueStarted.Store(true)
 	e.cmdQueue.Start(e.cmdCtx, e.quitChannel)
-	e.wg.Add(3)
+	e.wg.Add(2)
 	go e.handleEngine()
 	go e.handleRender()
-	go e.handleQuit()
 	e.startRenderProducer()
+}
+
+// recoverGoroutine logs a panic in a managed goroutine and signals the engine to quit.
+func (e *engine) recoverGoroutine(name string) {
+	if r := recover(); r != nil {
+		log.Printf("%s goroutine recovered from panic: %v\n%s", name, r, debug.Stack())
+		e.signalQuit()
+	}
 }
 
 // handleEngine runs the fixed-rate engine tick loop in its own goroutine.
@@ -161,8 +179,9 @@ func (e *engine) handle() {
 // via tickRateChannel. Exits when the quit channel is closed.
 func (e *engine) handleEngine() {
 	defer e.wg.Done()
+	defer e.recoverGoroutine("engine tick")
 
-	ticker := time.NewTicker(e.engineTickRate)
+	ticker := time.NewTicker(time.Duration(e.engineTickRate.Load()))
 	defer ticker.Stop()
 
 	lastTick := time.Now()
@@ -176,12 +195,12 @@ func (e *engine) handleEngine() {
 			dt := float32(now.Sub(lastTick).Seconds())
 			lastTick = now
 
-			if e.tickCallback != nil {
-				e.tickCallback(dt)
+			if p := e.tickCallback.Load(); p != nil {
+				(*p)(dt)
 			}
 		case newRate := <-e.tickRateChannel:
 			ticker.Reset(newRate)
-			e.engineTickRate = newRate
+			e.engineTickRate.Store(int64(newRate))
 		}
 	}
 }
@@ -193,12 +212,7 @@ func (e *engine) handleEngine() {
 // Recovers from panics to avoid crashing the process and signals quit on recovery.
 func (e *engine) handleRender() {
 	defer e.wg.Done()
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("render goroutine recovered from panic: %v\n%s", r, debug.Stack())
-			e.signalQuit()
-		}
-	}()
+	defer e.recoverGoroutine("render")
 
 	lastRender := time.Now()
 
@@ -223,16 +237,18 @@ func (e *engine) handleRender() {
 // Parameters:
 //   - dt: elapsed seconds since the previous rendered frame
 func (e *engine) renderFrame(dt float32) {
+	scenes := e.Scenes()
+
 	select {
 	case dims := <-e.resizeEvents:
-		for _, s := range e.scenes {
+		for _, s := range scenes {
 			s.Resize(dims[0], dims[1])
 		}
 	default:
 	}
 
-	keys := make([]int, 0, len(e.scenes))
-	for k := range e.scenes {
+	keys := make([]int, 0, len(scenes))
+	for k := range scenes {
 		keys = append(keys, k)
 	}
 	sort.Ints(keys)
@@ -240,7 +256,7 @@ func (e *engine) renderFrame(dt float32) {
 	var computeScenes []scene.Scene
 	var frameScenes []scene.Scene
 	for _, k := range keys {
-		s := e.scenes[k]
+		s := scenes[k]
 		if s == nil || s.Lifecycle() == nil {
 			continue
 		}
@@ -268,7 +284,7 @@ func (e *engine) renderFrame(dt float32) {
 
 			if len(computeScenes) > 0 {
 				stopGPUSync := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopGPUSync = e.profiler.Section("GPU_Sync")
 				}
 				frameRenderer.SyncGPUTimestamps()
@@ -281,7 +297,7 @@ func (e *engine) renderFrame(dt float32) {
 
 				frameRenderer.BeginComputeFrame()
 				stopPrepareCompute := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopPrepareCompute = e.profiler.Section("PrepareCompute")
 				}
 				for _, s := range computeScenes {
@@ -295,7 +311,7 @@ func (e *engine) renderFrame(dt float32) {
 			if len(frameScenes) > 0 {
 				frameRenderer.BeginGeometryFrame()
 				stopPrepareShadows := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopPrepareShadows = e.profiler.Section("PrepareShadows")
 				}
 				for _, s := range frameScenes {
@@ -304,7 +320,7 @@ func (e *engine) renderFrame(dt float32) {
 				stopPrepareShadows()
 
 				stopPrepareLights := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopPrepareLights = e.profiler.Section("PrepareLights")
 				}
 				for _, s := range frameScenes {
@@ -313,7 +329,7 @@ func (e *engine) renderFrame(dt float32) {
 				stopPrepareLights()
 
 				stopPrepareGBuffer := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopPrepareGBuffer = e.profiler.Section("PrepareGBuffer")
 				}
 				for _, s := range frameScenes {
@@ -323,7 +339,7 @@ func (e *engine) renderFrame(dt float32) {
 				stopPrepareGBuffer()
 				frameRenderer.BeginComputeFrame()
 				stopPrepareLightCulling := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopPrepareLightCulling = e.profiler.Section("PrepareLightCulling")
 				}
 				for _, s := range frameScenes {
@@ -332,7 +348,7 @@ func (e *engine) renderFrame(dt float32) {
 				stopPrepareLightCulling()
 
 				stopPrepareSSAO := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopPrepareSSAO = e.profiler.Section("PrepareSSAO")
 				}
 				for _, s := range frameScenes {
@@ -341,7 +357,7 @@ func (e *engine) renderFrame(dt float32) {
 				stopPrepareSSAO()
 
 				stopPrepareContactShadows := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopPrepareContactShadows = e.profiler.Section("PrepareContactShadows")
 				}
 				for _, s := range frameScenes {
@@ -352,7 +368,7 @@ func (e *engine) renderFrame(dt float32) {
 				frameRenderer.EndComputeFrame()
 				if err := frameScenes[0].BeginHDRFrame(); err == nil {
 					stopDrawCalls := func() {}
-					if e.profilingEnabled && e.profiler != nil {
+					if e.profilingEnabled.Load() && e.profiler != nil {
 						stopDrawCalls = e.profiler.Section("DrawCalls")
 					}
 					for _, s := range frameScenes {
@@ -363,7 +379,7 @@ func (e *engine) renderFrame(dt float32) {
 
 					frameRenderer.BeginComputeFrame()
 					stopPrepareSSR := func() {}
-					if e.profilingEnabled && e.profiler != nil {
+					if e.profilingEnabled.Load() && e.profiler != nil {
 						stopPrepareSSR = e.profiler.Section("PrepareSSR")
 					}
 					for _, s := range frameScenes {
@@ -372,7 +388,7 @@ func (e *engine) renderFrame(dt float32) {
 					stopPrepareSSR()
 
 					stopPrepareLuminance := func() {}
-					if e.profilingEnabled && e.profiler != nil {
+					if e.profilingEnabled.Load() && e.profiler != nil {
 						stopPrepareLuminance = e.profiler.Section("PrepareLuminance")
 					}
 					for _, s := range frameScenes {
@@ -381,7 +397,7 @@ func (e *engine) renderFrame(dt float32) {
 					stopPrepareLuminance()
 
 					stopPrepareBloom := func() {}
-					if e.profilingEnabled && e.profiler != nil {
+					if e.profilingEnabled.Load() && e.profiler != nil {
 						stopPrepareBloom = e.profiler.Section("PrepareBloom")
 					}
 					for _, s := range frameScenes {
@@ -389,7 +405,7 @@ func (e *engine) renderFrame(dt float32) {
 					}
 					stopPrepareBloom()
 					stopPrepareTAA := func() {}
-					if e.profilingEnabled && e.profiler != nil {
+					if e.profilingEnabled.Load() && e.profiler != nil {
 						stopPrepareTAA = e.profiler.Section("PrepareTAA")
 					}
 					for _, s := range frameScenes {
@@ -399,7 +415,7 @@ func (e *engine) renderFrame(dt float32) {
 					frameRenderer.EndComputeFrame()
 
 					stopAcquireFrame := func() {}
-					if e.profilingEnabled && e.profiler != nil {
+					if e.profilingEnabled.Load() && e.profiler != nil {
 						stopAcquireFrame = e.profiler.Section("AcquireFrame")
 					}
 					acquireErr := frameScenes[0].AcquireCompositionFrame()
@@ -407,7 +423,7 @@ func (e *engine) renderFrame(dt float32) {
 
 					if acquireErr == nil {
 						stopPrepareComposition := func() {}
-						if e.profilingEnabled && e.profiler != nil {
+						if e.profilingEnabled.Load() && e.profiler != nil {
 							stopPrepareComposition = e.profiler.Section("PrepareComposition")
 						}
 						for _, s := range frameScenes {
@@ -417,14 +433,14 @@ func (e *engine) renderFrame(dt float32) {
 					}
 
 					stopFlushFrame := func() {}
-					if e.profilingEnabled && e.profiler != nil {
+					if e.profilingEnabled.Load() && e.profiler != nil {
 						stopFlushFrame = e.profiler.Section("FlushFrame")
 					}
 					frameRenderer.FlushFrame()
 					stopFlushFrame()
 
 					stopPresent := func() {}
-					if e.profilingEnabled && e.profiler != nil {
+					if e.profilingEnabled.Load() && e.profiler != nil {
 						stopPresent = e.profiler.Section("Present")
 					}
 					frameRenderer.Present()
@@ -439,7 +455,7 @@ func (e *engine) renderFrame(dt float32) {
 				}
 			} else if computePrepared {
 				stopFlushFrame := func() {}
-				if e.profilingEnabled && e.profiler != nil {
+				if e.profilingEnabled.Load() && e.profiler != nil {
 					stopFlushFrame = e.profiler.Section("FlushFrame")
 				}
 				frameRenderer.FlushFrame()
@@ -448,19 +464,11 @@ func (e *engine) renderFrame(dt float32) {
 		}
 	}
 
-	if e.renderCallback != nil {
-		e.renderCallback(dt)
-	}
+	e.dispatchSceneEvents()
 
-	if e.profilingEnabled && e.profiler != nil {
+	if e.profilingEnabled.Load() && e.profiler != nil {
 		e.profiler.Tick()
 	}
-}
-
-// handleQuit blocks until the quit channel is closed, then decrements the WaitGroup.
-func (e *engine) handleQuit() {
-	defer e.wg.Done()
-	<-e.quitChannel
 }
 
 func (e *engine) resizeCallback(width, height int) {
@@ -471,4 +479,55 @@ func (e *engine) resizeCallback(width, height int) {
 	default:
 	}
 	e.resizeEvents <- [2]int{width, height}
+}
+
+// windowCloseCallback signals the engine to quit when the window close is requested.
+func (e *engine) windowCloseCallback() {
+	e.signalQuit()
+}
+
+func (e *engine) Snapshot() map[string]any {
+	tickRateFPS := 0.0
+	if tickRate := time.Duration(e.engineTickRate.Load()); tickRate > 0 {
+		tickRateFPS = float64(time.Second) / float64(tickRate)
+	}
+
+	renderFrameLimitFPS := 0.0
+	if limit := time.Duration(e.renderFrameLimit.Load()); limit > 0 {
+		renderFrameLimitFPS = float64(time.Second) / float64(limit)
+	}
+
+	snap := map[string]any{
+		"profilingEnabled":    e.profilingEnabled.Load(),
+		"tickRateFPS":         tickRateFPS,
+		"renderFrameLimitFPS": renderFrameLimitFPS,
+	}
+
+	if e.window != nil {
+		snap["window"] = e.window.Snapshot()
+	}
+
+	sceneMap := e.Scenes()
+
+	keys := make([]int, 0, len(sceneMap))
+	for key, s := range sceneMap {
+		if s == nil {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Ints(keys)
+
+	scenes := make([]map[string]any, 0, len(keys))
+	for _, key := range keys {
+		scenes = append(scenes, map[string]any{
+			"key":   key,
+			"scene": sceneMap[key].Snapshot(),
+		})
+	}
+	snap["scenes"] = scenes
+
+	snap["hasTickCallback"] = e.tickCallback.Load() != nil
+
+	return snap
 }

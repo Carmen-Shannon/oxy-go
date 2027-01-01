@@ -872,6 +872,12 @@ func (suite *rendererImplTest) TestNewRendererNilWindowPanics() {
 			renderer.NewRenderer(renderer.BackendTypeWGPU, nil, renderer.WithMSAA(renderer.MSAA8x))
 		})
 	})
+
+	suite.Run("should still panic with nil window when present mode option is provided", func() {
+		suite.Panics(func() {
+			renderer.NewRenderer(renderer.BackendTypeWGPU, nil, renderer.WithPresentMode(renderer.PresentModeVSync))
+		})
+	})
 }
 
 func (suite *rendererImplTest) TestWithPipeline() {
@@ -1094,4 +1100,69 @@ type depthSnapshotter interface {
 type fluidFallbackViewer interface {
 	FluidFallbackColorView() *wgpu.TextureView
 	FluidFallbackDepthView() *wgpu.TextureView
+}
+
+func (suite *rendererImplTest) TestPresentModeString() {
+	suite.Run("vsync mode name", func() {
+		snap := renderer.NewRendererSnapshot(renderer.BackendTypeWGPU, renderer.PresentModeVSync, renderer.MSAASampleCount(0), false, false).Snapshot()
+		suite.Equal("vsync", snap["presentMode"])
+	})
+
+	suite.Run("uncapped mode name", func() {
+		snap := renderer.NewRendererSnapshot(renderer.BackendTypeWGPU, renderer.PresentModeUncapped, renderer.MSAASampleCount(0), false, false).Snapshot()
+		suite.Equal("uncapped", snap["presentMode"])
+	})
+
+	suite.Run("mailbox mode name", func() {
+		snap := renderer.NewRendererSnapshot(renderer.BackendTypeWGPU, renderer.PresentModeMailbox, renderer.MSAASampleCount(0), false, false).Snapshot()
+		suite.Equal("mailbox", snap["presentMode"])
+	})
+
+	suite.Run("unknown mode name", func() {
+		snap := renderer.NewRendererSnapshot(renderer.BackendTypeWGPU, renderer.PresentMode(99), renderer.MSAASampleCount(0), false, false).Snapshot()
+		suite.Equal("unknown", snap["presentMode"])
+	})
+}
+
+func (suite *rendererImplTest) TestBackendTypeString() {
+	suite.Run("wgpu backend name", func() {
+		snap := renderer.NewRendererSnapshot(renderer.BackendTypeWGPU, renderer.PresentModeVSync, renderer.MSAASampleCount(0), false, false).Snapshot()
+		suite.Equal("wgpu", snap["backend"])
+	})
+
+	suite.Run("unknown backend name", func() {
+		snap := renderer.NewRendererSnapshot(renderer.RendererBackendType(99), renderer.PresentModeVSync, renderer.MSAASampleCount(0), false, false).Snapshot()
+		suite.Equal("unknown", snap["backend"])
+	})
+}
+
+func (suite *rendererImplTest) TestSnapshot() {
+	suite.Run("includes backend present mode msaa and injection map", func() {
+		r := renderer.NewRendererSnapshot(renderer.BackendTypeWGPU, renderer.PresentModeMailbox, renderer.MSAASampleCount(4), true, true)
+		r.SetInjections(map[string]string{"MAX_BONES": "64u"})
+		snap := r.Snapshot()
+		suite.Equal("wgpu", snap["backend"])
+		suite.Equal("mailbox", snap["presentMode"])
+		suite.Equal(uint32(4), snap["msaaSampleCount"])
+		suite.Equal(true, snap["forceSoftwareRenderer"])
+		suite.Equal(true, snap["gpuSerializedProfiling"])
+		suite.Equal(map[string]string{"MAX_BONES": "64u"}, snap["shaderInjections"])
+	})
+
+	suite.Run("zero renderer reports the default backend and present mode", func() {
+		r := renderer.NewRendererSnapshot(renderer.BackendTypeWGPU, renderer.PresentModeVSync, renderer.MSAASampleCount(0), false, false)
+		snap := r.Snapshot()
+		suite.Equal("wgpu", snap["backend"])
+		suite.Equal("vsync", snap["presentMode"])
+		suite.Equal(uint32(0), snap["msaaSampleCount"])
+	})
+
+	suite.Run("shader injection map is copied defensively", func() {
+		r := renderer.NewRendererSnapshot(renderer.BackendTypeWGPU, renderer.PresentModeVSync, renderer.MSAASampleCount(0), false, false)
+		r.SetInjections(map[string]string{"A": "1"})
+		snap := r.Snapshot()
+		injections := snap["shaderInjections"].(map[string]string)
+		injections["A"] = "2"
+		suite.Equal(map[string]string{"A": "1"}, r.Snapshot()["shaderInjections"])
+	})
 }

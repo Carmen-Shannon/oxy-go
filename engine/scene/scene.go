@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 
@@ -19,6 +20,7 @@ import (
 
 	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/camera"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/game_object"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/light"
@@ -27,11 +29,13 @@ import (
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/animator"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/gbuffer"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/material"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/pipeline"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/composition"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssao"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/ssr"
+	"github.com/Carmen-Shannon/oxy-go/engine/renderer/postprocessing/taa"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/shader"
 )
 
@@ -76,8 +80,8 @@ type Scene interface {
 	SetRenderer(r renderer.Renderer)
 
 	// SetPhysicsHandler replaces the scene's physics handler. This should be called
-	// before adding any rigid body objects. If not set, a default handler is created
-	// lazily when the first rigid body object is added.
+	// before adding any rigid body objects. If not set, objects with rigid bodies are
+	// added without physics simulation — no forces, collisions, or integration applied.
 	//
 	// Parameters:
 	//   - ph: the pre-configured Physics instance
@@ -94,6 +98,15 @@ type Scene interface {
 	// Returns:
 	//   - int: count of ephemeral GameObjects currently rendered
 	CountEphemeral() int
+
+	// GameObjects returns a snapshot copy of all scene GameObjects — both
+	// persisted and ephemeral — sorted by ascending object ID. The returned
+	// slice is safe for concurrent callers; the scene lock is released before
+	// returning.
+	//
+	// Returns:
+	//   - []game_object.GameObject: the scene objects sorted by ID
+	GameObjects() []game_object.GameObject
 
 	// Add adds a GameObject to the scene. The scene's Renderer must be attached
 	// and the object must carry a Model. The scene automatically creates and manages
@@ -116,7 +129,7 @@ type Scene interface {
 	//   - uint64: the assigned object ID
 	AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeline.PipelineBuilderOption) uint64
 
-	// Get retrieves a non-ephemeral GameObject by its ID.
+	// Get retrieves a scene object (persisted or ephemeral) by its ID.
 	// Returns nil if not found.
 	//
 	// Parameters:
@@ -126,8 +139,24 @@ type Scene interface {
 	//   - game_object.GameObject: the object or nil
 	Get(id uint64) game_object.GameObject
 
-	// RemoveGameObject removes a non-ephemeral GameObject from the registry by ID
-	// and swap-removes the instance data from its animator.
+	// Snapshot returns a consistent, JSON-ready view of the scene's state,
+	// acquired under a single scene read lock. It composes the Snapshot maps of
+	// the scene's camera, objects (persisted and ephemeral), and lights, and
+	// includes scene settings (current and initial screen size, LOD settings,
+	// shader injections, and compute/GPU budgets) plus the lighting, G-buffer,
+	// post-processing, physics, fluid, and fluid-field handler configurations
+	// when those handlers are attached and expose a Snapshot method, and the
+	// renderer's Snapshot when a renderer exposing that method is attached. Each
+	// light snapshot includes a hasAttachedObject flag marking whether the light
+	// is attached to a game object. Only plain value types are used — no internal
+	// pointers are exposed.
+	//
+	// Returns:
+	//   - map[string]any: the JSON-ready scene snapshot map
+	Snapshot() map[string]any
+
+	// RemoveGameObject removes a scene object (persisted or ephemeral) by ID and
+	// swap-removes the instance data from its animator.
 	//
 	// Parameters:
 	//   - id: the object's unique ID
@@ -135,15 +164,17 @@ type Scene interface {
 
 	// UpdateMaterial uploads a material's current scalar surface properties
 	// (base color, metallic, roughness, alpha cutoff) to its GPUMaterialParams
-	// uniform buffer. The material must have been initialized on a scene first.
-	// Panics are avoided; an error is returned when the material is nil, the scene
-	// has no renderer, or the material does not expose an initialized params target.
+	// uniform buffer. The material must have been initialized on this scene first
+	// (via AddGameObject or initMaterialGPU) so it exposes a params target. Scalar
+	// uniform updates do not change providers or pipelines, so the draw cache is
+	// left untouched. Panics are avoided; an error is returned instead.
 	//
 	// Parameters:
 	//   - mat: the material whose scalar surface properties to upload
 	//
 	// Returns:
-	//   - error: an error if the material cannot be updated
+	//   - error: an error if the material is nil, the scene has no renderer, or the
+	//     material does not expose an initialized params target
 	UpdateMaterial(mat material.Material) error
 
 	// UpdateMaterialTextures re-uploads the material's diffuse, normal, and
@@ -157,7 +188,8 @@ type Scene interface {
 	//   - mat: the material whose textures to replace
 	//
 	// Returns:
-	//   - error: an error if the material cannot be updated
+	//   - error: an error if the material is nil, the scene has no renderer, or the
+	//     material is not initialized on this scene
 	UpdateMaterialTextures(mat material.Material) error
 
 	// SyncFrameSlot switches all dual-slot GPU resources (BGPs and post-processing textures)
@@ -350,6 +382,14 @@ type Scene interface {
 	//   - physics.Physics: the scene's physics handler
 	PhysicsHandler() physics.Physics
 
+	// CollisionHandler returns the scene's optional bounding-shape handler,
+	// which computes CPU-side overlap events between registered bounding shapes.
+	// It is nil unless configured via WithCollisionHandler.
+	//
+	// Returns:
+	//   - collision.Collision: the scene's collision handler, or nil when not configured
+	CollisionHandler() collision.Collision
+
 	// SetFluidHandler attaches the fluid handler that drives the GPU-side
 	// position-based fluid (PBF) solver. GPU resources are initialized lazily on
 	// the first PrepareCompute after the handler is attached.
@@ -364,24 +404,182 @@ type Scene interface {
 	// Returns:
 	//   - fluid.Fluid: the scene's fluid handler
 	FluidHandler() fluid.Fluid
+
+	// FluidFieldHandler returns the scene's far-field fluid field handler,
+	// which manages the GPU-side shallow-water simulation state.
+	//
+	// Returns:
+	//   - fluid.FluidField: the scene's fluid field handler
+	FluidFieldHandler() fluid.FluidField
+
+	// LightingHandler returns the scene's lighting handler, which manages the
+	// light list, shadow mapping, and Forward+ culling state.
+	//
+	// Returns:
+	//   - light.LightingHandler: the scene's lighting handler
+	LightingHandler() light.LightingHandler
+
+	// GBufferHandler returns the scene's G-buffer handler, which manages the
+	// G-buffer MRT render pass resources.
+	//
+	// Returns:
+	//   - gbuffer.Handler: the scene's G-buffer handler
+	GBufferHandler() gbuffer.Handler
+
+	// SSAOHandler returns the scene's SSAO handler, which manages the
+	// screen-space ambient occlusion compute resources.
+	//
+	// Returns:
+	//   - ssao.Handler: the scene's SSAO handler
+	SSAOHandler() ssao.Handler
+
+	// CompositionHandler returns the scene's composition handler, which manages
+	// tone mapping, bloom, and final LDR output resources.
+	//
+	// Returns:
+	//   - composition.Handler: the scene's composition handler
+	CompositionHandler() composition.Handler
+
+	// SSRHandler returns the scene's SSR handler, which manages the
+	// screen-space reflection compute resources.
+	//
+	// Returns:
+	//   - ssr.Handler: the scene's SSR handler
+	SSRHandler() ssr.Handler
+
+	// TAAHandler returns the scene's TAA handler, which manages the temporal
+	// anti-aliasing resolve resources.
+	//
+	// Returns:
+	//   - taa.Handler: the scene's TAA handler
+	TAAHandler() taa.Handler
+
+	// ComputeWorkers returns the configured number of goroutines used by the
+	// scene's parallel CPU prep phase.
+	//
+	// Returns:
+	//   - int: the configured compute worker count
+	ComputeWorkers() int
+
+	// MaxBonesGPU returns the maximum number of bones the scene's shaders are
+	// compiled to support on the GPU.
+	//
+	// Returns:
+	//   - uint64: the maximum GPU bone count
+	MaxBonesGPU() uint64
+
+	// LODEnabled returns whether level-of-detail selection is enabled for the
+	// scene's animators.
+	//
+	// Returns:
+	//   - bool: true if LOD selection is enabled
+	LODEnabled() bool
+
+	// LODDistances returns the two LOD transition distances.
+	//
+	// Returns:
+	//   - lod1: the first LOD transition distance
+	//   - lod2: the second LOD transition distance
+	LODDistances() (lod1, lod2 float32)
+
+	// LODShadowBias returns the LOD selection bias applied when rendering shadow
+	// passes.
+	//
+	// Returns:
+	//   - int: the LOD shadow bias
+	LODShadowBias() int
+
+	// ScreenSize returns the scene's current screen dimensions.
+	//
+	// Returns:
+	//   - width: the current screen width in pixels
+	//   - height: the current screen height in pixels
+	ScreenSize() (width, height int)
+
+	// InitialScreenSize returns the scene's initial screen dimensions.
+	//
+	// Returns:
+	//   - width: the initial screen width in pixels
+	//   - height: the initial screen height in pixels
+	InitialScreenSize() (width, height int)
+
+	// ShaderInjections returns a copy of the scene's shader preprocessor
+	// injections. The returned map is safe for the caller to mutate and never
+	// exposes the scene's internal map.
+	//
+	// Returns:
+	//   - map[string]string: a copy of the shader injection map
+	ShaderInjections() map[string]string
 }
 
 var _ Scene = &scene{}
 
-func (s *scene) Name() string                         { return s.name }
-func (s *scene) SetName(name string)                  { s.name = name }
-func (s *scene) Lifecycle() lifecycle.Lifecycle       { return s.lc }
-func (s *scene) Camera() camera.Camera                { return s.cam }
-func (s *scene) SetCamera(cam camera.Camera)          { s.cam = cam }
-func (s *scene) Renderer() renderer.Renderer          { return s.r }
-func (s *scene) SetRenderer(r renderer.Renderer)      { s.r = r }
-func (s *scene) PhysicsHandler() physics.Physics      { return s.physicsHandler }
-func (s *scene) FluidHandler() fluid.Fluid            { return s.fluidHandler }
-func (s *scene) CullingDisabled() bool                { return s.cullingDisabled }
-func (s *scene) SetCullingDisabled(disabled bool)     { s.cullingDisabled = disabled }
-func (s *scene) AmbientColor() [3]float32             { return s.lightHandler.AmbientColor() }
-func (s *scene) SetAmbientColor(color [3]float32)     { s.lightHandler.SetAmbientColor(color) }
-func (s *scene) Get(id uint64) game_object.GameObject { return s.registry[id] }
+func (s *scene) Name() string                          { return s.name }
+func (s *scene) SetName(name string)                   { s.name = name }
+func (s *scene) Lifecycle() lifecycle.Lifecycle        { return s.lc }
+func (s *scene) Camera() camera.Camera                 { return s.cam }
+func (s *scene) SetCamera(cam camera.Camera)           { s.cam = cam }
+func (s *scene) Renderer() renderer.Renderer           { return s.r }
+func (s *scene) SetRenderer(r renderer.Renderer)       { s.r = r }
+func (s *scene) PhysicsHandler() physics.Physics       { return s.physicsHandler }
+func (s *scene) CollisionHandler() collision.Collision { return s.collisionHandler }
+func (s *scene) FluidHandler() fluid.Fluid             { return s.fluidHandler }
+func (s *scene) FluidFieldHandler() fluid.FluidField {
+	return s.fluidFieldHandler
+}
+func (s *scene) LightingHandler() light.LightingHandler  { return s.lightHandler }
+func (s *scene) GBufferHandler() gbuffer.Handler         { return s.gBufferHandler }
+func (s *scene) SSAOHandler() ssao.Handler               { return s.ssaoHandler }
+func (s *scene) CompositionHandler() composition.Handler { return s.compositionHandler }
+func (s *scene) SSRHandler() ssr.Handler                 { return s.ssrHandler }
+func (s *scene) TAAHandler() taa.Handler                 { return s.taaHandler }
+func (s *scene) ComputeWorkers() int                     { return s.computeWorkers }
+func (s *scene) MaxBonesGPU() uint64                     { return s.maxBonesGPU }
+func (s *scene) LODEnabled() bool                        { return s.lodEnabled }
+func (s *scene) LODDistances() (lod1, lod2 float32)      { return s.lod1Distance, s.lod2Distance }
+func (s *scene) LODShadowBias() int                      { return s.lodShadowBias }
+func (s *scene) ScreenSize() (width, height int)         { return s.screenWidth, s.screenHeight }
+func (s *scene) InitialScreenSize() (width, height int) {
+	return s.initialScreenWidth, s.initialScreenHeight
+}
+
+func (s *scene) ShaderInjections() map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.injections == nil {
+		return map[string]string{}
+	}
+	injections := make(map[string]string, len(s.injections))
+	for k, v := range s.injections {
+		injections[k] = v
+	}
+	return injections
+}
+func (s *scene) CullingDisabled() bool            { return s.cullingDisabled }
+func (s *scene) SetCullingDisabled(disabled bool) { s.cullingDisabled = disabled }
+func (s *scene) AmbientColor() [3]float32         { return s.lightHandler.AmbientColor() }
+func (s *scene) SetAmbientColor(color [3]float32) { s.lightHandler.SetAmbientColor(color) }
+func (s *scene) Get(id uint64) game_object.GameObject {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.objectByIDLocked(id)
+}
+
+// objectByIDLocked returns the scene object with the given ID, checking the
+// persisted registry first and then the ephemeral registry. The caller must
+// hold s.mu (read or write).
+//
+// Parameters:
+//   - id: the object's unique ID
+//
+// Returns:
+//   - game_object.GameObject: the object, or nil if not found
+func (s *scene) objectByIDLocked(id uint64) game_object.GameObject {
+	if obj, ok := s.registry[id]; ok {
+		return obj
+	}
+	return s.ephemeralRegistry[id]
+}
 
 func (s *scene) SetPhysicsHandler(ph physics.Physics) {
 	ph.Lifecycle().OnTransitionTo(lifecycle.LifecycleStateStarting, lifecycle.Hook(func() error {
@@ -397,6 +595,9 @@ func (s *scene) SetFluidHandler(fl fluid.Fluid) {
 
 func (s *scene) AddLight(l light.Light) {
 	if !s.lightHandler.Enabled() {
+		if s.r != nil {
+			s.r.WaitIdle()
+		}
 		s.initLighting(s.screenWidth, s.screenHeight)
 	}
 
@@ -540,6 +741,12 @@ func (s *scene) PrepareGBuffer() {
 			}
 
 			for _, mat := range mats {
+				// Overlay materials with a non-standard material bind group layout
+				// cannot bind to the fixed G-Buffer pipeline layout.
+				if mat.GBufferExcluded() {
+					continue
+				}
+
 				matBGP := mat.BindGroupProvider()
 				if matBGP == nil {
 					continue
@@ -1096,21 +1303,6 @@ type shadowTransformEntry struct {
 	scale [3]float32
 }
 
-// worldAABB transforms a model-space AABB to world space using instance
-// position and scale. Per-axis min/max swap handles negative scale correctly.
-func worldAABB(modelMin, modelMax [3]float32, pos, scale [3]float32) (wMin, wMax [3]float32) {
-	for i := range 3 {
-		lo := scale[i] * modelMin[i]
-		hi := scale[i] * modelMax[i]
-		if lo > hi {
-			lo, hi = hi, lo
-		}
-		wMin[i] = pos[i] + lo
-		wMax[i] = pos[i] + hi
-	}
-	return
-}
-
 func (s *scene) PrepareShadows() {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1521,7 +1713,7 @@ func (s *scene) PrepareShadows() {
 					visible := isPhysics
 					if !visible {
 						for _, entry := range shadowTransforms[a] {
-							wMin, wMax := worldAABB(mdlMin, mdlMax, entry.pos, entry.scale)
+							wMin, wMax := common.TransformAABB(mdlMin, mdlMax, entry.pos, entry.scale)
 							if cascadeFrustum.IntersectAABB(wMin, wMax) {
 								visible = true
 								break
@@ -1625,7 +1817,7 @@ func (s *scene) PrepareShadows() {
 							if dist > lRange+boundR*maxS {
 								continue
 							}
-							wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
+							wMin, wMax := common.TransformAABB(mdlMin, mdlMax, iPos, iScale)
 							if spotFrustum.IntersectAABB(wMin, wMax) {
 								visible = true
 								break
@@ -1711,7 +1903,7 @@ func (s *scene) PrepareShadows() {
 							if dist > rng+boundR*maxS {
 								continue
 							}
-							wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
+							wMin, wMax := common.TransformAABB(mdlMin, mdlMax, iPos, iScale)
 							if faceFrustum.IntersectAABB(wMin, wMax) {
 								faceHasGeometry = true
 								break outerScan
@@ -1777,7 +1969,7 @@ func (s *scene) PrepareShadows() {
 								if dist > rng+boundR*maxS {
 									continue
 								}
-								wMin, wMax := worldAABB(mdlMin, mdlMax, iPos, iScale)
+								wMin, wMax := common.TransformAABB(mdlMin, mdlMax, iPos, iScale)
 								if faceFrustum.IntersectAABB(wMin, wMax) {
 									visible = true
 									break
@@ -1994,8 +2186,14 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 	}
 	s.instanceLookup[anim][idx] = obj.ID()
 
-	// Persist non-ephemeral objects in the registry
-	if !obj.Ephemeral() {
+	// Track the object by ID. Ephemeral objects live in the ephemeral registry;
+	// non-ephemeral objects are persisted in the main registry.
+	if obj.Ephemeral() {
+		if s.ephemeralRegistry == nil {
+			s.ephemeralRegistry = make(map[uint64]game_object.GameObject)
+		}
+		s.ephemeralRegistry[obj.ID()] = obj
+	} else {
 		s.registry[obj.ID()] = obj
 	}
 
@@ -2043,6 +2241,13 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 			Data:     instanceData,
 		})
 
+		// Active, non-kinematic bodies on skeletal animators have their model
+		// matrices written by the physics sync shader. Mark the instance GPU-owned
+		// so Flush skips the stale CPU model upload for those instances.
+		if anim.BackendType() == animator.BackendTypeSkeletal && obj.RigidBody().Active() && !obj.RigidBody().Kinematic() {
+			anim.SetInstanceGPUOwnedTransform(uint32(obj.AnimatorInstanceID()), true)
+		}
+
 		// For kinematic bodies on skeletal animators, create a bone particle
 		// update group so the bone_particle_update shader transforms their
 		// particles through the current bone matrices each frame.
@@ -2058,7 +2263,7 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 		if mc, ok := obj.RigidBody().(meshColliderProvider); ok && mc.MeshCollider() && mdl != nil {
 			modelMatrix := [16]float32{}
 			common.BuildModelMatrix(modelMatrix[:], pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], scale[0], scale[1], scale[2])
-			colliderID, err := ph.RegisterMeshCollider(mdl, modelMatrix)
+			colliderID, err := ph.RegisterMeshCollider(mdl, modelMatrix, bodyIndex)
 			if err != nil {
 				panic(fmt.Sprintf("scene: failed to register mesh collider for model %q: %v", mdl.Name(), err))
 			}
@@ -2088,13 +2293,17 @@ func (s *scene) AddGameObject(obj game_object.GameObject, pipelineOpts ...pipeli
 func (s *scene) RemoveGameObject(id uint64) {
 	s.mu.Lock()
 
-	obj, exists := s.registry[id]
-	if !exists {
+	obj := s.objectByIDLocked(id)
+	if obj == nil {
 		s.mu.Unlock()
 		return
 	}
 
-	delete(s.registry, id)
+	if _, exists := s.registry[id]; exists {
+		delete(s.registry, id)
+	} else {
+		delete(s.ephemeralRegistry, id)
+	}
 
 	// Remove attached light from scene tracking lists
 	if l := obj.Light(); l != nil {
@@ -2129,7 +2338,7 @@ func (s *scene) RemoveGameObject(id uint64) {
 				// the entire registry.
 				if lut := s.instanceLookup[anim]; lut != nil {
 					if swappedObjID, ok := lut[swappedFrom]; ok {
-						if o, exists := s.registry[swappedObjID]; exists {
+						if o := s.objectByIDLocked(swappedObjID); o != nil {
 							o.SetAnimatorInstanceID(removedIdx)
 							s.patchSyncMapEntry(anim, o.ID(), uint32(removedIdx))
 						}
@@ -2176,18 +2385,6 @@ func (s *scene) RemoveGameObject(id uint64) {
 	}
 }
 
-// UpdateMaterial uploads a material's current scalar surface properties to its
-// GPUMaterialParams uniform buffer. The material must have been initialized on
-// this scene first (via AddGameObject or initMaterialGPU) so it exposes a params
-// target. Scalar uniform updates do not change providers or pipelines, so the
-// draw cache is left untouched.
-//
-// Parameters:
-//   - mat: the material whose scalar surface properties to upload
-//
-// Returns:
-//   - error: an error if the material is nil, the scene has no renderer, or the
-//     material does not expose an initialized params target
 func (s *scene) UpdateMaterial(mat material.Material) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2208,19 +2405,6 @@ func (s *scene) UpdateMaterial(mat material.Material) error {
 	return nil
 }
 
-// UpdateMaterialTextures re-uploads the material's diffuse, normal, and
-// metallic-roughness texture bindings (or their fallback textures when a
-// texture is nil), rebuilds the affected material bind groups in place, and
-// uploads the material's scalar params including UseMRTexture. The material
-// must have been initialized on this scene. Texture replacement is intended to
-// be called at a frame boundary, not from inside a JS callback.
-//
-// Parameters:
-//   - mat: the material whose textures to replace
-//
-// Returns:
-//   - error: an error if the material is nil, the scene has no renderer, or the
-//     material is not initialized on this scene
 func (s *scene) UpdateMaterialTextures(mat material.Material) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2231,6 +2415,8 @@ func (s *scene) UpdateMaterialTextures(mat material.Material) error {
 	if s.r == nil {
 		return fmt.Errorf("scene: cannot update material textures without a renderer")
 	}
+
+	s.r.WaitIdle()
 
 	return s.refreshMaterialTextures(mat)
 }
@@ -2337,6 +2523,13 @@ func (s *scene) SyncFrameSlot(slot int) {
 			group.refitBGP.SetSlot(slot)
 		}
 	}
+
+	for _, group := range s.boneParticleUpdateGroups {
+		if group == nil || group.bgp == nil {
+			continue
+		}
+		group.bgp.SetSlot(slot)
+	}
 }
 
 func (s *scene) PrepareCompute(deltaTime float32) {
@@ -2400,23 +2593,29 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 	// Phase 1 (parallel): fan out CPU-only prep work across goroutines.
 	// Phase 2 (serial): coalesce buffer writes and dispatch compute shaders.
 
-	// Pre-pass: serial RebuildGPU for animators that grew — requires GPU access.
-	for _, anim := range s.animatorPool {
-		for _, a := range anim {
-			state := a.Lifecycle().State()
-			if state != lifecycle.LifecycleStateRunning && state != lifecycle.LifecycleStatePaused {
-				continue
+	if s.r != nil {
+		var pending []animator.Animator
+		for _, anim := range s.animatorPool {
+			for _, a := range anim {
+				state := a.Lifecycle().State()
+				if state != lifecycle.LifecycleStateRunning && state != lifecycle.LifecycleStatePaused {
+					continue
+				}
+				if !a.NeedsRebuild() {
+					continue
+				}
+				pending = append(pending, a)
 			}
-			if a.InstanceCount() == 0 {
-				continue
+		}
+		if len(pending) > 0 {
+			s.r.WaitIdle()
+			for _, a := range pending {
+				if err := s.rebuildAnimatorGPU(a); err != nil {
+					panic(fmt.Sprintf("scene: failed to rebuild animator GPU resources: %v", err))
+				}
+				a.ClearNeedsRebuild()
 			}
-			// we don't currently have a RebuildGPU step and we shouldn't have one because we just want to ignore dead animators
-			// ideally we should remove the dead animator from the pool, but should that be done here or elsewhere?
-			// if a.NeedsRebuild() {
-			// 	if err := a.RebuildGPU(s.r.InitBindGroups); err != nil {
-			// 		continue
-			// 	}
-			// }
+			s.drawCacheDirty = true
 		}
 	}
 
@@ -2635,6 +2834,22 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 		}
 	}
 
+	// Dispatch the skeletal physics→animator sync before the skeletal animator
+	// compute. The sync shader consumes the body transforms produced by the
+	// previous frame's physics step (one-frame latency) and writes them into the
+	// model_data buffer so the skeletal compute reads the latest GPU-synced pose.
+	if ph := s.physicsHandler; ph != nil {
+		pending := ph.StagedWriteData()
+		if len(s.physicsSyncWrites) > 0 {
+			pending = append(pending, s.physicsSyncWrites...)
+			s.physicsSyncWrites = s.physicsSyncWrites[:0]
+		}
+		if len(pending) > 0 {
+			s.r.WriteBuffers(pending)
+		}
+		s.dispatchPhysicsSyncGroups(uint32(ph.BodiesCount()), true)
+	}
+
 	// Skeletal animators run before physics so scratch_matrices holds the current
 	// animation pose for the bone update and mesh collider passes below.
 	dispatchAnimators(func(a animator.Animator) bool {
@@ -2765,6 +2980,9 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 	// storage buffers across stages.
 	fl := s.fluidHandler
 	if fl != nil && !s.fluidInitialized {
+		if s.r != nil {
+			s.r.WaitIdle()
+		}
 		s.initFluid()
 	}
 	if fl != nil && s.fluidInitialized {
@@ -3057,52 +3275,6 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 
 	ph := s.Delegate.PhysicsHandler()
 	if ph != nil {
-		// physDispatchGroups computes the number of work groups needed to cover
-		// itemCount invocations for the shader behind the given pipeline key.
-		// The workgroup size is read from the parsed WGSL source, not hardcoded.
-		physDispatchGroups := func(pipeKey string, itemCount uint32) [3]uint32 {
-			pipe := s.r.Pipeline(pipeKey)
-			if pipe == nil {
-				return [3]uint32{1, 1, 1}
-			}
-			shdr := pipe.Shader(shader.ShaderTypeCompute)
-			if shdr == nil {
-				return [3]uint32{1, 1, 1}
-			}
-			wgSize := shdr.WorkgroupSize()
-			xSize := wgSize[0]
-			if xSize == 0 {
-				xSize = 1
-			}
-			groups := (itemCount + xSize - 1) / xSize
-			if groups == 0 {
-				groups = 1
-			}
-			return [3]uint32{groups, 1, 1}
-		}
-
-		// Dispatch the physics→animator sync shader for each registered sync group.
-		dispatchPhysicsSync := func(bodyCount uint32) {
-			if len(s.physicsSyncGroup) == 0 || bodyCount == 0 {
-				return
-			}
-			syncKey := ph.PipelineKey("sync")
-			syncWG := physDispatchGroups(syncKey, bodyCount)
-			syncDispatches := make([]renderer.ComputeDispatch, 0, len(s.physicsSyncGroup))
-			for i := 0; i < len(s.physicsSyncGroup); i++ {
-				if bgp, ok := s.physicsSyncGroup[i]; ok {
-					syncDispatches = append(syncDispatches, renderer.ComputeDispatch{
-						PipelineKey:    syncKey,
-						Providers:      []renderer.ComputeGroupProvider{{Group: 0, Provider: bgp}},
-						WorkGroupCount: syncWG,
-					})
-				}
-			}
-			if len(syncDispatches) > 0 {
-				s.r.DispatchComputeBatch(syncDispatches)
-			}
-		}
-
 		switch ph.Lifecycle().State() {
 		case lifecycle.LifecycleStateRunning:
 			// Process any pending GPU→CPU readback from the previous frame's copy command.
@@ -3119,6 +3291,28 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 					}
 				}
 				ph.ClearReadbackPending()
+			}
+
+			// Opt-in collision-event readback: decode the previous frame's contact
+			// readback into CollisionEvents. When enabled, the full contact buffer
+			// is copied into staging each frame; only the emitted records are
+			// mapped back to avoid a large per-frame allocation.
+			if s.collisionEventsEnabled && s.collisionReadbackPending {
+				if staging := ph.CollisionStagingBuffer(); staging != nil {
+					header, err := s.r.ReadMappedBuffer(staging, 0, 16)
+					if err == nil && len(header) >= 4 {
+						count := binary.LittleEndian.Uint32(header[0:4])
+						if count > uint32(ph.CollisionRecordCapacity()) {
+							count = uint32(ph.CollisionRecordCapacity())
+						}
+						readSize := 16 + uint64(count)*uint64((&physics.GPUContact{}).Size())
+						data, err := s.r.ReadMappedBuffer(staging, 0, readSize)
+						if err == nil {
+							ph.ProcessCollisionReadback(data)
+						}
+					}
+				}
+				s.collisionReadbackPending = false
 			}
 
 			// Collect staged writes (body registrations, removals, force drains).
@@ -3160,6 +3354,15 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 					Binding:  3,
 					Offset:   0,
 					Data:     globalsData,
+				})
+
+				// Reset the per-frame contact counter before the substeps dispatch
+				// so the collision shader starts emitting records at slot 0.
+				physWrites = append(physWrites, bind_group_provider.BufferWrite{
+					Provider: ph.Buffers(),
+					Binding:  9,
+					Offset:   0,
+					Data:     make([]byte, 4),
 				})
 
 				if len(physWrites) > 0 {
@@ -3205,22 +3408,22 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 					// Each physics pipeline stage depends on the previous stage's output.
 					// Separate compute passes provide automatic GPU barriers (READ-AFTER-WRITE).
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: pvKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("particle_values")}}, WorkGroupCount: physDispatchGroups(pvKey, particleCount)},
+						{PipelineKey: pvKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("particle_values")}}, WorkGroupCount: s.physDispatchGroups(pvKey, particleCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: arKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("aabb_reduce")}}, WorkGroupCount: physDispatchGroups(arKey, particleCount)},
+						{PipelineKey: arKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("aabb_reduce")}}, WorkGroupCount: s.physDispatchGroups(arKey, particleCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: gbKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_build_params")}}, WorkGroupCount: physDispatchGroups(gbKey, 1)},
+						{PipelineKey: gbKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_build_params")}}, WorkGroupCount: s.physDispatchGroups(gbKey, 1)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: gcKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_clear")}}, WorkGroupCount: physDispatchGroups(gcKey, uint32(ph.MaxGridCells()))},
+						{PipelineKey: gcKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_clear")}}, WorkGroupCount: s.physDispatchGroups(gcKey, uint32(ph.MaxGridCells()))},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: giKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_insert")}}, WorkGroupCount: physDispatchGroups(giKey, particleCount)},
+						{PipelineKey: giKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("grid_insert")}}, WorkGroupCount: s.physDispatchGroups(giKey, particleCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: crKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("collision")}}, WorkGroupCount: physDispatchGroups(crKey, particleCount)},
+						{PipelineKey: crKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("collision")}}, WorkGroupCount: s.physDispatchGroups(crKey, particleCount)},
 					})
 					// Coupled order: rigid particle-values/aabb/grid/collision →
 					// fluid solve → fluid-coupling → rigid compute-momenta → integrate.
@@ -3229,10 +3432,10 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 						dispatchFluidCoupling(uint32(ph.ParticleCount()))
 					}
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: cmKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("momenta")}}, WorkGroupCount: physDispatchGroups(cmKey, bodyCount)},
+						{PipelineKey: cmKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("momenta")}}, WorkGroupCount: s.physDispatchGroups(cmKey, bodyCount)},
 					})
 					s.r.DispatchComputeBatch([]renderer.ComputeDispatch{
-						{PipelineKey: iKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("integrate")}}, WorkGroupCount: physDispatchGroups(iKey, bodyCount)},
+						{PipelineKey: iKey, Providers: []renderer.ComputeGroupProvider{{Group: 0, Provider: ph.Bgp("integrate")}}, WorkGroupCount: s.physDispatchGroups(iKey, bodyCount)},
 					})
 				}
 
@@ -3249,15 +3452,29 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 						s.r.CopyBufferToBuffer(ph.Buffers().Buffer(0), staging, 0, 0, copySize)
 					}
 				}
+
+				// Opt-in collision-event readback: when enabled, copy the contact
+				// counter (16-byte header) and the full record buffer into the
+				// collision staging buffer. The next frame maps the header first
+				// and then only the emitted records.
+				if s.collisionEventsEnabled {
+					if staging := ph.CollisionStagingBuffer(); staging != nil {
+						recordBytes := uint64(ph.CollisionRecordCapacity()) * uint64((&physics.GPUContact{}).Size())
+						s.r.CopyBufferToBuffer(ph.Buffers().Buffer(9), staging, 0, 0, 16)
+						s.r.CopyBufferToBuffer(ph.Buffers().Buffer(10), staging, 0, 16, recordBytes)
+						s.collisionReadbackPending = true
+					}
+				}
 			} else if len(physWrites) > 0 {
 				// No substeps this frame (accumulator hasn't reached fixedDt yet),
 				// but we still need to flush registration/removal writes.
 				s.r.WriteBuffers(physWrites)
 			}
 
-			// Keep physics-controlled AnimationData coherent each running frame,
-			// including accumulator-only frames with substeps == 0.
-			dispatchPhysicsSync(bodyCount)
+			// Keep simple physics-controlled AnimationData coherent each running
+			// frame, including accumulator-only frames with substeps == 0. Skeletal
+			// groups were dispatched before the skeletal animator compute.
+			s.dispatchPhysicsSyncGroups(bodyCount, false)
 
 		case lifecycle.LifecycleStatePaused:
 			physWrites := ph.StagedWriteData()
@@ -3293,10 +3510,34 @@ func (s *scene) PrepareCompute(deltaTime float32) {
 				s.r.WriteBuffers(physWrites)
 			}
 
-			// While paused, skip integration but keep both frame-slot animator
-			// buffers synchronized from current physics body transforms.
-			dispatchPhysicsSync(bodyCount)
+			// While paused, skip integration but keep both frame-slot simple animator
+			// buffers synchronized from current physics body transforms. Skeletal
+			// groups were dispatched before the skeletal animator compute.
+			s.dispatchPhysicsSyncGroups(bodyCount, false)
 		}
+	}
+
+	// Resolve bounding shapes and compute this frame's overlap pairs. This
+	// runs every frame regardless of physics state, and uses the lock-free
+	// accessor because PrepareCompute already holds s.mu.RLock().
+	if s.collisionHandler != nil {
+		s.collisionHandler.Prepare(
+			func(id uint64) (collision.Transform, bool) {
+				obj := s.objectByIDLocked(id)
+				if obj == nil {
+					return collision.Transform{}, false
+				}
+				pos, scale, rot, _ := obj.TransformData()
+				return collision.Transform{Position: pos, Rotation: rot, Scale: scale}, true
+			},
+			func(id uint64, boneIndex int32) ([16]float32, bool) {
+				obj := s.objectByIDLocked(id)
+				if obj == nil || obj.Animator() == nil {
+					return [16]float32{}, false
+				}
+				return obj.Animator().BoneWorldMatrix(uint32(obj.AnimatorInstanceID()), boneIndex)
+			},
+		)
 	}
 
 	// Fluid PBF dispatch runs after the rigid-body physics block and before the
@@ -3740,6 +3981,10 @@ func (s *scene) DrawCalls() error {
 		return err
 	}
 
+	if err := s.drawDebugForward(); err != nil {
+		return err
+	}
+
 	// Merge any inline-built entries into the persistent cache so future frames are fast.
 	if len(builtCache) > 0 {
 		if s.drawBindGroupCache == nil {
@@ -3752,4 +3997,158 @@ func (s *scene) DrawCalls() error {
 	}
 
 	return nil
+}
+
+func (s *scene) GameObjects() []game_object.GameObject {
+	s.mu.RLock()
+	objs := make([]game_object.GameObject, 0, len(s.registry)+len(s.ephemeralRegistry))
+	for _, obj := range s.registry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	for _, obj := range s.ephemeralRegistry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	s.mu.RUnlock()
+
+	sort.Slice(objs, func(i, j int) bool {
+		return objs[i].ID() < objs[j].ID()
+	})
+	return objs
+}
+
+func (s *scene) Snapshot() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	injections := make(map[string]string, len(s.injections))
+	for k, v := range s.injections {
+		injections[k] = v
+	}
+
+	snap := map[string]any{
+		"name":              s.name,
+		"objects":           []map[string]any{},
+		"lights":            []map[string]any{},
+		"cullingDisabled":   s.cullingDisabled,
+		"lodEnabled":        s.lodEnabled,
+		"lod1Distance":      s.lod1Distance,
+		"lod2Distance":      s.lod2Distance,
+		"lodShadowBias":     s.lodShadowBias,
+		"computeWorkers":    s.computeWorkers,
+		"maxBonesGPU":       s.maxBonesGPU,
+		"screenSize":        [2]int{s.screenWidth, s.screenHeight},
+		"initialScreenSize": [2]int{s.initialScreenWidth, s.initialScreenHeight},
+		"shaderInjections":  injections,
+	}
+
+	ambient := [3]float32{}
+	if s.lightHandler != nil {
+		ambient = s.lightHandler.AmbientColor()
+	}
+	snap["ambientColor"] = ambient
+
+	if m := s.snapshotLighting(); m != nil {
+		snap["lighting"] = m
+	}
+	if m := s.snapshotGBuffer(); m != nil {
+		snap["gbuffer"] = m
+	}
+	if m := s.snapshotSSAO(); m != nil {
+		snap["ssao"] = m
+	}
+	if m := s.snapshotSSR(); m != nil {
+		snap["ssr"] = m
+	}
+	if m := s.snapshotTAA(); m != nil {
+		snap["taa"] = m
+	}
+	if m := s.snapshotComposition(); m != nil {
+		snap["composition"] = m
+	}
+	if s.physicsHandler != nil {
+		if sn, ok := s.physicsHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["physics"] = sn.Snapshot()
+		}
+	}
+	if s.collisionHandler != nil {
+		if sn, ok := s.collisionHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["collision"] = sn.Snapshot()
+		}
+	}
+	if s.fluidHandler != nil {
+		if sn, ok := s.fluidHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["fluid"] = sn.Snapshot()
+		}
+	}
+	if s.fluidFieldHandler != nil {
+		if sn, ok := s.fluidFieldHandler.(interface{ Snapshot() map[string]any }); ok {
+			snap["fluidField"] = sn.Snapshot()
+		}
+	}
+
+	if s.cam != nil {
+		snap["camera"] = s.cam.Snapshot()
+	}
+
+	if s.r != nil {
+		if sn, ok := s.r.(interface{ Snapshot() map[string]any }); ok {
+			snap["renderer"] = sn.Snapshot()
+		}
+	}
+
+	objs := make([]game_object.GameObject, 0, len(s.registry)+len(s.ephemeralRegistry))
+	for _, obj := range s.registry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	for _, obj := range s.ephemeralRegistry {
+		if obj == nil {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	sort.Slice(objs, func(i, j int) bool {
+		return objs[i].ID() < objs[j].ID()
+	})
+
+	objects := make([]map[string]any, 0, len(objs))
+	for _, obj := range objs {
+		objects = append(objects, obj.Snapshot())
+	}
+	snap["objects"] = objects
+
+	attached := make(map[light.Light]uint64)
+	for _, obj := range s.lightObjects {
+		if obj == nil {
+			continue
+		}
+		if l := obj.Light(); l != nil {
+			attached[l] = obj.ID()
+		}
+	}
+
+	lights := make([]map[string]any, 0)
+	if s.lightHandler != nil {
+		for _, l := range s.lightHandler.Lights() {
+			if l == nil {
+				continue
+			}
+			ls := l.Snapshot()
+			id, hasAttached := attached[l]
+			ls["attachedObjectID"] = id
+			ls["hasAttachedObject"] = hasAttached
+			lights = append(lights, ls)
+		}
+	}
+	snap["lights"] = lights
+
+	return snap
 }

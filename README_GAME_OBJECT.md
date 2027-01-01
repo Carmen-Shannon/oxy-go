@@ -102,7 +102,7 @@ All options follow the `GameObjectBuilderOption` functional option pattern.
 | `SetModel(m model.Model)`               | Associates a Model with this object                            |
 | `Animator() animator.Animator`          | Returns the associated Animator, or `nil`                      |
 | `SetAnimator(anim animator.Animator)`   | Sets the Animator for this object                              |
-| `AnimatorInstanceID() int`              | Returns the instance index within the Animator (`-1` if unset) |
+| `AnimatorInstanceID() int`              | Returns the instance index within the Animator (`0` before the object is added to a scene; `-1` after it is removed) |
 | `SetAnimatorInstanceID(instanceID int)` | Sets the instance index within the Animator                    |
 
 ### Transform Access
@@ -142,7 +142,7 @@ All transform setters write through to the Animator, preserving sibling values (
 ## Transform Lifecycle
 
 ```
-Construction (no Animator)          After Scene.Add (Animator assigned)
+Construction (no Animator)          After Scene.AddGameObject (Animator assigned)
 ┌─────────────────────────┐        ┌──────────────────────────────────┐
 │ WithPosition(x, y, z)   │        │ SetPosition(x, y, z)            │
 │ WithScale(sx, sy, sz)   │  ───►  │   └─► animator.SetInstanceTransform()
@@ -152,7 +152,7 @@ Construction (no Animator)          After Scene.Add (Animator assigned)
 ```
 
 1. **During construction** — Builder options store initial transform values in local fields on the object.
-2. **Scene.Add** — The scene assigns an Animator and instance ID, then writes the initial values into the animator's arrays.
+2. **Scene.AddGameObject** — The scene assigns an Animator and instance ID, then writes the initial values into the animator's arrays.
 3. **At runtime** — All transform getters/setters read from and write through to the Animator. The local initial values are no longer used.
 
 ---
@@ -187,7 +187,7 @@ func main() {
     )
 
     // After adding to a scene, transforms read from the Animator:
-    // scene.Add(obj)
+    // scene.AddGameObject(obj)
 
     // Query transform data
     x, y, z := obj.Position()
@@ -207,6 +207,6 @@ func main() {
 
 | File                     | Contents                                                                                   |
 | ------------------------ | ------------------------------------------------------------------------------------------ |
-| `game_object.go`         | `GameObject` interface definition and exported forwarding method bodies                    |
-| `game_object_impl.go`    | Unexported `gameObject` struct and internal transform method implementations               |
+| `game_object.go`         | `GameObject` interface definition and exported method implementations (including transform getters/setters) |
+| `game_object_impl.go`    | Unexported `gameObject` struct definition                                                 |
 | `game_object_builder.go` | `GameObjectBuilderOption` type, all `With*` builder functions, `NewGameObject` constructor |

@@ -155,6 +155,15 @@ type Camera interface {
 	// Parameters:
 	//   - provider: the bind group provider to set
 	SetBindGroupProvider(provider bind_group_provider.BindGroupProvider)
+
+	// Snapshot returns a JSON-serializable editor view of this Camera.
+	// It exposes perspective settings, the current position/target, and the
+	// attached controller's orbit/pan parameters (or zero values when no
+	// controller is attached).
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the camera's editable fields
+	Snapshot() map[string]any
 }
 
 var _ Camera = &camera{}
@@ -292,4 +301,44 @@ func (c *camera) SetBindGroupProvider(provider bind_group_provider.BindGroupProv
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bindGroupProvider = provider
+}
+
+func (c *camera) Snapshot() map[string]any {
+	ux, uy, uz := c.Up()
+	position := [3]float32{}
+	target := [3]float32{}
+	var controller map[string]any
+	if ctrl := c.Controller(); ctrl != nil {
+		px, py, pz := ctrl.Position()
+		position = [3]float32{px, py, pz}
+		tx, ty, tz := ctrl.Target()
+		target = [3]float32{tx, ty, tz}
+		controller = map[string]any{
+			"radius":           ctrl.Radius(),
+			"azimuth":          ctrl.Azimuth(),
+			"elevation":        ctrl.Elevation(),
+			"target":           [3]float32{tx, ty, tz},
+			"minRadius":        ctrl.MinRadius(),
+			"maxRadius":        ctrl.MaxRadius(),
+			"minElevation":     ctrl.MinElevation(),
+			"maxElevation":     ctrl.MaxElevation(),
+			"orbitSpeed":       ctrl.OrbitSpeed(),
+			"mouseSensitivity": ctrl.MouseSensitivity(),
+			"zoomSpeed":        ctrl.ZoomSpeed(),
+			"panSpeed":         ctrl.PanSpeed(),
+		}
+	}
+	snap := map[string]any{
+		"up":       [3]float32{ux, uy, uz},
+		"fov":      c.Fov(),
+		"aspect":   c.Aspect(),
+		"near":     c.Near(),
+		"far":      c.Far(),
+		"position": position,
+		"target":   target,
+	}
+	if controller != nil {
+		snap["controller"] = controller
+	}
+	return snap
 }

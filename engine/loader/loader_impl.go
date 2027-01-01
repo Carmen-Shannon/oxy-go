@@ -192,7 +192,13 @@ func (l *loader) LoadAll(path string) ([]model.Model, error) {
 		return nil, fmt.Errorf("failed to load %s: %w", path, err)
 	}
 
-	return l.importedToModels(imported)
+	models := l.importedToModels(imported)
+	for i, m := range models {
+		m.SetSourcePath(path)
+		m.SetSourceLoadMode(model.SourceLoadModeGrouped)
+		m.SetSourceGroup(i)
+	}
+	return models, nil
 }
 
 // importedToModels splits an ImportedModel into one model.Model per unique material
@@ -204,8 +210,7 @@ func (l *loader) LoadAll(path string) ([]model.Model, error) {
 //
 // Returns:
 //   - []model.Model: one model per unique material index, in order of first appearance
-//   - error: error if conversion fails
-func (l *loader) importedToModels(imported *model.ImportedModel) ([]model.Model, error) {
+func (l *loader) importedToModels(imported *model.ImportedModel) []model.Model {
 	skinned := imported.Skeleton != nil && len(imported.Skeleton.Bones) > 0
 
 	// Group meshes by their MaterialIndex, preserving first-seen order.
@@ -370,5 +375,5 @@ func (l *loader) importedToModels(imported *model.ImportedModel) ([]model.Model,
 		result = append(result, mdl)
 	}
 
-	return result, nil
+	return result
 }

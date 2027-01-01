@@ -26,6 +26,52 @@ type Model interface {
 	//   - string: the model name
 	Name() string
 
+	// SourcePath returns the file path this model was loaded from.
+	// Returns an empty string when the model was not loaded from a path.
+	//
+	// Returns:
+	//   - string: the source file path, or empty when not loaded from a path
+	SourcePath() string
+
+	// SetSourcePath sets the file path this model was loaded from.
+	// Pass an empty string to clear the source path.
+	//
+	// Parameters:
+	//   - path: the source file path
+	SetSourcePath(path string)
+
+	// IsProcedural reports whether this model was constructed procedurally
+	// rather than loaded from an external source path.
+	//
+	// Returns:
+	//   - bool: true when the model has no external source path
+	IsProcedural() bool
+
+	// SourceLoadMode returns how this model was loaded from its source file.
+	//
+	// Returns:
+	//   - SourceLoadMode: the source load mode
+	SourceLoadMode() SourceLoadMode
+
+	// SetSourceLoadMode sets how this model was loaded from its source file.
+	//
+	// Parameters:
+	//   - mode: the source load mode to set
+	SetSourceLoadMode(mode SourceLoadMode)
+
+	// SourceGroup returns the source group index of this model. This records the
+	// model's position when multiple models are loaded from a single source file.
+	//
+	// Returns:
+	//   - int: the source group index
+	SourceGroup() int
+
+	// SetSourceGroup sets the source group index of this model.
+	//
+	// Parameters:
+	//   - group: the source group index to set
+	SetSourceGroup(group int)
+
 	// Skinned reports whether this model uses skeletal animation.
 	//
 	// Returns:
@@ -251,11 +297,36 @@ type Model interface {
 	// Returns:
 	//   - bind_group_provider.BindGroupProvider: the mesh provider for the requested LOD level
 	LODMeshProvider(level int) bind_group_provider.BindGroupProvider
+
+	// Snapshot returns a JSON-serializable editor view of this Model.
+	// It exposes identity, source provenance, shadow settings, bounding volume,
+	// animation metadata (names and count), LOD count, and render/imported
+	// material metadata. For procedurally constructed models (no source path),
+	// semantic geometry decoded from the raw vertex and index buffers is included
+	// under the "geometry" key. Models loaded from a source path omit geometry and
+	// are represented by their source path and load metadata instead.
+	//
+	// Returns:
+	//   - map[string]any: a JSON-ready map of the model's editable fields
+	Snapshot() map[string]any
 }
 
 var _ Model = &model{}
 
+func (m *model) SourceLoadMode() SourceLoadMode {
+	if m.sourceLoadMode == "" {
+		return SourceLoadModeSingle
+	}
+	return m.sourceLoadMode
+}
+
 func (m *model) Name() string                                          { return m.name }
+func (m *model) SourcePath() string                                    { return m.sourcePath }
+func (m *model) SetSourcePath(path string)                             { m.sourcePath = path }
+func (m *model) IsProcedural() bool                                    { return m.sourcePath == "" }
+func (m *model) SetSourceLoadMode(mode SourceLoadMode)                 { m.sourceLoadMode = mode }
+func (m *model) SourceGroup() int                                      { return m.sourceGroup }
+func (m *model) SetSourceGroup(group int)                              { m.sourceGroup = group }
 func (m *model) Skinned() bool                                         { return m.skinned }
 func (m *model) Skeleton() *Skeleton                                   { return m.skeleton }
 func (m *model) Animations() []*AnimationClip                          { return m.animations }
@@ -338,4 +409,80 @@ func (m *model) GetAnimationIndex(name string) int {
 		}
 	}
 	return -1
+}
+
+func (m *model) Snapshot() map[string]any {
+	materials := make([]map[string]any, 0, len(m.renderMaterials))
+	for _, mat := range m.renderMaterials {
+		if mat == nil {
+			continue
+		}
+		materials = append(materials, mat.Snapshot())
+	}
+
+	imported := make([]map[string]any, 0, len(m.importedMaterials))
+	for _, im := range m.ImportedMaterials() {
+		imported = append(imported, map[string]any{
+			"name":                     im.Name,
+			"baseColor":                im.BaseColor,
+			"metallic":                 im.Metallic,
+			"roughness":                im.Roughness,
+			"diffuseTexturePath":       im.DiffuseTexturePath,
+			"normalTexturePath":        im.NormalTexturePath,
+			"metallicTexturePath":      im.MetallicTexturePath,
+			"diffuseTexture":           importedTextureSnapshot(im.DiffuseTexture),
+			"normalTexture":            importedTextureSnapshot(im.NormalTexture),
+			"metallicRoughnessTexture": importedTextureSnapshot(im.MetallicRoughnessTexture),
+			"alphaMode":                im.AlphaMode,
+			"alphaCutoff":              im.AlphaCutoff,
+		})
+	}
+
+	snapshot := map[string]any{
+		"name":              m.Name(),
+		"sourcePath":        m.SourcePath(),
+		"skinned":           m.Skinned(),
+		"procedural":        m.IsProcedural(),
+		"sourceLoadMode":    string(m.SourceLoadMode()),
+		"sourceGroup":       m.SourceGroup(),
+		"castsShadows":      m.CastsShadows(),
+		"shadowCullMode":    m.ShadowCullMode(),
+		"boundingRadius":    m.BoundingRadius(),
+		"boundingMin":       m.BoundingMin(),
+		"boundingMax":       m.BoundingMax(),
+		"materials":         materials,
+		"animationCount":    m.AnimationCount(),
+		"animationNames":    m.AnimationNames(),
+		"lodCount":          m.LODCount(),
+		"indexCount":        m.IndexCount(),
+		"importedMaterials": imported,
+	}
+	if m.IsProcedural() {
+		snapshot["geometry"] = m.snapshotGeometry()
+	}
+	return snapshot
+}
+
+// importedTextureSnapshot converts a *common.ImportedTexture into a JSON-ready
+// map of texture metadata. It returns nil for a nil texture and never copies
+// pixel bytes or exposes GPU sampler staging internals.
+//
+// Parameters:
+//   - t: the imported texture to snapshot, or nil
+//
+// Returns:
+//   - map[string]any: the texture metadata map, or nil if t is nil
+func importedTextureSnapshot(t *common.ImportedTexture) map[string]any {
+	if t == nil {
+		return nil
+	}
+	return map[string]any{
+		"name":           t.Name,
+		"path":           t.Path,
+		"mimeType":       t.MimeType,
+		"width":          t.Width,
+		"height":         t.Height,
+		"hasData":        len(t.Data) > 0,
+		"hasSamplerData": t.SamplerData != nil,
+	}
 }

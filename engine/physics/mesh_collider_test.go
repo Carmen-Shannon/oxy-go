@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 )
 
@@ -22,7 +23,7 @@ func (suite *meshColliderTest) SetupSubTest() {}
 
 func (suite *meshColliderTest) TestColliderIdentityMatrix() {
 	suite.Run("returns a column-major identity matrix", func() {
-		m := colliderIdentityMatrix()
+		m := common.Identity4()
 		for i := 0; i < 16; i++ {
 			if i%5 == 0 {
 				suite.Equal(float32(1), m[i])
@@ -35,12 +36,12 @@ func (suite *meshColliderTest) TestColliderIdentityMatrix() {
 
 func (suite *meshColliderTest) TestColliderIsIdentityMatrix() {
 	suite.Run("identity matrix", func() {
-		m := colliderIdentityMatrix()
+		m := common.Identity4()
 		suite.True(colliderIsIdentityMatrix(&m))
 	})
 
 	suite.Run("translation matrix is not identity", func() {
-		m := colliderIdentityMatrix()
+		m := common.Identity4()
 		m[12] = 5
 		suite.False(colliderIsIdentityMatrix(&m))
 	})
@@ -53,19 +54,19 @@ func (suite *meshColliderTest) TestColliderIsIdentityMatrix() {
 
 func (suite *meshColliderTest) TestColliderTransformPoint() {
 	suite.Run("identity leaves the point unchanged", func() {
-		m := colliderIdentityMatrix()
-		suite.Equal([3]float32{1, 2, 3}, colliderTransformPoint(&m, [3]float32{1, 2, 3}))
+		m := common.Identity4()
+		suite.Equal([3]float32{1, 2, 3}, common.TransformPoint(m[:], [3]float32{1, 2, 3}))
 	})
 
 	suite.Run("translation is applied via the fourth column", func() {
-		m := colliderIdentityMatrix()
+		m := common.Identity4()
 		m[12], m[13], m[14] = 5, 6, 7
-		suite.Equal([3]float32{6, 8, 10}, colliderTransformPoint(&m, [3]float32{1, 2, 3}))
+		suite.Equal([3]float32{6, 8, 10}, common.TransformPoint(m[:], [3]float32{1, 2, 3}))
 	})
 
 	suite.Run("scale is applied to the diagonal", func() {
 		m := [16]float32{2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 0, 0, 1}
-		suite.Equal([3]float32{2, 6, 12}, colliderTransformPoint(&m, [3]float32{1, 2, 3}))
+		suite.Equal([3]float32{2, 6, 12}, common.TransformPoint(m[:], [3]float32{1, 2, 3}))
 	})
 }
 
@@ -129,7 +130,7 @@ func (suite *meshColliderTest) TestPackStaticCollider() {
 		c := meshColliderStaticFixture()
 		desc, words, err := c.packStaticCollider(128)
 		suite.NoError(err)
-		suite.Equal([8]uint32{128, 1, 136, 1, 0, meshColliderFlagStatic, 0, 0}, desc)
+		suite.Equal([MeshColliderDescWords]uint32{128, 1, 136, 1, 0, MeshColliderFlagStatic, 0, 0}, desc)
 		suite.Equal(20, len(words))
 		suite.Equal(uint32(0), words[0])
 		suite.Equal(uint32(0), words[1])
@@ -151,6 +152,15 @@ func (suite *meshColliderTest) TestPackStaticCollider() {
 		suite.Equal(uint32(0), words[17])
 		suite.Equal(uint32(0), words[18])
 		suite.Equal(uint32(0), words[19])
+	})
+
+	suite.Run("owner body index is packed into the flags high bits", func() {
+		c := meshColliderStaticFixture()
+		c.ownerBodyIndex = 3
+		desc, _, err := c.packStaticCollider(128)
+		suite.NoError(err)
+		suite.Equal(uint32(3), desc[5]>>8)
+		suite.Equal(uint32(MeshColliderFlagStatic), desc[5]&3)
 	})
 }
 
@@ -219,10 +229,19 @@ func (suite *meshColliderTest) TestPackSkinnedCollider() {
 		suite.Equal(uint32(8), desc[2])
 		suite.Equal(uint32(1), desc[3])
 		suite.Equal(uint32(0), desc[4])
-		suite.Equal(uint32(meshColliderFlagSkinned), desc[5])
+		suite.Equal(uint32(MeshColliderFlagSkinned), desc[5])
 		suite.Equal(uint32(32), desc[6])
 		suite.Equal(uint32(3), desc[7])
 		suite.Equal(71, len(words))
+	})
+
+	suite.Run("owner body index is packed into the flags high bits", func() {
+		c := meshColliderSkinnedFixture()
+		c.ownerBodyIndex = 3
+		desc, _, err := c.packSkinnedCollider(0)
+		suite.NoError(err)
+		suite.Equal(uint32(3), desc[5]>>8)
+		suite.Equal(uint32(MeshColliderFlagSkinned), desc[5]&3)
 	})
 }
 
@@ -277,7 +296,7 @@ func (suite *meshColliderTest) TestBuildMeshCollider() {
 
 	suite.Run("decodes static vertices and populates the collider", func() {
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
 		c, err := buildMeshCollider(m, nil)
 		suite.NoError(err)
 		suite.False(c.skinned)
@@ -291,14 +310,14 @@ func (suite *meshColliderTest) TestBuildMeshCollider() {
 		suite.NotNil(c.bvh)
 		suite.Equal(c.bvh.boundsMin, c.boundsMin)
 		suite.Equal(c.bvh.boundsMax, c.boundsMax)
-		suite.Equal(colliderIdentityMatrix(), c.modelMatrix)
+		suite.Equal(common.Identity4(), c.modelMatrix)
 	})
 
 	suite.Run("decodes skinned vertices including bone indices and weights", func() {
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
 		boneIndices := [][4]uint32{{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}}
 		boneWeights := [][4]float32{{0.1, 0.2, 0.3, 0.4}, {0.5, 0.6, 0.7, 0.8}, {0.9, 1.0, 1.1, 1.2}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(skinnedVertexStride, verts, boneIndices, boneWeights), true, meshColliderIndexBuffer(0, 1, 2), 3)
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.SkinnedVertexStride, verts, boneIndices, boneWeights), true, meshColliderIndexBuffer(0, 1, 2), 3)
 		c, err := buildMeshCollider(m, nil)
 		suite.NoError(err)
 		suite.True(c.skinned)
@@ -309,12 +328,12 @@ func (suite *meshColliderTest) TestBuildMeshCollider() {
 		suite.InDelta(float64(0.2), float64(c.vertices[0].BoneWeights[1]), 1e-6)
 		suite.InDelta(float64(0.3), float64(c.vertices[0].BoneWeights[2]), 1e-6)
 		suite.InDelta(float64(0.4), float64(c.vertices[0].BoneWeights[3]), 1e-6)
-		suite.Equal(colliderIdentityMatrix(), c.modelMatrix)
+		suite.Equal(common.Identity4(), c.modelMatrix)
 	})
 
 	suite.Run("non-identity model matrix transforms static vertices", func() {
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
 		matrix := [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1}
 		c, err := buildMeshCollider(m, &matrix)
 		suite.NoError(err)
@@ -328,7 +347,7 @@ func (suite *meshColliderTest) TestBuildMeshCollider() {
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
 		boneIndices := [][4]uint32{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}
 		boneWeights := [][4]float32{{1, 0, 0, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(skinnedVertexStride, verts, boneIndices, boneWeights), true, meshColliderIndexBuffer(0, 1, 2), 3)
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.SkinnedVertexStride, verts, boneIndices, boneWeights), true, meshColliderIndexBuffer(0, 1, 2), 3)
 		matrix := [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1}
 		c, err := buildMeshCollider(m, &matrix)
 		suite.NoError(err)
@@ -338,7 +357,7 @@ func (suite *meshColliderTest) TestBuildMeshCollider() {
 
 	suite.Run("out-of-range triangle indices are skipped", func() {
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2, 3, 4, 5), 6)
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2, 3, 4, 5), 6)
 		c, err := buildMeshCollider(m, nil)
 		suite.NoError(err)
 		suite.Equal([]uint32{0, 1, 2}, c.indices)
@@ -349,7 +368,7 @@ func (suite *meshColliderTest) TestBuildMeshCollider() {
 			{0, 0, 0}, {1, 0, 0}, {2, 0, 0},
 			{3, 0, 0}, {4, 0, 0}, {3, 1, 0},
 		}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2, 3, 4, 5), 6)
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2, 3, 4, 5), 6)
 		c, err := buildMeshCollider(m, nil)
 		suite.NoError(err)
 		suite.Equal([]uint32{3, 4, 5}, c.indices)
@@ -357,10 +376,20 @@ func (suite *meshColliderTest) TestBuildMeshCollider() {
 
 	suite.Run("no valid triangles returns an error", func() {
 		verts := [][3]float32{{0, 0, 0}, {1, 0, 0}, {2, 0, 0}}
-		m := meshColliderTestModel(meshColliderVertexBuffer(staticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
+		m := meshColliderTestModel(meshColliderVertexBuffer(model.StaticVertexStride, verts, nil, nil), false, meshColliderIndexBuffer(0, 1, 2), 3)
 		_, err := buildMeshCollider(m, nil)
 		suite.Error(err)
 		suite.Contains(err.Error(), "no valid triangles")
+	})
+}
+
+func (suite *meshColliderTest) TestVertexStrideConstants() {
+	suite.Run("StaticVertexStride matches the GPUVertex size", func() {
+		suite.Equal(model.StaticVertexStride, (&model.GPUVertex{}).Size())
+	})
+
+	suite.Run("SkinnedVertexStride matches the GPUSkinnedVertex size", func() {
+		suite.Equal(model.SkinnedVertexStride, (&model.GPUSkinnedVertex{}).Size())
 	})
 }
 
@@ -381,7 +410,7 @@ func meshColliderStaticFixture() *meshCollider {
 		bvh:         bvh,
 		boundsMin:   bvh.boundsMin,
 		boundsMax:   bvh.boundsMax,
-		modelMatrix: colliderIdentityMatrix(),
+		modelMatrix: common.Identity4(),
 	}
 }
 
@@ -402,7 +431,7 @@ func meshColliderSkinnedFixture() *meshCollider {
 		bvh:         bvh,
 		boundsMin:   bvh.boundsMin,
 		boundsMax:   bvh.boundsMax,
-		modelMatrix: colliderIdentityMatrix(),
+		modelMatrix: common.Identity4(),
 	}
 }
 
@@ -426,7 +455,7 @@ func meshColliderVertexBuffer(stride int, positions [][3]float32, boneIndices []
 		binary.LittleEndian.PutUint32(buf[off:], math.Float32bits(pos[0]))
 		binary.LittleEndian.PutUint32(buf[off+4:], math.Float32bits(pos[1]))
 		binary.LittleEndian.PutUint32(buf[off+8:], math.Float32bits(pos[2]))
-		if stride == skinnedVertexStride {
+		if stride == model.SkinnedVertexStride {
 			for k := 0; k < 4; k++ {
 				if boneIndices != nil {
 					binary.LittleEndian.PutUint32(buf[off+64+k*4:], boneIndices[i][k])

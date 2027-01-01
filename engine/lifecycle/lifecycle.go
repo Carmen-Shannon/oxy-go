@@ -1,6 +1,8 @@
 // Package lifecycle provides an interface for defining lifecycles for various engine interfaces
 package lifecycle
 
+import "github.com/Carmen-Shannon/oxy-go/common"
+
 // Lifecycle defines the interface for managing lifecycles of various engine interfaces
 type Lifecycle interface {
 	// State returns the current lifecycle state of the consumer
@@ -76,24 +78,26 @@ func (l *lifecycleImpl) State() LifecycleState {
 
 func (l *lifecycleImpl) OnTransitionTo(to LifecycleState, hook Hook) (cleanup func()) {
 	l.hooksMu.Lock()
-	defer l.hooksMu.Unlock()
-	h := &hook
-	l.toHooks[to] = append(l.toHooks[to], h)
-
-	return func() {
-		l.removeHook(to, h, true, false)
+	registry := l.toHooks[to]
+	if registry == nil {
+		registry = &common.HandlerRegistry[Hook]{}
+		l.toHooks[to] = registry
 	}
+	l.hooksMu.Unlock()
+
+	return registry.Subscribe(hook)
 }
 
 func (l *lifecycleImpl) OnTransitionFrom(from LifecycleState, hook Hook) (cleanup func()) {
 	l.hooksMu.Lock()
-	defer l.hooksMu.Unlock()
-	h := &hook
-	l.fromHooks[from] = append(l.fromHooks[from], h)
-
-	return func() {
-		l.removeHook(from, h, false, true)
+	registry := l.fromHooks[from]
+	if registry == nil {
+		registry = &common.HandlerRegistry[Hook]{}
+		l.fromHooks[from] = registry
 	}
+	l.hooksMu.Unlock()
+
+	return registry.Subscribe(hook)
 }
 
 type LifecycleState int

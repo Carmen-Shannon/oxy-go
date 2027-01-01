@@ -194,6 +194,8 @@ type wgpuRendererBackend interface {
 
 	// InitBindGroup is a high-level function that creates GPU buffers and a bind group based on a BindGroupProvider's layout entries.
 	// It handles creating the necessary GPU resources and storing them back on the provider for later use.
+	// Any previous bind-group handle on the provider is released and replaced; buffers, textures, samplers,
+	// and the bind group layout are retained.
 	//
 	// Parameters:
 	//   - provider: the BindGroupProvider describing the layout entries and storage for the bind group
@@ -715,7 +717,9 @@ type wgpuRendererBackend interface {
 	SetRenderTargetFormat(format wgpu.TextureFormat)
 
 	// FlushFrame submits all accumulated per-frame command buffers to the GPU in a
-	// single queue submission and clears the pending slice.
+	// single queue submission, releases each command buffer, and clears the pending
+	// slice. It stores the returned SubmissionIndex for the current frame slot,
+	// advances the slot, and returns the index so callers can observe it.
 	FlushFrame() wgpu.SubmissionIndex
 
 	// WaitIdle blocks until all in-flight GPU work has completed.
@@ -726,9 +730,12 @@ type wgpuRendererBackend interface {
 	// disabled due to a library-level bug in github.com/Carmen-Shannon/webgpu.
 	GPUTimings() map[string]float64
 
-	// SyncGPUTimestamps is retained for interface compatibility. It is currently used as a
-	// frames-in-flight fence via Device.Poll; GPU timestamp readback via MapAsync is
-	// permanently disabled due to a library-level bug in github.com/Carmen-Shannon/webgpu.
+	// SyncGPUTimestamps is retained for interface compatibility. It waits for the prior
+	// occupant of the current frame slot to complete via a scoped Device.Poll targeted at
+	// that slot's SubmissionIndex. This avoids a full GPU drain while still ensuring the
+	// slot's resources are safe to reuse; it is a no-op when no submission has been
+	// recorded for the slot yet. GPU timestamp readback via MapAsync is permanently
+	// disabled due to a library-level bug in github.com/Carmen-Shannon/webgpu.
 	SyncGPUTimestamps()
 
 	// CurrentFrameSlot returns the index of the frame slot currently being encoded (0 or 1).
@@ -777,12 +784,28 @@ func newWGPURendererBackend(surfaceDescriptor *wgpu.SurfaceDescriptor, forceFall
 
 	// Start from the WebGPU spec default limits and raise MaxBindGroups to 8
 	// so the lit fragment shader's 6 bind groups (0–5) are allowed.
-	// Also raise MaxTextureDimension2D to the adapter's reported maximum so
-	// large CSM shadow atlases are permitted on capable hardware.
+	// DefaultLimits fills every field with the undefined sentinel
+	// (wgpu.LimitU32Undefined), which resolves to the WebGPU default only after
+	// RequestDevice. Comparisons against the sentinel alone therefore never
+	// trigger, so each raise below also checks for the sentinel explicitly.
+	// Raise MaxTextureDimension2D to the adapter's reported maximum so large
+	// CSM shadow atlases are permitted on capable hardware.
+	// Raise MaxStorageBuffersPerShaderStage to the adapter's reported maximum:
+	// the unified physics_buffers bind group layout includes the collision
+	// contact counter and contact record buffers, which can exceed the WebGPU
+	// default of 8 storage buffers per shader stage.
 	limits := wgpu.DefaultLimits()
 	limits.MaxBindGroups = 8
-	if adapterLimits.MaxTextureDimension2D > limits.MaxTextureDimension2D {
+	if adapterLimits.MaxTextureDimension2D > limits.MaxTextureDimension2D ||
+		limits.MaxTextureDimension2D == wgpu.LimitU32Undefined {
 		limits.MaxTextureDimension2D = adapterLimits.MaxTextureDimension2D
+	}
+
+	// Request the adapter's higher storage-buffer maximum instead of leaving the
+	// default sentinel value (see the note about DefaultLimits above).
+	if adapterLimits.MaxStorageBuffersPerShaderStage > limits.MaxStorageBuffersPerShaderStage ||
+		limits.MaxStorageBuffersPerShaderStage == wgpu.LimitU32Undefined {
+		limits.MaxStorageBuffersPerShaderStage = adapterLimits.MaxStorageBuffersPerShaderStage
 	}
 
 	requiredFeatures := []wgpu.FeatureName{
@@ -1090,6 +1113,13 @@ func (b *wgpuRendererBackendImpl) RegisterRenderPipeline(p pipeline.Pipeline) er
 	})
 
 	merged := mergeBindGroupLayouts(vertexShader.BindGroupLayoutDescriptors(), fragmentShader.BindGroupLayoutDescriptors())
+	// Apply any explicit per-group layout overrides from the pipeline so shared
+	// bind groups (such as the camera group) match their actual layout.
+	for g := range merged {
+		if desc, ok := p.BindGroupLayoutOverride(g); ok {
+			merged[g] = desc
+		}
+	}
 	maxGroup := -1
 	for g := range merged {
 		if g > maxGroup {
@@ -1338,7 +1368,11 @@ func (b *wgpuRendererBackendImpl) InitBindGroup(provider bind_group_provider.Bin
 		Layout:  layout,
 		Entries: bindGroupEntries,
 	})
+	oldBindGroup := provider.BindGroup()
 	provider.SetBindGroup(bindGroup)
+	if oldBindGroup != nil && oldBindGroup != bindGroup {
+		oldBindGroup.Release()
+	}
 
 	return nil
 }
@@ -3088,10 +3122,6 @@ func (b *wgpuRendererBackendImpl) EndCompositionFrame() {
 	b.compositionFrameEncoder = nil
 }
 
-// FlushFrame submits all accumulated per-frame command buffers to the GPU in a single
-// queue submission, then releases each command buffer and clears the pending slice.
-// It stores the returned SubmissionIndex for the current slot, advances the slot, and
-// returns the index so callers can observe it if needed.
 func (b *wgpuRendererBackendImpl) FlushFrame() wgpu.SubmissionIndex {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -3120,16 +3150,10 @@ func (b *wgpuRendererBackendImpl) WaitIdle() {
 	b.slotSubmitValid = [2]bool{}
 }
 
-// GPUTimings returns the GPU execution time in milliseconds for each render phase
-// from the previous frame, or nil if timestamp queries are not supported.
 func (b *wgpuRendererBackendImpl) GPUTimings() map[string]float64 {
 	return nil
 }
 
-// SyncGPUTimestamps waits for the prior occupant of the current frame slot to complete
-// by issuing a scoped Device.Poll targeted at that slot's SubmissionIndex. This avoids
-// a full GPU drain while still ensuring the slot's resources are safe to reuse. It is a
-// no-op when no submission has been recorded for the slot yet.
 func (b *wgpuRendererBackendImpl) SyncGPUTimestamps() {
 	slot := b.currentFrameSlot
 	if !b.slotSubmitValid[slot] {

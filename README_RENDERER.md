@@ -24,22 +24,24 @@ The `Renderer` interface resolves pipeline keys, acquires the mutex, and forward
 
 | Constant          | Value | Description                                 |
 | ----------------- | ----- | ------------------------------------------- |
-| `BackendTypeWGPU` | `0`   | WebGPU backend via `oliverbestmann/webgpu/wgpu` |
+| `BackendTypeWGPU` | `0`   | WebGPU backend via `Carmen-Shannon/webgpu/wgpu` |
 
 Additional backends can be added by implementing the `RendererBackend` interface and extending `RendererBackendType`.
 
 ## Present Modes
 
-| Constant              | Value | Description                                                     |
-| --------------------- | ----- | --------------------------------------------------------------- |
-| `PresentModeVSync`    | `0`   | Waits for vertical blank before presenting. Eliminates tearing. |
-| `PresentModeUncapped` | `1`   | Presents immediately. Lowest latency, may tear.                 |
+| Constant              | Value | Description                                                                                       |
+| --------------------- | ----- | ------------------------------------------------------------------------------------------------- |
+| `PresentModeVSync`    | `0`   | Waits for vertical blank before presenting. Eliminates tearing.                                   |
+| `PresentModeUncapped` | `1`   | Presents immediately. Lowest latency, may tear.                                                   |
+| `PresentModeMailbox`  | `2`   | Low-latency: replaces the current frame when frames outpace the display. Adapter-dependent.       |
 
 ## MSAA Sample Counts
 
 | Constant  | Value | Description                                                  |
 | --------- | ----- | ------------------------------------------------------------ |
 | `MSAAOff` | `1`   | Disables multisample anti-aliasing.                          |
+| `MSAA2x`  | `2`   | 2× MSAA. Adapter-dependent; not all hardware supports this.  |
 | `MSAA4x`  | `4`   | 4× MSAA. Default. Guaranteed by WebGPU on all adapters.      |
 | `MSAA8x`  | `8`   | 8× MSAA. Adapter-dependent; not all hardware supports this.  |
 | `MSAA16x` | `16`  | 16× MSAA. Adapter-dependent; not all hardware supports this. |
@@ -56,7 +58,7 @@ The `NewRenderer` constructor accepts variadic `RendererBuilderOption` functions
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `WithPipeline(key, p)`                | Pre-registers a single Pipeline in the cache under `key`.                                                                                 |
 | `WithPipelines(map)`                  | Replaces the pipeline cache with the provided map.                                                                                        |
-| `WithPresentMode(mode)`               | Sets the surface present mode (VSync or Uncapped).                                                                                        |
+| `WithPresentMode(mode)`               | Sets the surface present mode (VSync, Uncapped, or Mailbox).                                                                                        |
 | `WithMSAA(count)`                     | Sets the MSAA sample count (default `MSAA4x`). Use `MSAAOff` to disable.                                                                  |
 | `WithForceSoftwareRenderer(force)`    | Forces a CPU/software fallback adapter (requires SwiftShader or lavapipe).                                                                |
 | `WithGPUSerializedProfiling(enabled)` | Enables GPU serialized profiling mode — each phase submits and polls separately. For diagnostic use only; eliminates GPU/CPU parallelism. |
@@ -100,7 +102,7 @@ The `Renderer` interface embeds `common.Delegate[Renderer]`, exposing `SetDelega
 | Method                                                                                 | Description                                                            |
 | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `InitMeshBuffers(provider, vertexData, indexData, indexCount) error`                   | Creates GPU vertex/index buffers and stores them on the provider.      |
-| `InitBindGroup(provider, descriptor, bufferUsageOverrides, bufferSizeOverrides) error` | Creates a bind group with its layout, buffers, textures, and samplers. |
+| `InitBindGroup(provider, descriptor, bufferUsageOverrides, bufferSizeOverrides) error` | Creates a bind group with its layout, buffers, textures, and samplers. Releases and replaces any previous bind-group handle on the provider; buffers, texture views, samplers, and the bind group layout are retained. |
 | `InitTextureView(provider, bindingKey, stagingData) error`                             | Uploads texture pixel data and creates a texture view.                 |
 | `InitSampler(provider, bindingKey, samplerStagingData) error`                          | Creates a GPU sampler with the given parameters.                       |
 
@@ -109,12 +111,12 @@ The `Renderer` interface embeds `common.Delegate[Renderer]`, exposing `SetDelega
 | Method                                                                                                      | Description                                                             |
 | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `WriteBuffers(writes []bind_group_provider.BufferWrite)`                                                    | Batch-writes data to GPU buffers identified by provider and binding.    |
-| `CreateBuffer(label, size, usage) (*wgpu.Buffer, error)`                                                    | Creates a GPU buffer with the specified label, size, and usage flags.   |
+| `CreateBuffer(label string, size uint64, usage wgpu.BufferUsage) *wgpu.Buffer`                              | Creates a GPU buffer with the specified label, size, and usage flags.   |
 | `CopyBufferToBuffer(src, dst, srcOffset, dstOffset, size)`                                                  | Encodes a buffer-to-buffer copy on the current compute frame encoder.   |
 | `ReadMappedBuffer(buf, offset, size) ([]byte, error)`                                                       | Synchronously maps a buffer for reading and returns a copy of the data. |
 | `WriteRawBuffer(buf *wgpu.Buffer, offset uint64, data []byte)`                                              | Writes raw bytes to a GPU buffer at the given offset                    |
 | `WriteTexture(tex *wgpu.Texture, data []byte, width, height, bytesPerRow uint32)`                           | Uploads pixel data to a GPU texture                                     |
-| `CreateContactShadowTextures(width, height int) (csView *wgpu.TextureView, csTex *wgpu.Texture, err error)` | Allocates a contact shadow output texture                               |
+| `CreateContactShadowTextures(width, height int) (csView *wgpu.TextureView, csTex *wgpu.Texture)`             | Allocates a contact shadow output texture                               |
 | `MaxTextureDimension2D() uint32`                                                                            | Returns the device maximum 2D texture dimension                         |
 | `SetInjections(injections map[string]string)`                                                               | Sets the shader injection map used by the pre-processor                 |
 
@@ -122,9 +124,9 @@ The `Renderer` interface embeds `common.Delegate[Renderer]`, exposing `SetDelega
 
 | Method                                               | Description                                                                         |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `BeginComputeFrame() error`                          | Creates a command encoder for compute work.                                         |
+| `BeginComputeFrame()`                                 | Creates a command encoder for compute work.                                         |
 | `DispatchComputeBatch(dispatches []ComputeDispatch)` | Encodes one or more compute dispatches as a batch within the current compute frame. |
-| `EndComputeFrame()`                                  | Finishes and submits the compute command buffer.                                    |
+| `EndComputeFrame()`                                  | Finishes the compute command encoder and appends its command buffer for submission in `FlushFrame` (submits immediately only under `gpuSerializedProfiling`). |
 
 #### ComputeDispatch
 
@@ -154,7 +156,7 @@ type ComputeDispatch struct {
 | `BeginFrame() error`                                                            | Acquires the surface texture and begins the render pass. |
 | `DrawCall(pipelineKey, meshProvider, instanceCount, bindGroups) error`          | Issues an indexed draw call.                             |
 | `DrawCallIndirect(pipelineKey, meshProvider, indirectBuffer, bindGroups) error` | Issues an indirect indexed draw call.                    |
-| `EndFrame()`                                                                    | Ends the render pass and submits the command buffer.     |
+| `EndFrame()`                                                                    | Ends the render pass and appends the command buffer for submission in `FlushFrame` (submits immediately only under `gpuSerializedProfiling`). |
 | `Present()`                                                                     | Presents the rendered frame to the surface.              |
 
 ### Shadow Frame
@@ -164,13 +166,13 @@ The shadow frame renders depth-only passes into a `Depth32Float` atlas for direc
 | Method                                                                                                                                                                                  | Description                                                                                                         |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `RegisterShadowDepthPipeline(p pipeline.Pipeline) error`                                                                                                                                | Registers a depth-only pipeline for shadow rendering.                                                               |
-| `CreateShadowDepthTexture(width, height int) (depthView *wgpu.TextureView, depthTex *wgpu.Texture, err error)`                                                                          | Allocates a `Depth32Float` atlas texture.                                                                           |
-| `CreateComparisonSampler() (*wgpu.Sampler, error)`                                                                                                                                      | Creates a hardware depth comparison sampler for PCF lookups.                                                        |
-| `CreateLinearSampler() (*wgpu.Sampler, error)`                                                                                                                                          | Creates a standard linear filtering sampler for post-processing passes (SSAO, SSR, composition).                    |
-| `BeginShadowFrame() error`                                                                                                                                                              | Creates a command encoder for batching shadow depth passes. Aliases the shared geometry encoder when one is active. |
+| `CreateShadowDepthTexture(width, height int) (depthView *wgpu.TextureView, depthTex *wgpu.Texture)`                                                                                  | Allocates a `Depth32Float` atlas texture.                                                                           |
+| `CreateComparisonSampler() *wgpu.Sampler`                                                                                                                                             | Creates a hardware depth comparison sampler for PCF lookups.                                                        |
+| `CreateLinearSampler() *wgpu.Sampler`                                                                                                                                                  | Creates a standard linear filtering sampler for post-processing passes (SSAO, SSR, composition).                    |
+| `BeginShadowFrame()`                                                                                                                                                                    | Creates a command encoder for batching shadow depth passes. Aliases the shared geometry encoder when one is active. |
 | `ShadowDrawCall(pipelineKey string, meshProvider bind_group_provider.BindGroupProvider, instanceCount uint32, bindGroups []bind_group_provider.BindGroupProvider) error`                | Issues an instanced shadow draw call within the current shadow pass.                                                |
 | `ShadowDrawCallIndirect(pipelineKey string, meshProvider bind_group_provider.BindGroupProvider, indirectBuffer *wgpu.Buffer, bindGroups []bind_group_provider.BindGroupProvider) error` | Issues an indirect shadow draw call; instance count is read from `indirectBuffer` on the GPU.                       |
-| `EndShadowFrame()`                                                                                                                                                                      | Finishes the shadow command encoder and submits to the GPU queue.                                                   |
+| `EndShadowFrame()`                                                                                                                                                                      | Finishes the shadow command encoder. When a geometry frame is active, clears the alias (the geometry frame handles submission); otherwise submits immediately. |
 
 #### Shadow Atlas Pass (single-pass, viewport switching)
 
@@ -186,28 +188,28 @@ All tiles for one atlas share a single render pass. The pass is opened once with
 
 | Method                                                                                                                                                                                                                | Description                                                                                                                                                             |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CreateGBufferTextures(width, height int) (normView *wgpu.TextureView, normTex *wgpu.Texture, albedoView *wgpu.TextureView, albedoTex *wgpu.Texture, depthView *wgpu.TextureView, depthTex *wgpu.Texture, err error)` | Allocates Normal (RGBA16Float), Albedo (RGBA8Unorm), and Depth (Depth24Plus) G-Buffer textures                                                                          |
+| `CreateGBufferTextures(width, height int) (normView *wgpu.TextureView, normTex *wgpu.Texture, albedoView *wgpu.TextureView, albedoTex *wgpu.Texture, depthView *wgpu.TextureView, depthTex *wgpu.Texture)` | Allocates Normal (RGBA16Float), Albedo (RGBA8Unorm), and Depth (Depth24Plus) G-Buffer textures                                                                          |
 | `RegisterGBufferPipeline(p) error`                                                                                                                                                                                    | Creates a render pipeline for the G-Buffer MRT pre-pass.                                                                                                                |
-| `BeginGeometryFrame() error`                                                                                                                                                                                          | Begins a batched geometry frame that encompasses both the shadow and G-Buffer passes; uses reference counting to flush to a single command buffer on `EndGeometryFrame` |
-| `EndGeometryFrame()`                                                                                                                                                                                                  | Ends the batched geometry frame and submits the accumulated shadow + G-Buffer command buffer                                                                            |
-| `BeginGBufferFrame() error`                                                                                                                                                                                           | Creates a command encoder for the G-Buffer pass.                                                                                                                        |
+| `BeginGeometryFrame()`                                                                                                                                                                                                 | Begins a batched geometry frame that encompasses both the shadow and G-Buffer passes; uses reference counting to flush to a single command buffer on `EndGeometryFrame` |
+| `EndGeometryFrame()`                                                                                                                                                                                                  | Ends the batched geometry frame and appends the accumulated shadow + G-Buffer command buffer for submission in `FlushFrame` (submits immediately only under `gpuSerializedProfiling`) |
+| `BeginGBufferFrame()`                                                                                                                                                                                                  | Creates a command encoder for the G-Buffer pass.                                                                                                                        |
 | `BeginGBufferPass(normView, albedoView, depthView *wgpu.TextureView)`                                                                                                                                                 | Begins a G-Buffer draw pass using the three MRT views                                                                                                                   |
 | `GBufferDrawCall(pipelineKey string, meshProvider bind_group_provider.BindGroupProvider, instanceCount uint32, bindGroups []bind_group_provider.BindGroupProvider) error`                                             | Issues an instanced G-Buffer draw call.                                                                                                                                 |
 | `GBufferDrawCallIndirect(pipelineKey string, meshProvider bind_group_provider.BindGroupProvider, indirectBuffer *wgpu.Buffer, bindGroups []bind_group_provider.BindGroupProvider) error`                              | Issues an indirect G-Buffer draw call; instance count is read from `indirectBuffer` on the GPU.                                                                         |
 | `EndGBufferPass()`                                                                                                                                                                                                    | Ends the G-Buffer render pass.                                                                                                                                          |
-| `EndGBufferFrame()`                                                                                                                                                                                                   | Finishes and submits the G-Buffer command buffer.                                                                                                                       |
+| `EndGBufferFrame()`                                                                                                                                                                                                   | Finishes the G-Buffer command encoder. When a geometry frame is active, clears the alias (the geometry frame handles submission); otherwise submits immediately.         |
 
 ### SSAO / Composition / SSR
 
 | Method                                                                                                                                                                      | Description                                                                                                                                                                     |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CreateSSAOTextures(w, h) (rawView, rawTex, blurView, blurTex, scratchView, scratchTex, error)`                                                                             | Creates all SSAO textures (raw, blurred, scratch).                                                                                                                              |
-| `CreateCompositionTextures(w, h, sampleCount) (hdrView, hdrTex, msaaView, msaaTex, depthView, depthTex, error)`                                                             | Creates HDR, MSAA resolve, and depth textures for the composition pass.                                                                                                         |
+| `CreateSSAOTextures(w, h) (rawView, rawTex, blurredView, blurredTex, scratchView, scratchTex)`                                                                             | Creates all SSAO textures (raw, blurred, scratch).                                                                                                                              |
+| `CreateCompositionTextures(w, h, sampleCount) (hdrView, hdrTex, msaaView, msaaTex, depthView, depthTex)`                                                                    | Creates HDR, MSAA resolve, and depth textures for the composition pass.                                                                                                         |
 | `RegisterCompositionPipeline(p) error`                                                                                                                                      | Creates the full-screen composition render pipeline.                                                                                                                            |
-| `CreateSSRTextures(w, h) (ssrView, ssrTex, error)`                                                                                                                          | Creates the half-resolution RGBA16Float SSR result texture.                                                                                                                     |
-| `CreateHiZTextures(w, h) (hizView *wgpu.TextureView, hizTex *wgpu.Texture, mipReadViews []*wgpu.TextureView, mipStorageViews []*wgpu.TextureView, mipCount int, err error)` | Creates the R32Float Hi-Z depth pyramid with per-mip views.                                                                                                                     |
+| `CreateSSRTextures(w, h) (ssrView, ssrTex)`                                                                                                                                   | Creates the half-resolution RGBA16Float SSR result texture.                                                                                                                     |
+| `CreateHiZTextures(w, h) (hizView *wgpu.TextureView, hizTex *wgpu.Texture, mipReadViews []*wgpu.TextureView, mipStorageViews []*wgpu.TextureView, mipCount int)`           | Creates the R32Float Hi-Z depth pyramid with per-mip views.                                                                                                                     |
 | `CreateBloomTextures(w, h) (...views, mipCount, error)`                                                                                                                     | Creates two RGBA16Float mip chain textures (down chain + up chain) with per-mip read/storage views and a mip-0 up-chain view for the composition shader. Mip count capped at 6. |
-| `BeginHDRFrame(colorView, resolveView, depthView *wgpu.TextureView, sampleCount uint32) error`                                                                              | Begins a render pass targeting the offscreen HDR texture.                                                                                                                       |
+| `BeginHDRFrame(colorView, resolveView, depthView *wgpu.TextureView, sampleCount uint32)`                                                                                   | Begins a render pass targeting the offscreen HDR texture.                                                                                                                       |
 | `BeginCompositionFrame() error`                                                                                                                                             | Begins the composition tone-mapping frame                                                                                                                                       |
 | `BeginCompositionPass()`                                                                                                                                                    | Begins the composition draw pass                                                                                                                                                |
 | `CompositionDrawCall(pipelineKey string, bindGroups []bind_group_provider.BindGroupProvider) error`                                                                         | Issues a full-screen composition draw call                                                                                                                                      |
@@ -225,7 +227,7 @@ All tiles for one atlas share a single render pass. The pass is opened once with
 | `SampleCount() uint32`                        | Returns the current MSAA sample count.                                                                                                                                                                                                           |
 | `MaxTextureDimension2D() uint32`              | Returns the device maximum 2D texture dimension, raised to the adapter's reported limit when above the WebGPU default.                                                                                                                           |
 | `CurrentFrameSlot() int`                      | Returns the index of the frame slot currently being encoded (0 or 1).                                                                                                                                                                            |
-| `GPUTimings() map[string]float64`             | Always returns `nil`. GPU timestamp readback via `MapAsync` is permanently disabled due to a bug in the underlying wgpu fork. `WriteTimestamp` and `ResolveQuerySet` calls are retained (harmless) but the readback step is permanently omitted. |
+| `GPUTimings() map[string]float64`             | Always returns `nil`. GPU timestamp readback via `MapAsync` is permanently disabled due to a bug in the underlying wgpu fork. `ResolveQuerySet` is still called on the timestamp query set (harmless), but there is no `WriteTimestamp` call and the readback step is permanently omitted. |
 | `SyncGPUTimestamps()`                         | Retained for interface compatibility. Performs a frames-in-flight fence via `Device.Poll`; GPU timestamp readback via `MapAsync` is permanently disabled.                                                                                        |
 
 ### Display
@@ -311,7 +313,7 @@ The `gbuffer` package manages the multiple render target (MRT) textures written 
 | ---------------- | ------------------- | ------- | ---------------------------------------------------- |
 | `WithScreenSize` | `width, height int` | 0, 0    | Initial screen dimensions for G-Buffer texture alloc |
 
-### GBufferHandler Interface (22 methods)
+### Handler Interface (21 methods)
 
 | Method                                            | Description                                    |
 | ------------------------------------------------- | ---------------------------------------------- |
@@ -355,7 +357,7 @@ Embedded WGSL source: `GPUGBufferOutputSource` (`assets/gbuffer-output.wgsl`)
 | File                         | Contents                                                           |
 | ---------------------------- | ------------------------------------------------------------------ |
 | `gbuffer_handler.go`         | `GBufferHandler` interface                                         |
-| `gbuffer_handler_impl.go`    | Unexported `gBufferHandlerImpl` struct                             |
+| `gbuffer_handler_impl.go`    | Unexported `handlerImpl` struct                                   |
 | `gbuffer_handler_builder.go` | `GBufferHandlerOption` type, `WithScreenSize`, `NewGBufferHandler` |
 | `gpu_types.go`               | `GPUGBufferOutput` struct and embedded WGSL source                 |
 
@@ -369,4 +371,4 @@ Embedded WGSL source: `GPUGBufferOutputSource` (`assets/gbuffer-output.wgsl`)
 | `renderer_impl.go`         | Unexported `renderer` struct definition                                            |
 | `renderer_builder.go`      | `RendererBuilderOption` type, `With*` builder functions, `NewRenderer` constructor |
 | `renderer_backend.go`      | `RendererBackend` interface definition                                             |
-| `wgpu_renderer_backend.go` | `wgpuRendererBackend` implementation of `RendererBackend` using `oliverbestmann/webgpu`  |
+| `wgpu_renderer_backend.go` | `wgpuRendererBackendImpl` implementation of `RendererBackend` using `Carmen-Shannon/webgpu` |

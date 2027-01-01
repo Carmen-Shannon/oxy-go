@@ -124,6 +124,17 @@ type Pipeline interface {
 	//   - *wgpu.BlendState: the blend state for this pipeline, or nil if blending is not enabled
 	BlendState() *wgpu.BlendState
 
+	// BindGroupLayoutOverride returns the bind group layout descriptor override
+	// registered for the given group index, if one was provided.
+	//
+	// Parameters:
+	//   - group: the bind group index to look up
+	//
+	// Returns:
+	//   - wgpu.BindGroupLayoutDescriptor: the override descriptor
+	//   - bool: true when an override exists for the group
+	BindGroupLayoutOverride(group int) (wgpu.BindGroupLayoutDescriptor, bool)
+
 	// SetRenderPipeline sets the render pipeline
 	//
 	// Parameters:
@@ -175,6 +186,11 @@ func (p *pipeline) FrontFace() wgpu.FrontFace { return p.frontFace }
 func (p *pipeline) WriteMask() wgpu.ColorWriteMask { return p.writeMask }
 
 func (p *pipeline) BlendState() *wgpu.BlendState { return p.blendState }
+
+func (p *pipeline) BindGroupLayoutOverride(group int) (wgpu.BindGroupLayoutDescriptor, bool) {
+	desc, ok := p.bindGroupLayoutOverrides[group]
+	return desc, ok
+}
 
 func (p *pipeline) Shader(shaderType shader.ShaderType) shader.Shader {
 	switch shaderType {

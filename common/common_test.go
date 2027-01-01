@@ -262,6 +262,311 @@ func (suite *commonTest) TestMath() {
 	})
 }
 
+func (suite *commonTest) TestIdentity4() {
+	suite.Run("should produce ones on the diagonal and zeros elsewhere", func() {
+		m := Identity4()
+		for i := 0; i < 16; i++ {
+			if i%5 == 0 {
+				suite.Equal(float32(1), m[i])
+			} else {
+				suite.Equal(float32(0), m[i])
+			}
+		}
+	})
+}
+
+func (suite *commonTest) TestTransformPoint() {
+	suite.Run("should leave the point unchanged for an identity matrix", func() {
+		m := Identity4()
+		result := TransformPoint(m[:], [3]float32{1, 2, 3})
+		suite.Equal([3]float32{1, 2, 3}, result)
+	})
+
+	suite.Run("should apply translation from the fourth column", func() {
+		m := Identity4()
+		m[12], m[13], m[14] = 10, 20, 30
+		result := TransformPoint(m[:], [3]float32{1, 2, 3})
+		suite.Equal([3]float32{11, 22, 33}, result)
+	})
+
+	suite.Run("should apply rotation from the column vectors", func() {
+		m := []float32{
+			0, 1, 0, 0,
+			-1, 0, 0, 0,
+			0, 0, 1, 0,
+			0, 0, 0, 1,
+		}
+		result := TransformPoint(m, [3]float32{1, 0, 0})
+		suite.InDelta(float32(0), result[0], 1e-6)
+		suite.InDelta(float32(1), result[1], 1e-6)
+		suite.InDelta(float32(0), result[2], 1e-6)
+	})
+
+	suite.Run("should apply scale along the diagonal", func() {
+		m := [16]float32{2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 0, 0, 1}
+		result := TransformPoint(m[:], [3]float32{1, 2, 3})
+		suite.Equal([3]float32{2, 6, 12}, result)
+	})
+}
+
+func (suite *commonTest) TestOrtho() {
+	suite.Run("should produce the expected diagonal and depth terms for a symmetric frustum", func() {
+		out := make([]float32, 16)
+		Ortho(out, -1, 1, -1, 1, 0.1, 100.0)
+		suite.InDelta(float32(1), out[0], 1e-6)
+		suite.InDelta(float32(1), out[5], 1e-6)
+		suite.InDelta(float32(-1.0/99.9), out[10], 1e-6)
+		suite.InDelta(float32(0), out[12], 1e-6)
+		suite.InDelta(float32(0), out[13], 1e-6)
+		suite.InDelta(float32(-0.1/99.9), out[14], 1e-6)
+		suite.InDelta(float32(1), out[15], 1e-6)
+	})
+
+	suite.Run("should map near to zero and far to one in clip space", func() {
+		out := make([]float32, 16)
+		Ortho(out, -1, 1, -1, 1, 0.1, 100.0)
+		nearZ := out[10]*-0.1 + out[14]
+		farZ := out[10]*-100.0 + out[14]
+		suite.InDelta(float32(0), nearZ, 1e-6)
+		suite.InDelta(float32(1), farZ, 1e-6)
+	})
+
+	suite.Run("should produce non-zero translation terms for an asymmetric frustum", func() {
+		out := make([]float32, 16)
+		Ortho(out, 0, 10, 0, 5, 1, 50)
+		suite.InDelta(float32(-1), out[12], 1e-6)
+		suite.InDelta(float32(-1), out[13], 1e-6)
+	})
+}
+
+func (suite *commonTest) TestNormalize3() {
+	suite.Run("should return a zero vector for a zero-length input", func() {
+		result := Normalize3([3]float32{0, 0, 0})
+		suite.Equal([3]float32{0, 0, 0}, result)
+	})
+
+	suite.Run("should return a unit vector for a non-zero input", func() {
+		result := Normalize3([3]float32{3, 4, 0})
+		suite.InDelta(float32(3.0/5.0), result[0], 1e-6)
+		suite.InDelta(float32(4.0/5.0), result[1], 1e-6)
+		suite.InDelta(float32(0), result[2], 1e-6)
+	})
+
+	suite.Run("should return a unit vector for a negative axis input", func() {
+		result := Normalize3([3]float32{-1, 0, 0})
+		suite.Equal([3]float32{-1, 0, 0}, result)
+	})
+}
+
+func (suite *commonTest) TestAdd3() {
+	suite.Run("should add component-wise", func() {
+		result := Add3([3]float32{1, 2, 3}, [3]float32{4, 5, 6})
+		suite.Equal([3]float32{5, 7, 9}, result)
+	})
+}
+
+func (suite *commonTest) TestSub3() {
+	suite.Run("should subtract component-wise", func() {
+		result := Sub3([3]float32{1, 2, 3}, [3]float32{4, 5, 6})
+		suite.Equal([3]float32{-3, -3, -3}, result)
+	})
+}
+
+func (suite *commonTest) TestScale3() {
+	suite.Run("should scale component-wise", func() {
+		result := Scale3([3]float32{1, 2, 3}, 2)
+		suite.Equal([3]float32{2, 4, 6}, result)
+	})
+}
+
+func (suite *commonTest) TestNegate3() {
+	suite.Run("should negate each component", func() {
+		result := Negate3([3]float32{1, -2, 3})
+		suite.Equal([3]float32{-1, 2, -3}, result)
+	})
+}
+
+func (suite *commonTest) TestDot3() {
+	suite.Run("should compute the dot product", func() {
+		result := Dot3([3]float32{1, 2, 3}, [3]float32{4, 5, 6})
+		suite.Equal(float32(32), result)
+	})
+}
+
+func (suite *commonTest) TestCross3() {
+	suite.Run("should compute the cross product", func() {
+		result := Cross3([3]float32{1, 2, 3}, [3]float32{4, 5, 6})
+		suite.Equal([3]float32{-3, 6, -3}, result)
+	})
+}
+
+func (suite *commonTest) TestLength3() {
+	suite.Run("should return zero for the zero vector", func() {
+		result := Length3([3]float32{0, 0, 0})
+		suite.Equal(float32(0), result)
+	})
+
+	suite.Run("should return the euclidean length of a known vector", func() {
+		result := Length3([3]float32{3, 4, 0})
+		suite.InDelta(float32(5), result, 1e-6)
+	})
+}
+
+func (suite *commonTest) TestQuatToMat4() {
+	suite.Run("should map the identity quaternion to the identity matrix", func() {
+		m := QuatToMat4([4]float32{0, 0, 0, 1})
+		for i := 0; i < 16; i++ {
+			if i%5 == 0 {
+				suite.InDelta(float32(1), m[i], 1e-6)
+			} else {
+				suite.InDelta(float32(0), m[i], 1e-6)
+			}
+		}
+	})
+
+	suite.Run("should map a 90 degree rotation around Z to the expected matrix", func() {
+		m := QuatToMat4([4]float32{0, 0, 0.70710678, 0.70710678})
+		suite.InDelta(float32(0), m[0], 1e-6)
+		suite.InDelta(float32(1), m[1], 1e-6)
+		suite.InDelta(float32(0), m[2], 1e-6)
+		suite.InDelta(float32(-1), m[4], 1e-6)
+		suite.InDelta(float32(0), m[5], 1e-6)
+		suite.InDelta(float32(0), m[6], 1e-6)
+		suite.InDelta(float32(0), m[8], 1e-6)
+		suite.InDelta(float32(0), m[9], 1e-6)
+		suite.InDelta(float32(1), m[10], 1e-6)
+		suite.InDelta(float32(1), m[15], 1e-6)
+	})
+
+	suite.Run("should map a 90 degree rotation around Y to the expected matrix", func() {
+		m := QuatToMat4([4]float32{0, 0.70710678, 0, 0.70710678})
+		suite.InDelta(float32(0), m[0], 1e-6)
+		suite.InDelta(float32(0), m[1], 1e-6)
+		suite.InDelta(float32(-1), m[2], 1e-6)
+		suite.InDelta(float32(0), m[4], 1e-6)
+		suite.InDelta(float32(1), m[5], 1e-6)
+		suite.InDelta(float32(0), m[6], 1e-6)
+		suite.InDelta(float32(1), m[8], 1e-6)
+		suite.InDelta(float32(0), m[9], 1e-6)
+		suite.InDelta(float32(0), m[10], 1e-6)
+		suite.InDelta(float32(1), m[15], 1e-6)
+	})
+
+	suite.Run("should map a 180 degree rotation around Y to the expected matrix", func() {
+		m := QuatToMat4([4]float32{0, 1, 0, 0})
+		suite.InDelta(float32(-1), m[0], 1e-6)
+		suite.InDelta(float32(1), m[5], 1e-6)
+		suite.InDelta(float32(-1), m[10], 1e-6)
+		suite.InDelta(float32(1), m[15], 1e-6)
+	})
+}
+
+func (suite *commonTest) TestMat3ToQuat() {
+	suite.Run("should map the identity matrix to the identity quaternion", func() {
+		q := Mat3ToQuat([9]float32{1, 0, 0, 0, 1, 0, 0, 0, 1})
+		suite.InDelta(float32(0), q[0], 1e-6)
+		suite.InDelta(float32(0), q[1], 1e-6)
+		suite.InDelta(float32(0), q[2], 1e-6)
+		suite.InDelta(float32(1), q[3], 1e-6)
+	})
+
+	suite.Run("should map a 90 degree rotation around Z to the expected quaternion", func() {
+		q := Mat3ToQuat([9]float32{0, -1, 0, 1, 0, 0, 0, 0, 1})
+		suite.InDelta(float32(0), q[0], 1e-6)
+		suite.InDelta(float32(0), q[1], 1e-6)
+		suite.InDelta(float32(0.70710678), q[2], 1e-6)
+		suite.InDelta(float32(0.70710678), q[3], 1e-6)
+	})
+
+	suite.Run("should map a 90 degree rotation around X to the expected quaternion", func() {
+		q := Mat3ToQuat([9]float32{1, 0, 0, 0, 0, -1, 0, 1, 0})
+		suite.InDelta(float32(0.70710678), q[0], 1e-6)
+		suite.InDelta(float32(0), q[1], 1e-6)
+		suite.InDelta(float32(0), q[2], 1e-6)
+		suite.InDelta(float32(0.70710678), q[3], 1e-6)
+	})
+
+	suite.Run("should map a 180 degree rotation around Y to the expected quaternion", func() {
+		q := Mat3ToQuat([9]float32{-1, 0, 0, 0, 1, 0, 0, 0, -1})
+		suite.InDelta(float32(0), q[0], 1e-6)
+		suite.InDelta(float32(1), q[1], 1e-6)
+		suite.InDelta(float32(0), q[2], 1e-6)
+		suite.InDelta(float32(0), q[3], 1e-6)
+	})
+
+	suite.Run("should map a 180 degree rotation around X to the expected quaternion", func() {
+		q := Mat3ToQuat([9]float32{1, 0, 0, 0, -1, 0, 0, 0, -1})
+		suite.InDelta(float32(1), q[0], 1e-6)
+		suite.InDelta(float32(0), q[1], 1e-6)
+		suite.InDelta(float32(0), q[2], 1e-6)
+		suite.InDelta(float32(0), q[3], 1e-6)
+	})
+
+	suite.Run("should map a 180 degree rotation around Z to the expected quaternion", func() {
+		q := Mat3ToQuat([9]float32{-1, 0, 0, 0, -1, 0, 0, 0, 1})
+		suite.InDelta(float32(0), q[0], 1e-6)
+		suite.InDelta(float32(0), q[1], 1e-6)
+		suite.InDelta(float32(1), q[2], 1e-6)
+		suite.InDelta(float32(0), q[3], 1e-6)
+	})
+}
+
+func (suite *commonTest) TestEulerToQuaternion() {
+	suite.Run("zero angles returns identity quaternion", func() {
+		got := EulerToQuaternion([3]float32{0, 0, 0})
+		suite.InDelta(0.0, got[0], 1e-6)
+		suite.InDelta(0.0, got[1], 1e-6)
+		suite.InDelta(0.0, got[2], 1e-6)
+		suite.InDelta(1.0, got[3], 1e-6)
+	})
+
+	suite.Run("90 degrees around X", func() {
+		got := EulerToQuaternion([3]float32{math.Pi / 2, 0, 0})
+		suite.InDelta(math.Sqrt2/2, got[0], 1e-6)
+		suite.InDelta(0.0, got[1], 1e-6)
+		suite.InDelta(0.0, got[2], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
+	})
+
+	suite.Run("90 degrees around Y", func() {
+		got := EulerToQuaternion([3]float32{0, math.Pi / 2, 0})
+		suite.InDelta(0.0, got[0], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[1], 1e-6)
+		suite.InDelta(0.0, got[2], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
+	})
+
+	suite.Run("90 degrees around Z", func() {
+		got := EulerToQuaternion([3]float32{0, 0, math.Pi / 2})
+		suite.InDelta(0.0, got[0], 1e-6)
+		suite.InDelta(0.0, got[1], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[2], 1e-6)
+		suite.InDelta(math.Sqrt2/2, got[3], 1e-6)
+	})
+}
+
+func (suite *commonTest) TestTransformAABB() {
+	suite.Run("should translate without swapping for positive scale", func() {
+		mn, mx := TransformAABB([3]float32{-1, -1, -1}, [3]float32{1, 1, 1}, [3]float32{2, 3, 4}, [3]float32{2, 2, 2})
+		suite.InDelta(float32(0), mn[0], 1e-6)
+		suite.InDelta(float32(4), mx[0], 1e-6)
+		suite.InDelta(float32(1), mn[1], 1e-6)
+		suite.InDelta(float32(5), mx[1], 1e-6)
+		suite.InDelta(float32(2), mn[2], 1e-6)
+		suite.InDelta(float32(6), mx[2], 1e-6)
+	})
+
+	suite.Run("should swap min and max for negative scale", func() {
+		mn, mx := TransformAABB([3]float32{-1, -1, -1}, [3]float32{1, 1, 1}, [3]float32{0, 0, 0}, [3]float32{-2, -2, -2})
+		suite.InDelta(float32(-2), mn[0], 1e-6)
+		suite.InDelta(float32(2), mx[0], 1e-6)
+		suite.InDelta(float32(-2), mn[1], 1e-6)
+		suite.InDelta(float32(2), mx[1], 1e-6)
+		suite.InDelta(float32(-2), mn[2], 1e-6)
+		suite.InDelta(float32(2), mx[2], 1e-6)
+	})
+}
+
 func (suite *commonTest) TestTypes() {
 	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	img.SetRGBA(0, 0, color.RGBA{R: 255, G: 0, B: 128, A: 255})
@@ -410,5 +715,17 @@ func (suite *commonTest) TestUtils() {
 	suite.Run("should return the zero value if all values are zero", func() {
 		result := Coalesce(0, 0, 0)
 		suite.Equal(0, result)
+	})
+
+	suite.Run("should return a pointer to an int value", func() {
+		p := ToPtr(42)
+		suite.NotNil(p)
+		suite.Equal(42, *p)
+	})
+
+	suite.Run("should return a pointer to a string value", func() {
+		p := ToPtr("hello")
+		suite.NotNil(p)
+		suite.Equal("hello", *p)
 	})
 }

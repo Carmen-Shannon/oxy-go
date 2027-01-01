@@ -845,3 +845,78 @@ func (suite *newShaderTest) TestSplitFieldShader() {
 		suite.Equal(shader.ShaderTypeFragment, suite.splitFrag.ShaderType())
 	})
 }
+
+func (suite *newShaderTest) TestSourcePath() {
+	suite.Run("returns the recorded source path", func() {
+		suite.Equal(suite.vsPath, suite.vs.SourcePath())
+	})
+}
+
+func (suite *newShaderTest) TestInjections() {
+	suite.Run("returns nil for a nil injection map", func() {
+		s := shader.NewShader("no-inj", shader.ShaderTypeVertex, suite.vsPath)
+		suite.Nil(s.Injections())
+	})
+
+	suite.Run("returns a defensive copy", func() {
+		s := shader.NewShader("inj", shader.ShaderTypeVertex, suite.vsPath,
+			shader.WithInjections(map[string]string{"MAX_BONES": "64u"}),
+		)
+		got := s.Injections()
+		got["MAX_BONES"] = "32u"
+		suite.Equal(map[string]string{"MAX_BONES": "64u"}, s.Injections())
+	})
+}
+
+func (suite *newShaderTest) TestSnapshot() {
+	suite.Run("includes provenance fields and copied injections", func() {
+		tmp := suite.T().TempDir()
+		path := filepath.Join(tmp, "snapshot.wgsl")
+		src := "@compute @workgroup_size(64, 1, 1)\nfn cs_main() {}"
+		suite.Require().NoError(os.WriteFile(path, []byte(src), 0o644))
+
+		s := shader.NewShader("vs-key", shader.ShaderTypeCompute, path,
+			shader.WithInjections(map[string]string{"MAX_BONES": "64u"}),
+		)
+
+		snap := s.Snapshot()
+		suite.Equal("vs-key", snap["key"])
+		suite.Equal("compute", snap["type"])
+		suite.Equal(path, snap["sourcePath"])
+		suite.Equal("cs_main", snap["entryPoint"])
+		suite.Equal([3]uint32{64, 1, 1}, snap["workgroupSize"])
+		suite.Equal(map[string]string{"MAX_BONES": "64u"}, snap["injections"])
+	})
+
+	suite.Run("does not share the injection map with the shader", func() {
+		s := shader.NewShader("inj", shader.ShaderTypeVertex, suite.vsPath,
+			shader.WithInjections(map[string]string{"A": "1"}),
+		)
+		snap := s.Snapshot()
+		injections := snap["injections"].(map[string]string)
+		injections["A"] = "2"
+		suite.Equal(map[string]string{"A": "1"}, s.Snapshot()["injections"])
+	})
+}
+
+func (suite *newShaderTest) TestShaderTypeString() {
+	suite.Run("vertex type name", func() {
+		suite.Equal("vertex", suite.vs.Snapshot()["type"])
+	})
+
+	suite.Run("fragment type name", func() {
+		suite.Equal("fragment", suite.fs.Snapshot()["type"])
+	})
+
+	suite.Run("compute type name", func() {
+		suite.Equal("compute", suite.cs.Snapshot()["type"])
+	})
+
+	suite.Run("unknown type name", func() {
+		tmp := suite.T().TempDir()
+		path := filepath.Join(tmp, "unknown_type.wgsl")
+		suite.Require().NoError(os.WriteFile(path, []byte(fragmentWGSL), 0o644))
+		s := shader.NewShader("unknown-type", shader.ShaderType(99), path)
+		suite.Equal("unknown", s.Snapshot()["type"])
+	})
+}

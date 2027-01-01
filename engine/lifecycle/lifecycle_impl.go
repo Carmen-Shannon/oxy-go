@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+
+	"github.com/Carmen-Shannon/oxy-go/common"
 )
 
 type lifecycleImpl struct {
@@ -12,7 +14,7 @@ type lifecycleImpl struct {
 
 	state LifecycleState
 
-	toHooks, fromHooks map[LifecycleState][]*Hook
+	toHooks, fromHooks map[LifecycleState]*common.HandlerRegistry[Hook]
 }
 
 type lifecycleTransition struct {
@@ -62,15 +64,20 @@ func (l *lifecycleImpl) transitionTo(state LifecycleState) error {
 	}
 
 	l.hooksMu.Lock()
-	froms := append([]*Hook(nil), l.fromHooks[oldState]...)
+	fromRegistry := l.fromHooks[oldState]
 	l.hooksMu.Unlock()
 
+	var froms []Hook
+	if fromRegistry != nil {
+		froms = fromRegistry.Snapshot()
+	}
+
 	var errs []error
-	for _, hookPtr := range froms {
-		if hookPtr == nil || *hookPtr == nil {
+	for _, hook := range froms {
+		if hook == nil {
 			continue
 		}
-		if err := (*hookPtr)(); err != nil {
+		if err := hook(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -80,49 +87,22 @@ func (l *lifecycleImpl) transitionTo(state LifecycleState) error {
 	l.stateMu.Unlock()
 
 	l.hooksMu.Lock()
-	tos := append([]*Hook(nil), l.toHooks[state]...)
+	toRegistry := l.toHooks[state]
 	l.hooksMu.Unlock()
 
-	for _, hookPtr := range tos {
-		if hookPtr == nil || *hookPtr == nil {
+	var tos []Hook
+	if toRegistry != nil {
+		tos = toRegistry.Snapshot()
+	}
+
+	for _, hook := range tos {
+		if hook == nil {
 			continue
 		}
-		if err := (*hookPtr)(); err != nil {
+		if err := hook(); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
 	return errors.Join(errs...)
-}
-
-// removeHook removes a hook from the lifecycle's registered hooks for a given state and transition direction.
-//
-// Parameters:
-//   - state: the lifecycle state associated with the hook to be removed
-//   - hook: a pointer to the Hook function to be removed
-//   - to: a boolean indicating whether the hook is registered for transitions to the specified state
-//   - from: a boolean indicating whether the hook is registered for transitions from the specified state
-func (l *lifecycleImpl) removeHook(state LifecycleState, hook *Hook, to, from bool) {
-	l.hooksMu.Lock()
-	defer l.hooksMu.Unlock()
-	if to {
-		hooks := l.toHooks[state]
-		for i, h := range hooks {
-			if h == hook {
-				hooks[i] = hooks[len(hooks)-1]
-				l.toHooks[state] = hooks[:len(hooks)-1]
-				break
-			}
-		}
-	}
-	if from {
-		hooks := l.fromHooks[state]
-		for i, h := range hooks {
-			if h == hook {
-				hooks[i] = hooks[len(hooks)-1]
-				l.fromHooks[state] = hooks[:len(hooks)-1]
-				break
-			}
-		}
-	}
 }

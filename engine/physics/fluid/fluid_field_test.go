@@ -328,6 +328,75 @@ func (suite *fluidFieldTest) TestSanitizeInvalidInputs() {
 	})
 }
 
+func (suite *fluidFieldTest) TestSnapshot() {
+	suite.Run("defaults report no bathymetry or initial surface", func() {
+		ff := fluid.NewFluidField()
+		snap := ff.Snapshot()
+		suite.InDelta(float32(-500), snap["minX"].(float32), 1e-6)
+		suite.InDelta(float32(-500), snap["minZ"].(float32), 1e-6)
+		suite.InDelta(float32(500), snap["maxX"].(float32), 1e-6)
+		suite.InDelta(float32(500), snap["maxZ"].(float32), 1e-6)
+		suite.Equal(256, snap["cellsX"])
+		suite.Equal(256, snap["cellsZ"])
+		suite.Equal(128, snap["renderCellsX"])
+		suite.Equal(128, snap["renderCellsZ"])
+		suite.InDelta(float32(0), snap["bedHeight"].(float32), 1e-6)
+		suite.InDelta(float32(1), snap["initialLevel"].(float32), 1e-6)
+		suite.Equal([4]float32{0.1, 0.4, 0.75, 0.62}, snap["surfaceColor"])
+		suite.InDelta(float32(9.81), snap["gravity"].(float32), 1e-6)
+		suite.InDelta(float32(0.02), snap["damping"].(float32), 1e-6)
+		suite.InDelta(float32(0.001), snap["wetThreshold"].(float32), 1e-6)
+		suite.InDelta(float32(0.75), snap["shoreFadeDepth"].(float32), 1e-6)
+		suite.Equal(false, snap["hasBathymetry"])
+		suite.Equal(false, snap["hasInitialSurface"])
+	})
+
+	suite.Run("bathymetry and initial surface are reported when configured", func() {
+		ff := fluid.NewFluidField(
+			fluid.WithFluidFieldBathymetry(func(x, z float32) float32 { return -x }),
+			fluid.WithFluidFieldInitialSurface(func(x, z float32) float32 { return 2 }),
+		)
+		snap := ff.Snapshot()
+		suite.Equal(true, snap["hasBathymetry"])
+		suite.Equal(true, snap["hasInitialSurface"])
+	})
+
+	suite.Run("scalar config is reflected in the snapshot", func() {
+		ff := fluid.NewFluidField(
+			fluid.WithFluidFieldDomain(-10, -20, 30, 40),
+			fluid.WithFluidFieldCells(4, 8),
+			fluid.WithFluidFieldRenderCells(2, 4),
+			fluid.WithFluidFieldBedHeight(-2.5),
+			fluid.WithFluidFieldInitialLevel(3.5),
+			fluid.WithFluidFieldSurfaceColor([4]float32{0.11, 0.22, 0.33, 0.44}),
+			fluid.WithFluidFieldGravity(3.7),
+			fluid.WithFluidFieldDamping(0.25),
+			fluid.WithFluidFieldWetThreshold(0.75),
+			fluid.WithFluidFieldShoreFadeDepth(2.5),
+		)
+		snap := ff.Snapshot()
+		suite.InDelta(float32(-10), snap["minX"].(float32), 1e-6)
+		suite.InDelta(float32(-20), snap["minZ"].(float32), 1e-6)
+		suite.InDelta(float32(30), snap["maxX"].(float32), 1e-6)
+		suite.InDelta(float32(40), snap["maxZ"].(float32), 1e-6)
+		suite.Equal(4, snap["cellsX"])
+		suite.Equal(8, snap["cellsZ"])
+		suite.Equal(2, snap["renderCellsX"])
+		suite.Equal(4, snap["renderCellsZ"])
+		suite.Equal(3, snap["renderNodesX"])
+		suite.Equal(5, snap["renderNodesZ"])
+		suite.InDelta(float32(-2.5), snap["bedHeight"].(float32), 1e-6)
+		suite.InDelta(float32(3.5), snap["initialLevel"].(float32), 1e-6)
+		suite.Equal([4]float32{0.11, 0.22, 0.33, 0.44}, snap["surfaceColor"])
+		suite.InDelta(float32(3.7), snap["gravity"].(float32), 1e-6)
+		suite.InDelta(float32(0.25), snap["damping"].(float32), 1e-6)
+		suite.InDelta(float32(0.75), snap["wetThreshold"].(float32), 1e-6)
+		suite.InDelta(float32(2.5), snap["shoreFadeDepth"].(float32), 1e-6)
+		suite.Equal(false, snap["hasBathymetry"])
+		suite.Equal(false, snap["hasInitialSurface"])
+	})
+}
+
 func (suite *fluidFieldTest) TestBuffersAndBgp() {
 	ff := fluid.NewFluidField()
 

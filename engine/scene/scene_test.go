@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	camera_mocks "github.com/Carmen-Shannon/oxy-go/engine/camera/mocks"
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
+	collision_mocks "github.com/Carmen-Shannon/oxy-go/engine/collision/mocks"
 	game_object_mocks "github.com/Carmen-Shannon/oxy-go/engine/game_object/mocks"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
@@ -283,6 +285,25 @@ func (suite *sceneTest) TestPrepareCompute() {
 	})
 }
 
+func (suite *sceneTest) TestPrepareComputeCollisionHandler() {
+	suite.Run("invokes the handler prepare with nil physics", func() {
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().BindGroupProvider().Return(nil).Maybe()
+		cam.EXPECT().Update().Return().Once()
+		cam.EXPECT().ViewProjectionMatrix().Return([16]float32{}).Once()
+		cam.EXPECT().ProjectionMatrix().Return([16]float32{}).Once()
+		r := renderer_mocks.NewMockRenderer(suite.T())
+		r.EXPECT().SetInjections(mock.Anything).Return().Maybe()
+		r.EXPECT().CreateHiZTextures(mock.Anything, mock.Anything).Return(nil, nil, nil, nil, 0).Maybe()
+		handler := collision_mocks.NewMockCollision(suite.T())
+		handler.EXPECT().Prepare(mock.Anything, mock.Anything).Return().Once()
+		s := scene.NewScene("collision-prepare-test", cam, r, scene.WithCollisionHandler(handler))
+		suite.NotPanics(func() {
+			s.PrepareCompute(0.016)
+		})
+	})
+}
+
 func (suite *sceneTest) TestPrepareShadows() {
 	suite.Run("no-ops without panic when lighting not enabled", func() {
 		suite.NotPanics(func() {
@@ -394,6 +415,33 @@ func (suite *sceneTest) TestWithFluidHandler() {
 		r.EXPECT().CreateHiZTextures(mock.Anything, mock.Anything).Return(nil, nil, nil, nil, 0).Maybe()
 		s := scene.NewScene("fluid-nil-test", cam, r, scene.WithFluidHandler(nil))
 		suite.Nil(s.FluidHandler())
+	})
+}
+
+func (suite *sceneTest) TestWithCollisionHandler() {
+	suite.Run("attaches the handler to the scene", func() {
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().BindGroupProvider().Return(nil).Maybe()
+		r := renderer_mocks.NewMockRenderer(suite.T())
+		r.EXPECT().SetInjections(mock.Anything).Return().Maybe()
+		r.EXPECT().CreateHiZTextures(mock.Anything, mock.Anything).Return(nil, nil, nil, nil, 0).Maybe()
+		handler := collision.NewCollision()
+		s := scene.NewScene("collision-test", cam, r, scene.WithCollisionHandler(handler))
+		suite.Equal(handler, s.CollisionHandler())
+	})
+
+	suite.Run("default is nil when no option is given", func() {
+		suite.Nil(suite.scene.CollisionHandler())
+	})
+
+	suite.Run("nil handler leaves the handler nil", func() {
+		cam := camera_mocks.NewMockCamera(suite.T())
+		cam.EXPECT().BindGroupProvider().Return(nil).Maybe()
+		r := renderer_mocks.NewMockRenderer(suite.T())
+		r.EXPECT().SetInjections(mock.Anything).Return().Maybe()
+		r.EXPECT().CreateHiZTextures(mock.Anything, mock.Anything).Return(nil, nil, nil, nil, 0).Maybe()
+		s := scene.NewScene("collision-nil-test", cam, r, scene.WithCollisionHandler(nil))
+		suite.Nil(s.CollisionHandler())
 	})
 }
 

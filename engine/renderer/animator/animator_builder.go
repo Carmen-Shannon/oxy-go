@@ -26,7 +26,7 @@ func WithMaxInstances(maxInstances int) AnimatorBuilderOption {
 //
 // Parameters:
 //   - m: the Model to associate with this animator
-//   - boneBinding: the binding index for the bone data buffer in the compute shader
+//   - boneBinding: retained for interface compatibility; the bone binding used for staging is supplied to Flush
 //   - packedBinding: the binding index for the packed animation data buffer in the compute shader
 //
 // Returns:

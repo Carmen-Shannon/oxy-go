@@ -153,6 +153,34 @@ func (suite *windowTest) TestSetCallbacks() {
 		w.SetMouseMoveCallback(func(x, y int32) {})
 		suite.NotNil(w.onMouseMove)
 	})
+
+	suite.Run("SetCloseCallback sets onClose to non-nil", func() {
+		w := &window{}
+		w.SetCloseCallback(func() {})
+		suite.NotNil(w.onClose)
+	})
+
+	suite.Run("SetCloseCallback sets onClose to nil", func() {
+		w := &window{}
+		w.SetCloseCallback(func() {})
+		w.SetCloseCallback(nil)
+		suite.Nil(w.onClose)
+	})
+}
+
+func (suite *windowTest) TestNotifyClose() {
+	suite.Run("invokes the registered close callback exactly once", func() {
+		w := &window{}
+		called := 0
+		w.onClose = func() { called++ }
+		w.notifyClose()
+		suite.Equal(1, called)
+	})
+
+	suite.Run("does nothing when no close callback is registered", func() {
+		w := &window{}
+		suite.NotPanics(func() { w.notifyClose() })
+	})
 }
 
 func (suite *windowTest) TestWidth() {
@@ -274,5 +302,62 @@ func (suite *windowTest) TestProcessMessages() {
 		w.Delegate = w
 		w.onUpdate = nil
 		suite.NotPanics(func() { w.ProcessMessages() })
+	})
+}
+
+func (suite *windowTest) TestSnapshot() {
+	suite.Run("includes dimensions title and callback flags", func() {
+		w := &window{
+			title:             "hello",
+			width:             800,
+			height:            600,
+			initialWidth:      1024,
+			initialHeight:     768,
+			minWidth:          320,
+			minHeight:         240,
+			maxWidth:          1920,
+			maxHeight:         1080,
+			onUpdate:          func() {},
+			onResize:          func(width, height int) {},
+			onScroll:          func(delta float32) {},
+			onKeyDown:         func(keyCode uint32) {},
+			onKeyUp:           func(keyCode uint32) {},
+			onMiddleMouseDown: func(x, y int32) {},
+			onMiddleMouseUp:   func(x, y int32) {},
+			onMouseMove:       func(x, y int32) {},
+			onClose:           func() {},
+		}
+
+		snap := w.Snapshot()
+		suite.Equal("hello", snap["title"])
+		suite.Equal(800, snap["width"])
+		suite.Equal(600, snap["height"])
+		suite.Equal(1024, snap["initialWidth"])
+		suite.Equal(768, snap["initialHeight"])
+		suite.Equal(320, snap["minWidth"])
+		suite.Equal(240, snap["minHeight"])
+		suite.Equal(1920, snap["maxWidth"])
+		suite.Equal(1080, snap["maxHeight"])
+
+		callbacks := snap["callbacks"].(map[string]bool)
+		suite.Equal(true, callbacks["hasUpdateCallback"])
+		suite.Equal(true, callbacks["hasResizeCallback"])
+		suite.Equal(true, callbacks["hasScrollCallback"])
+		suite.Equal(true, callbacks["hasKeyDownCallback"])
+		suite.Equal(true, callbacks["hasKeyUpCallback"])
+		suite.Equal(true, callbacks["hasMiddleMouseDownCallback"])
+		suite.Equal(true, callbacks["hasMiddleMouseUpCallback"])
+		suite.Equal(true, callbacks["hasMouseMoveCallback"])
+		suite.Equal(true, callbacks["hasCloseCallback"])
+	})
+
+	suite.Run("excludes backend handles and reports unset callbacks as false", func() {
+		w := &window{backend: &fakeBackend{}}
+		snap := w.Snapshot()
+		suite.NotContains(snap, "backend")
+		callbacks := snap["callbacks"].(map[string]bool)
+		suite.Equal(false, callbacks["hasUpdateCallback"])
+		suite.Equal(false, callbacks["hasMouseMoveCallback"])
+		suite.Equal(false, callbacks["hasCloseCallback"])
 	})
 }

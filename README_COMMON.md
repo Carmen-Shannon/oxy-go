@@ -12,6 +12,7 @@ The `common` package provides shared types, math utilities, and constants used t
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `delegate.go`                           | Generic delegation interface and embeddable implementation for mock/test routing                                                |
 | `frustum.go`                            | View frustum representation and plane extraction for culling                                                                    |
+| `handler_registry.go`                   | Generic concurrency-safe registry of handler callbacks with pointer-identity removal                                            |
 | `key_codes.go`                          | Cross-platform virtual key codes matching GLFW                                                                                  |
 | `math.go`                               | 4×4 matrix math, projection, view, model transforms, and unsafe byte conversions                                                |
 | `readfile_native.go` / `readfile_js.go` | Platform file-read abstraction: `ReadFile` uses the native filesystem on desktop builds and the browser Fetch API under GOOS=js |
@@ -110,12 +111,33 @@ All matrix operations use **column-major** layout (OpenGL/WebGPU convention). Ma
 | Function             | Description                                                                                                       |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `Identity()`         | Resets a 4×4 slice to the identity matrix                                                                         |
+| `Identity4()`        | Returns a new 4×4 identity matrix (`[16]float32`)                                                                 |
 | `Mul4()`             | Multiplies two 4×4 matrices: `out = a * b`                                                                        |
+| `TransformPoint()`   | Transforms a point by a column-major 4×4 matrix (`w = 1`), returning `[3]float32`                                 |
 | `Perspective()`      | Builds a perspective projection matrix (WebGPU clip space `[0, 1]`)                                               |
+| `Ortho()`            | Builds a WebGPU orthographic projection matrix (column-major, clip Z ∈ `[0, 1]`)                                  |
 | `BuildModelMatrix()` | Constructs a model matrix from position, Euler rotation (Y×X×Z), and scale                                        |
 | `Invert4()`          | Computes the cofactor-based inverse of a 4×4 matrix; returns `false` if singular                                  |
 | `Invert3x3()`        | Computes the inverse of a 3×3 row-major matrix (`[9]float32`); returns the inverted array and `false` if singular |
 | `LookAt()`           | Builds a view matrix from eye position, target point, and up vector                                               |
+
+### Rotation & Vector Functions
+
+| Function              | Description                                                                                                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RotationBasis()`     | Builds the orthonormal rotation basis `[3][3]float32` from Euler angles (radians) using the same Y×X×Z convention as `BuildModelMatrix` (derived from its columns); basis row `i` is the world direction of local axis `i`. |
+| `EulerToQuaternion()` | Converts XYZ Euler angles (radians) to a unit quaternion `[4]float32` stored `[x, y, z, w]`, composed as Ry·Rx·Rz — matching `RotationBasis` / `BuildModelMatrix`. |
+| `QuatToMat4()`        | Converts an `[x, y, z, w]` quaternion to a column-major 4×4 rotation matrix                                                                                     |
+| `Mat3ToQuat()`        | Converts a row-major 3×3 rotation matrix (`[9]float32`) to a normalized `[x, y, z, w]` quaternion                                                               |
+| `Add3()`              | Component-wise sum of two `[3]float32` vectors.                                                                                                                 |
+| `Sub3()`              | Component-wise difference of two `[3]float32` vectors.                                                                                                          |
+| `Scale3()`            | Scales a `[3]float32` vector by a scalar.                                                                                                                       |
+| `Negate3()`           | Negates a `[3]float32` vector.                                                                                                                                  |
+| `Dot3()`              | Dot product of two `[3]float32` vectors.                                                                                                                        |
+| `Cross3()`            | Cross product of two `[3]float32` vectors.                                                                                                                      |
+| `Length3()`           | Euclidean length of a `[3]float32` vector.                                                                                                                      |
+| `Normalize3()`        | Unit-length version of a `[3]float32` vector; returns a zero vector when the input length is effectively zero.                                                  |
+| `TransformAABB()`     | Transforms a model-space AABB by `pos`/`scale`, swapping min/max per axis when the scale component is negative                                                  |
 
 ### Byte Conversion Functions
 
@@ -179,6 +201,31 @@ Plain structs used to shuttle data between the loader, material, and bind group 
 | ------------ | -------------------------------------------------------------------------- |
 | `Coalesce()` | Returns the first non-zero value from a variadic list of comparable values |
 | `ToPtr()`    | Returns a pointer to the given value of any type `T`                       |
+
+---
+
+## Handler Registry (`handler_registry.go`)
+
+A generic, concurrency-safe registry of handler callbacks. The zero value is ready to use; registration order is preserved and entries are removed by pointer identity.
+
+### Types
+
+| Type                 | Description                                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `HandlerRegistry[T]` | Concurrency-safe registry of handler callbacks; zero value ready to use; registration order preserved; entries removed by pointer identity |
+| `HandlerEntry[T]`    | Opaque handle returned by Add, used to remove a registered handler                                                                         |
+
+### Methods
+
+| Method                                                 | Description                                                                                                                                                               |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Add(fn T) *HandlerEntry[T]`                           | Appends fn in registration order and returns its entry handle                                                                                                             |
+| `Remove(entry *HandlerEntry[T]) (removed, empty bool)` | Removes by pointer identity; returns whether it was found and whether the registry is now empty; unknown or already-removed entries are a no-op returning `false, false`  |
+| `Len() int`                                            | Returns the number of registered handlers                                                                                                                                 |
+| `Snapshot() []T`                                       | Returns a copy of the handlers in registration order; safe to invoke without holding the registry lock; mutating the returned slice does not affect the registry          |
+| `Subscribe(fn T) func()`                               | Registers fn and returns an idempotent unsubscribe closure that removes the entry by pointer identity; no lock is held during handler invocation |
+
+`engine/collision`, `engine/physics`, and `engine/events.go` use `HandlerRegistry` for their overlap, collision, and engine event handlers.
 
 ---
 

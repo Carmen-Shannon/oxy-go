@@ -11,6 +11,7 @@ import (
 
 type gameObject struct {
 	id                    uint64
+	name                  string
 	enabled               atomic.Bool
 	ephemeral             bool
 	contactShadowExcluded bool

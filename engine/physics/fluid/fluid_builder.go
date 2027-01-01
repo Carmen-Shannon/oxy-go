@@ -1,6 +1,7 @@
 package fluid
 
 import (
+	"github.com/Carmen-Shannon/oxy-go/common"
 	"github.com/Carmen-Shannon/oxy-go/engine/model"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 )
@@ -289,7 +290,7 @@ func WithStaticCollider(mdl model.Model) FluidBuilderOption {
 	return func(f *fluidImpl) {
 		f.pendingStaticColliders = append(f.pendingStaticColliders, staticCollider{
 			mdl:         mdl,
-			modelMatrix: fluidIdentityMatrix(),
+			modelMatrix: common.Identity4(),
 		})
 	}
 }

@@ -5,14 +5,17 @@ import (
 	"math"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/Carmen-Shannon/oxy-go/engine/collision"
 	"github.com/Carmen-Shannon/oxy-go/engine/lifecycle"
 	"github.com/Carmen-Shannon/oxy-go/engine/physics"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/bind_group_provider"
 	"github.com/Carmen-Shannon/oxy-go/engine/renderer/shader"
+	"github.com/Carmen-Shannon/webgpu/wgpu"
 )
 
 type physicsTest struct {
@@ -210,6 +213,26 @@ func (suite *physicsTest) TestSetStagingBuffer() {
 	suite.Run("nil stays nil after SetStagingBuffer(nil)", func() {
 		suite.p.SetStagingBuffer(nil)
 		suite.Nil(suite.p.StagingBuffer())
+	})
+}
+
+func (suite *physicsTest) TestCollisionStagingBuffer() {
+	suite.Run("nil initially", func() {
+		suite.Nil(suite.p.CollisionStagingBuffer())
+	})
+}
+
+func (suite *physicsTest) TestSetCollisionStagingBuffer() {
+	suite.Run("set then get returns the buffer", func() {
+		buf := &wgpu.Buffer{}
+		suite.p.SetCollisionStagingBuffer(buf)
+		suite.Equal(buf, suite.p.CollisionStagingBuffer())
+	})
+
+	suite.Run("set nil clears", func() {
+		suite.p.SetCollisionStagingBuffer(&wgpu.Buffer{})
+		suite.p.SetCollisionStagingBuffer(nil)
+		suite.Nil(suite.p.CollisionStagingBuffer())
 	})
 }
 
@@ -663,6 +686,75 @@ func (suite *physicsTest) TestWithMaxMeshColliderWords() {
 	})
 }
 
+func (suite *physicsTest) TestWithMaxMeshColliders() {
+	suite.Run("default is 16", func() {
+		suite.Equal(16, physics.NewPhysics().MaxMeshColliders())
+	})
+
+	suite.Run("WithMaxMeshColliders(32) sets 32", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliders(32))
+		suite.Equal(32, p.MaxMeshColliders())
+	})
+
+	suite.Run("zero keeps the default", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliders(0))
+		suite.Equal(16, p.MaxMeshColliders())
+	})
+
+	suite.Run("negative keeps the default", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliders(-1))
+		suite.Equal(16, p.MaxMeshColliders())
+	})
+}
+
+func (suite *physicsTest) TestMaxMeshColliders() {
+	suite.Run("returns the default of 16", func() {
+		suite.Equal(16, suite.p.MaxMeshColliders())
+	})
+
+	suite.Run("returns the configured value", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliders(64))
+		suite.Equal(64, p.MaxMeshColliders())
+	})
+}
+
+func (suite *physicsTest) TestMaxMeshColliderOptionOrder() {
+	suite.Run("words then colliders clamps up to the derived header", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(64), physics.WithMaxMeshColliders(64))
+		suite.Equal(64, p.MaxMeshColliders())
+		suite.Equal(64*8, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("colliders then words clamps up to the derived header", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliders(64), physics.WithMaxMeshColliderWords(64))
+		suite.Equal(64, p.MaxMeshColliders())
+		suite.Equal(64*8, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("words above the derived header survive when colliders are applied after", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliderWords(1024), physics.WithMaxMeshColliders(64))
+		suite.Equal(1024, p.MaxMeshColliderWords())
+	})
+
+	suite.Run("words above the derived header survive when colliders are applied first", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliders(64), physics.WithMaxMeshColliderWords(1024))
+		suite.Equal(1024, p.MaxMeshColliderWords())
+	})
+}
+
+func (suite *physicsTest) TestSnapshot() {
+	suite.Run("includes maxMeshColliders with the default value", func() {
+		snap := suite.p.Snapshot()
+		suite.Equal(16, snap["maxMeshColliders"])
+	})
+
+	suite.Run("reflects WithMaxMeshColliders configuration", func() {
+		p := physics.NewPhysics(physics.WithMaxMeshColliders(32))
+		snap := p.Snapshot()
+		suite.Equal(32, snap["maxMeshColliders"])
+	})
+}
+
 func (suite *physicsTest) TestPrepareStep() {
 	suite.Run("with no bodies registered substeps are still computed", func() {
 		suite.p = physics.NewPhysics(physics.WithFixedDt(0.01), physics.WithMaxSubsteps(4))
@@ -759,9 +851,15 @@ func (suite *physicsTest) TestCollisionReactionShader() {
 	suite.Require().NotPanics(func() {
 		s = shader.NewShader("collision-reaction", shader.ShaderTypeCompute, path,
 			shader.WithInjections(map[string]string{
-				"empty_sentinel": "0xFFFFFFFFu",
-				"flag_kinematic": "4u",
-				"slots_per_cell": "16u",
+				"empty_sentinel":             "0xFFFFFFFFu",
+				"flag_kinematic":             "4u",
+				"slots_per_cell":             "16u",
+				"mesh_collider_desc_words":   "8u",
+				"bvh_node_words":             "8u",
+				"mesh_triangle_words":        "12u",
+				"flag_mesh_collider_static":  "1u",
+				"flag_mesh_collider_skinned": "2u",
+				"mesh_collider_owner_shift":  "8u",
 			}),
 		)
 	})
@@ -794,6 +892,659 @@ func (suite *physicsTest) TestCollisionReactionShader() {
 		suite.Contains(s.Source(), "var<storage, read> body_props: array<BodyProps>;")
 		suite.Contains(s.Source(), "struct BodyProps")
 	})
+
+	suite.Run("mesh collider owner shift inject key resolves to 8u", func() {
+		suite.Contains(s.Source(), "const MESH_COLLIDER_OWNER_SHIFT: u32 = 8u;")
+	})
+}
+
+// TestMeshColliderSkinShader loads and preprocesses the real mesh-collider-skin.wgsl
+// physics asset through shader.NewShader with the injection map the scene uses,
+// verifying the injected stride constants are emitted and no literal strides remain.
+func (suite *physicsTest) TestMeshColliderSkinShader() {
+	path := filepath.Join("assets", "mesh-collider-skin.wgsl")
+
+	var s shader.Shader
+	suite.Require().NotPanics(func() {
+		s = shader.NewShader("mesh-collider-skin", shader.ShaderTypeCompute, path,
+			shader.WithInjections(map[string]string{
+				"mesh_collider_desc_words":   "8u",
+				"mesh_triangle_words":        "12u",
+				"mesh_vertex_skin_words":     "12u",
+				"flag_mesh_collider_skinned": "2u",
+			}),
+		)
+	})
+
+	suite.Run("compute shader type and source are populated", func() {
+		suite.Equal(shader.ShaderTypeCompute, s.ShaderType())
+		suite.NotEmpty(s.Source())
+	})
+
+	suite.Run("injected stride constants replace literal index arithmetic", func() {
+		src := s.Source()
+		suite.Contains(src, "const MESH_COLLIDER_DESC_WORDS: u32 = 8u;")
+		suite.Contains(src, "const MESH_TRIANGLE_WORDS: u32 = 12u;")
+		suite.Contains(src, "const MESH_VERTEX_SKIN_WORDS: u32 = 12u;")
+		suite.Contains(src, "const FLAG_MESH_COLLIDER_SKINNED: u32 = 2u;")
+		suite.NotContains(src, "* 8u")
+		suite.NotContains(src, "* 12u")
+	})
+}
+
+// TestMeshColliderRefitShader loads and preprocesses the real mesh-collider-refit.wgsl
+// physics asset through shader.NewShader with the injection map the scene uses,
+// verifying the injected stride constants are emitted and no literal strides remain.
+func (suite *physicsTest) TestMeshColliderRefitShader() {
+	path := filepath.Join("assets", "mesh-collider-refit.wgsl")
+
+	var s shader.Shader
+	suite.Require().NotPanics(func() {
+		s = shader.NewShader("mesh-collider-refit", shader.ShaderTypeCompute, path,
+			shader.WithInjections(map[string]string{
+				"mesh_collider_desc_words":   "8u",
+				"bvh_node_words":             "8u",
+				"mesh_triangle_words":        "12u",
+				"flag_mesh_collider_skinned": "2u",
+			}),
+		)
+	})
+
+	suite.Run("compute shader type and source are populated", func() {
+		suite.Equal(shader.ShaderTypeCompute, s.ShaderType())
+		suite.NotEmpty(s.Source())
+	})
+
+	suite.Run("injected stride constants replace literal index arithmetic", func() {
+		src := s.Source()
+		suite.Contains(src, "const MESH_COLLIDER_DESC_WORDS: u32 = 8u;")
+		suite.Contains(src, "const BVH_NODE_WORDS: u32 = 8u;")
+		suite.Contains(src, "const MESH_TRIANGLE_WORDS: u32 = 12u;")
+		suite.Contains(src, "const FLAG_MESH_COLLIDER_SKINNED: u32 = 2u;")
+		suite.NotContains(src, "* 8u")
+		suite.NotContains(src, "* 12u")
+	})
+}
+
+func (suite *physicsTest) TestProcessCollisionReadback() {
+	suite.Run("decodes deduped sorted events keeping max depth", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(9, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		records := []physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.1, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+			{BodyA: 1, BodyB: 0, Depth: 0.3, Point: [3]float32{2, 2, 2}, Normal: [3]float32{0, 1, 0}},
+			{BodyA: 2, BodyB: 0, Depth: 0.2, Point: [3]float32{3, 3, 3}, Normal: [3]float32{1, 0, 0}},
+		}
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+
+		events := suite.p.TakeCollisionEvents()
+		suite.Len(events, 2)
+		suite.Equal(uint64(5), events[0].ObjectA)
+		suite.Equal(uint64(7), events[0].ObjectB)
+		suite.Equal(uint64(5), events[1].ObjectA)
+		suite.Equal(uint64(9), events[1].ObjectB)
+		suite.InDelta(float64(0.3), float64(events[0].Depth), 1e-6)
+		suite.InDelta(float64(2), float64(events[0].Point[0]), 1e-6)
+		suite.InDelta(float64(0), float64(events[0].Normal[0]), 1e-6)
+		suite.InDelta(float64(1), float64(events[0].Normal[1]), 1e-6)
+		suite.InDelta(float64(0), float64(events[0].Normal[2]), 1e-6)
+		suite.InDelta(float64(0.2), float64(events[1].Depth), 1e-6)
+	})
+
+	suite.Run("TakeCollisionEvents drains once then returns nil", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		records := []physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.1, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+		first := suite.p.TakeCollisionEvents()
+		suite.Len(first, 1)
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+}
+
+func (suite *physicsTest) TestOnCollisionEvent() {
+	suite.Run("enter fires on the first contact record", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		suite.Len(got, 1)
+		suite.Equal(collision.EventPhaseEnter, got[0].Phase)
+		suite.Equal(uint64(5), got[0].Event.ObjectA)
+		suite.Equal(uint64(7), got[0].Event.ObjectB)
+		suite.InDelta(float64(0.5), float64(got[0].Event.Depth), 1e-6)
+	})
+
+	suite.Run("self-pair records are dropped without a notification", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 0, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		suite.Empty(got)
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("no stay notification on a repeated identical readback", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		records := makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		})
+		suite.p.ProcessCollisionReadback(records)
+		suite.p.ProcessCollisionReadback(records)
+
+		suite.Len(got, 1)
+		suite.Equal(collision.EventPhaseEnter, got[0].Phase)
+	})
+
+	suite.Run("exit fires on a valid zero count readback with the previous event payload", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+		suite.p.ProcessCollisionReadback(make([]byte, 16))
+
+		suite.Len(got, 2)
+		suite.Equal(collision.EventPhaseExit, got[1].Phase)
+		suite.Equal(uint64(5), got[1].Event.ObjectA)
+		suite.Equal(uint64(7), got[1].Event.ObjectB)
+		suite.InDelta(float64(0.5), float64(got[1].Event.Depth), 1e-6)
+	})
+
+	suite.Run("truncated readback leaves previous state intact so no exit fires", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+		suite.p.ProcessCollisionReadback(make([]byte, 15))
+
+		suite.Len(got, 1)
+		suite.Equal(collision.EventPhaseEnter, got[0].Phase)
+
+		suite.p.ProcessCollisionReadback(make([]byte, 16))
+		suite.Len(got, 2)
+		suite.Equal(collision.EventPhaseExit, got[1].Phase)
+	})
+
+	suite.Run("pair is normalized so object a is always less than or equal to object b", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 1, BodyB: 0, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		suite.Len(got, 1)
+		suite.Equal(uint64(5), got[0].Event.ObjectA)
+		suite.Equal(uint64(7), got[0].Event.ObjectB)
+	})
+
+	suite.Run("multiple handlers run in registration order", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var order []int
+		suite.p.OnCollisionEvent(func(collision.CollisionNotification) { order = append(order, 1) })
+		suite.p.OnCollisionEvent(func(collision.CollisionNotification) { order = append(order, 2) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		suite.Equal([]int{1, 2}, order)
+	})
+
+	suite.Run("unsubscribe is idempotent", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		calls := 0
+		unsub := suite.p.OnCollisionEvent(func(collision.CollisionNotification) { calls++ })
+		unsub()
+		unsub()
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		suite.Equal(0, calls)
+	})
+
+	suite.Run("unsubscribing from inside a handler is safe and effective", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		calls := 0
+		var unsub func()
+		unsub = suite.p.OnCollisionEvent(func(collision.CollisionNotification) {
+			calls++
+			unsub()
+		})
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+		suite.Equal(1, calls)
+
+		suite.p.ProcessCollisionReadback(make([]byte, 16))
+		suite.Equal(1, calls)
+	})
+
+	suite.Run("a handler may call take collision events without deadlocking", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		suite.p.OnCollisionEvent(func(collision.CollisionNotification) {
+			suite.p.TakeCollisionEvents()
+		})
+
+		suite.NotPanics(func() {
+			suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+				{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+			}))
+		})
+	})
+
+	suite.Run("take collision events behaviour is unchanged with handlers registered", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		suite.p.OnCollisionEvent(func(collision.CollisionNotification) {})
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		events := suite.p.TakeCollisionEvents()
+		suite.Len(events, 1)
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("exit fires before enter when a frame drops one pair and adds another", func() {
+		suite.p.RegisterBody(10, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(20, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(30, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(40, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(50, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(60, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+			{BodyA: 2, BodyB: 3, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+			{BodyA: 4, BodyB: 5, Depth: 0.25, Point: [3]float32{2, 2, 2}, Normal: [3]float32{0, 1, 0}},
+		}))
+
+		suite.Len(got, 2)
+		suite.Equal(collision.EventPhaseExit, got[0].Phase)
+		suite.Equal(uint64(30), got[0].Event.ObjectA)
+		suite.Equal(uint64(40), got[0].Event.ObjectB)
+		suite.Equal(collision.EventPhaseEnter, got[1].Phase)
+		suite.Equal(uint64(50), got[1].Event.ObjectA)
+		suite.Equal(uint64(60), got[1].Event.ObjectB)
+	})
+
+	suite.Run("multiple exits and enters in one frame are each sorted by object a then object b", func() {
+		suite.p.RegisterBody(10, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(20, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(30, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(40, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(50, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(60, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(70, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(80, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 6, BodyB: 7, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+			{BodyA: 2, BodyB: 3, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 4, BodyB: 5, Depth: 0.25, Point: [3]float32{2, 2, 2}, Normal: [3]float32{0, 1, 0}},
+			{BodyA: 0, BodyB: 1, Depth: 0.25, Point: [3]float32{2, 2, 2}, Normal: [3]float32{0, 1, 0}},
+		}))
+
+		suite.Len(got, 4)
+		suite.Equal(collision.EventPhaseExit, got[0].Phase)
+		suite.Equal(uint64(30), got[0].Event.ObjectA)
+		suite.Equal(uint64(40), got[0].Event.ObjectB)
+		suite.Equal(collision.EventPhaseExit, got[1].Phase)
+		suite.Equal(uint64(70), got[1].Event.ObjectA)
+		suite.Equal(uint64(80), got[1].Event.ObjectB)
+		suite.Equal(collision.EventPhaseEnter, got[2].Phase)
+		suite.Equal(uint64(10), got[2].Event.ObjectA)
+		suite.Equal(uint64(20), got[2].Event.ObjectB)
+		suite.Equal(collision.EventPhaseEnter, got[3].Phase)
+		suite.Equal(uint64(50), got[3].Event.ObjectA)
+		suite.Equal(uint64(60), got[3].Event.ObjectB)
+	})
+}
+
+func (suite *physicsTest) TestProcessCollisionReadbackTruncationGuard() {
+	suite.Run("truncated readback suppresses exits and carries missing pairs forward", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(9, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(11, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+
+		data := makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 2, BodyB: 3, Depth: 0.25, Point: [3]float32{2, 2, 2}, Normal: [3]float32{0, 1, 0}},
+		})
+		binary.LittleEndian.PutUint32(data[0:4], 100)
+		suite.p.ProcessCollisionReadback(data)
+
+		suite.Len(got, 2)
+		suite.Equal(collision.EventPhaseEnter, got[1].Phase)
+		suite.Equal(uint64(9), got[1].Event.ObjectA)
+		suite.Equal(uint64(11), got[1].Event.ObjectB)
+
+		suite.p.ProcessCollisionReadback(make([]byte, 16))
+
+		suite.Len(got, 4)
+		suite.Equal(collision.EventPhaseExit, got[2].Phase)
+		suite.Equal(uint64(5), got[2].Event.ObjectA)
+		suite.Equal(uint64(7), got[2].Event.ObjectB)
+		suite.Equal(collision.EventPhaseExit, got[3].Phase)
+		suite.Equal(uint64(9), got[3].Event.ObjectA)
+		suite.Equal(uint64(11), got[3].Event.ObjectB)
+	})
+
+	suite.Run("non-truncated zero count readback still emits exits", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}))
+		suite.p.ProcessCollisionReadback(make([]byte, 16))
+
+		suite.Len(got, 2)
+		suite.Equal(collision.EventPhaseEnter, got[0].Phase)
+		suite.Equal(collision.EventPhaseExit, got[1].Phase)
+		suite.Equal(uint64(5), got[1].Event.ObjectA)
+		suite.Equal(uint64(7), got[1].Event.ObjectB)
+	})
+}
+
+func (suite *physicsTest) TestProcessCollisionReadbackExitSortTieBreak() {
+	suite.Run("exits sharing the same object a are ordered by object b", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(9, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		var got []collision.CollisionNotification
+		suite.p.OnCollisionEvent(func(n collision.CollisionNotification) { got = append(got, n) })
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+			{BodyA: 0, BodyB: 2, Depth: 0.25, Point: [3]float32{2, 2, 2}, Normal: [3]float32{0, 1, 0}},
+		}))
+
+		suite.p.ProcessCollisionReadback(make([]byte, 16))
+
+		suite.Len(got, 4)
+		suite.Equal(collision.EventPhaseExit, got[2].Phase)
+		suite.Equal(uint64(5), got[2].Event.ObjectA)
+		suite.Equal(uint64(7), got[2].Event.ObjectB)
+		suite.Equal(collision.EventPhaseExit, got[3].Phase)
+		suite.Equal(uint64(5), got[3].Event.ObjectA)
+		suite.Equal(uint64(9), got[3].Event.ObjectB)
+	})
+}
+
+func (suite *physicsTest) TestProcessCollisionReadbackDropsOldest() {
+	suite.Run("queue bounded to cap keeps newest events and drops oldest", func() {
+		const bodyCount = 46
+		for i := 0; i < bodyCount; i++ {
+			suite.p.RegisterBody(uint64(i+1), [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		}
+
+		const cap = 1024
+		records := make([]physics.GPUContact, 0, cap+1)
+		for a := 0; a < bodyCount; a++ {
+			for b := a + 1; b < bodyCount; b++ {
+				records = append(records, physics.GPUContact{
+					BodyA:  uint32(a),
+					BodyB:  uint32(b),
+					Depth:  0.1,
+					Point:  [3]float32{1, 1, 1},
+					Normal: [3]float32{0, 0, 1},
+				})
+				if len(records) > cap {
+					break
+				}
+			}
+			if len(records) > cap {
+				break
+			}
+		}
+		suite.Len(records, cap+1)
+
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+
+		events := suite.p.TakeCollisionEvents()
+		suite.Len(events, cap)
+		suite.Equal(uint64(1), events[0].ObjectA)
+		suite.Equal(uint64(3), events[0].ObjectB)
+
+		droppedPairPresent := false
+		for _, ev := range events {
+			if ev.ObjectA == 1 && ev.ObjectB == 2 {
+				droppedPairPresent = true
+			}
+		}
+		suite.False(droppedPairPresent)
+
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+}
+
+func (suite *physicsTest) TestProcessCollisionReadbackInvalidInput() {
+	suite.Run("empty data produces no events", func() {
+		suite.NotPanics(func() { suite.p.ProcessCollisionReadback(nil) })
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("data shorter than the 16 byte header produces no events", func() {
+		suite.NotPanics(func() { suite.p.ProcessCollisionReadback(make([]byte, 15)) })
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("header count exceeding available records clamps without panic", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		data := makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		})
+		binary.LittleEndian.PutUint32(data[0:4], 100)
+		suite.NotPanics(func() { suite.p.ProcessCollisionReadback(data) })
+		events := suite.p.TakeCollisionEvents()
+		suite.Len(events, 1)
+	})
+
+	suite.Run("slot pointing at removed body is skipped", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RemoveBody(5)
+
+		records := []physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("out of range slot is skipped", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		records := []physics.GPUContact{
+			{BodyA: 0, BodyB: 42, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("header count zero produces no events", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.NotPanics(func() { suite.p.ProcessCollisionReadback(make([]byte, 16)) })
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+
+	suite.Run("header count exceeding capacity clamps to capacity", func() {
+		p := physics.NewPhysics(physics.WithCollisionRecordCapacity(1))
+		p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		data := makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+			{BodyA: 0, BodyB: 1, Depth: 0.25, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		})
+		suite.NotPanics(func() { p.ProcessCollisionReadback(data) })
+		suite.Len(p.TakeCollisionEvents(), 1)
+	})
+
+	suite.Run("slot with object ID zero is skipped", func() {
+		suite.p.RegisterBody(0, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		records := []physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+		suite.Nil(suite.p.TakeCollisionEvents())
+	})
+}
+
+func (suite *physicsTest) TestProcessCollisionReadbackSlotReuse() {
+	suite.Run("reused slot reports the new object ID", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RemoveBody(5)
+		suite.p.RegisterBody(11, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+
+		records := []physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.25, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		}
+		suite.p.ProcessCollisionReadback(makeCollisionReadbackBuf(records))
+		events := suite.p.TakeCollisionEvents()
+		suite.Len(events, 1)
+		suite.Equal(uint64(7), events[0].ObjectA)
+		suite.Equal(uint64(11), events[0].ObjectB)
+	})
+}
+
+func (suite *physicsTest) TestCollisionRecordCapacity() {
+	suite.Run("defaults to 65536", func() {
+		suite.Equal(65536, suite.p.CollisionRecordCapacity())
+	})
+
+	suite.Run("WithCollisionRecordCapacity positive value sets capacity", func() {
+		p := physics.NewPhysics(physics.WithCollisionRecordCapacity(1024))
+		suite.Equal(1024, p.CollisionRecordCapacity())
+	})
+
+	suite.Run("WithCollisionRecordCapacity zero keeps default", func() {
+		p := physics.NewPhysics(physics.WithCollisionRecordCapacity(0))
+		suite.Equal(65536, p.CollisionRecordCapacity())
+	})
+
+	suite.Run("WithCollisionRecordCapacity negative keeps default", func() {
+		p := physics.NewPhysics(physics.WithCollisionRecordCapacity(-1))
+		suite.Equal(65536, p.CollisionRecordCapacity())
+	})
+}
+
+func (suite *physicsTest) TestReadbackFlagFlow() {
+	suite.Run("RequestReadback consumed once then flag clears", func() {
+		suite.p.RequestReadback()
+		suite.True(suite.p.ConsumeReadbackRequest())
+		suite.True(suite.p.ReadbackPending())
+		suite.False(suite.p.ConsumeReadbackRequest())
+	})
+
+	suite.Run("ClearReadbackPending clears pending flag", func() {
+		suite.p.RequestReadback()
+		suite.p.ConsumeReadbackRequest()
+		suite.True(suite.p.ReadbackPending())
+		suite.p.ClearReadbackPending()
+		suite.False(suite.p.ReadbackPending())
+	})
+}
+
+func (suite *physicsTest) TestProcessCollisionReadbackConcurrent() {
+	suite.Run("concurrent ProcessCollisionReadback and TakeCollisionEvents are race free", func() {
+		suite.p.RegisterBody(5, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		suite.p.RegisterBody(7, [3]float32{}, [3]float32{}, physics.NewRigidBody(), 0)
+		data := makeCollisionReadbackBuf([]physics.GPUContact{
+			{BodyA: 0, BodyB: 1, Depth: 0.5, Point: [3]float32{1, 1, 1}, Normal: [3]float32{0, 0, 1}},
+		})
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				suite.p.ProcessCollisionReadback(data)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				suite.p.TakeCollisionEvents()
+			}
+		}()
+		wg.Wait()
+	})
 }
 
 // bindingWrites filters staged buffer writes to those targeting the given binding,
@@ -825,4 +1576,25 @@ func declTypeArg(decl *shader.Annotation) shader.AnnotationArg {
 		return shader.AnnotationArg(strings.TrimSuffix(stripped, ">"))
 	}
 	return shader.AnnotationArg(typeArg)
+}
+
+// makeCollisionReadbackBuf builds a collision staging readback payload: a 16-byte
+// header whose first 4 bytes hold the u32 record count, followed by the supplied
+// GPUContact records laid out at their 48-byte stride.
+func makeCollisionReadbackBuf(records []physics.GPUContact) []byte {
+	data := make([]byte, 16+len(records)*48)
+	binary.LittleEndian.PutUint32(data[0:4], uint32(len(records)))
+	for i, rec := range records {
+		base := 16 + i*48
+		binary.LittleEndian.PutUint32(data[base:base+4], rec.BodyA)
+		binary.LittleEndian.PutUint32(data[base+4:base+8], rec.BodyB)
+		binary.LittleEndian.PutUint32(data[base+8:base+12], math.Float32bits(rec.Depth))
+		binary.LittleEndian.PutUint32(data[base+16:base+20], math.Float32bits(rec.Point[0]))
+		binary.LittleEndian.PutUint32(data[base+20:base+24], math.Float32bits(rec.Point[1]))
+		binary.LittleEndian.PutUint32(data[base+24:base+28], math.Float32bits(rec.Point[2]))
+		binary.LittleEndian.PutUint32(data[base+32:base+36], math.Float32bits(rec.Normal[0]))
+		binary.LittleEndian.PutUint32(data[base+36:base+40], math.Float32bits(rec.Normal[1]))
+		binary.LittleEndian.PutUint32(data[base+40:base+44], math.Float32bits(rec.Normal[2]))
+	}
+	return data
 }

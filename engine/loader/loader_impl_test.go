@@ -217,6 +217,9 @@ func (suite *loaderImplTest) TestLoad() {
 		suite.NoError(err)
 		suite.NotNil(result)
 		suite.NotNil(suite.l.modelCache["fox.gltf"])
+		suite.Equal("fox.gltf", result.SourcePath())
+		suite.Equal(model.SourceLoadModeSingle, result.SourceLoadMode())
+		suite.Equal(0, result.SourceGroup())
 	})
 }
 
@@ -243,6 +246,9 @@ func (suite *loaderImplTest) TestLoadAll() {
 		result, err := suite.l.LoadAll("model.gltf")
 		suite.NoError(err)
 		suite.Len(result, 1)
+		suite.Equal("model.gltf", result[0].SourcePath())
+		suite.Equal(model.SourceLoadModeGrouped, result[0].SourceLoadMode())
+		suite.Equal(0, result[0].SourceGroup())
 	})
 
 	suite.Run("multi-material model returns one entry per unique material", func() {
@@ -257,13 +263,17 @@ func (suite *loaderImplTest) TestLoadAll() {
 		result, err := suite.l.LoadAll("model.gltf")
 		suite.NoError(err)
 		suite.Len(result, 2)
+		suite.Equal("model.gltf", result[0].SourcePath())
+		suite.Equal(model.SourceLoadModeGrouped, result[0].SourceLoadMode())
+		suite.Equal(model.SourceLoadModeGrouped, result[1].SourceLoadMode())
+		suite.Equal(0, result[0].SourceGroup())
+		suite.Equal(1, result[1].SourceGroup())
 	})
 }
 
 func (suite *loaderImplTest) TestImportedToModels() {
 	suite.Run("empty meshes returns empty slice", func() {
-		result, err := suite.l.importedToModels(&model.ImportedModel{Name: "empty"})
-		suite.NoError(err)
+		result := suite.l.importedToModels(&model.ImportedModel{Name: "empty"})
 		suite.Len(result, 0)
 	})
 
@@ -276,8 +286,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			},
 			Materials: []common.ImportedMaterial{{Name: "mat0"}},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 1)
 		suite.Equal(2, result[0].IndexCount())
 	})
@@ -291,8 +300,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			},
 			Materials: []common.ImportedMaterial{{Name: "mat0"}, {Name: "mat1"}},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 2)
 	})
 
@@ -304,8 +312,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			},
 			Skeleton: &model.Skeleton{Bones: []model.Bone{{Name: "root"}}},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 1)
 		suite.True(result[0].Skinned())
 	})
@@ -317,8 +324,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 				{Vertices: []model.GPUSkinnedVertex{{}}, Indices: []uint32{0}, MaterialIndex: 0},
 			},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 1)
 		suite.False(result[0].Skinned())
 	})
@@ -332,8 +338,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			Materials: []common.ImportedMaterial{},
 		}
 		suite.NotPanics(func() {
-			result, err := suite.l.importedToModels(imported)
-			suite.NoError(err)
+			result := suite.l.importedToModels(imported)
 			suite.Len(result, 1)
 		})
 	})
@@ -359,8 +364,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			},
 			Materials: []common.ImportedMaterial{{Name: "mat0"}},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 1)
 		suite.Equal([3]float32{-5, -2, -3}, result[0].BoundingMin())
 		suite.Equal([3]float32{2, 6, 4}, result[0].BoundingMax())
@@ -380,8 +384,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			},
 			Materials: []common.ImportedMaterial{{Name: "mat0"}},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 1)
 		suite.Equal([3]float32{}, result[0].BoundingMin())
 		suite.Equal([3]float32{}, result[0].BoundingMax())
@@ -396,8 +399,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			},
 			Materials: []common.ImportedMaterial{{Name: "mat0"}},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 1)
 		suite.Greater(result[0].LODCount(), 1)
 	})
@@ -414,8 +416,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			},
 			Materials: []common.ImportedMaterial{{Name: "mat0"}},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 1)
 		suite.Greater(result[0].LODCount(), 1)
 	})
@@ -429,8 +430,7 @@ func (suite *loaderImplTest) TestImportedToModels() {
 			},
 			Materials: []common.ImportedMaterial{{Name: "mat0"}},
 		}
-		result, err := suite.l.importedToModels(imported)
-		suite.NoError(err)
+		result := suite.l.importedToModels(imported)
 		suite.Len(result, 1)
 		suite.Equal(1, result[0].LODCount())
 	})

@@ -25,6 +25,12 @@ type Window interface {
 	//   - callback: function to call (or nil to disable)
 	SetUpdateCallback(callback func())
 
+	// SetCloseCallback sets the function called when a window close is requested.
+	//
+	// Parameters:
+	//   - callback: function to call (or nil to disable)
+	SetCloseCallback(callback func())
+
 	// SetResizeCallback sets the function called when the window is resized.
 	//
 	// Parameters:
@@ -102,6 +108,14 @@ type Window interface {
 	// Returns:
 	//   - int: height in pixels
 	Height() int
+
+	// Snapshot returns a JSON-ready map capturing the window's configuration and
+	// callback registration state. The platform backend, surface descriptor, and
+	// callback functions are intentionally excluded.
+	//
+	// Returns:
+	//   - map[string]any: the JSON-ready window snapshot map
+	Snapshot() map[string]any
 }
 
 var _ Window = &window{}
@@ -140,6 +154,10 @@ func (w *window) SetMiddleMouseDownCallback(callback func(x, y int32)) {
 	w.onMiddleMouseDown = callback
 }
 
+func (w *window) SetCloseCallback(callback func()) {
+	w.onClose = callback
+}
+
 func (w *window) ProcessMessages() {
 	for w.Delegate.IsRunning() {
 		if !w.backend.processMessages() {
@@ -149,5 +167,32 @@ func (w *window) ProcessMessages() {
 			w.onUpdate()
 		}
 		runtime.Gosched()
+	}
+}
+
+func (w *window) Snapshot() map[string]any {
+	callbacks := map[string]bool{
+		"hasUpdateCallback":          w.onUpdate != nil,
+		"hasResizeCallback":          w.onResize != nil,
+		"hasScrollCallback":          w.onScroll != nil,
+		"hasKeyDownCallback":         w.onKeyDown != nil,
+		"hasKeyUpCallback":           w.onKeyUp != nil,
+		"hasMiddleMouseDownCallback": w.onMiddleMouseDown != nil,
+		"hasMiddleMouseUpCallback":   w.onMiddleMouseUp != nil,
+		"hasMouseMoveCallback":       w.onMouseMove != nil,
+		"hasCloseCallback":           w.onClose != nil,
+	}
+
+	return map[string]any{
+		"title":         w.title,
+		"width":         w.width,
+		"height":        w.height,
+		"initialWidth":  w.initialWidth,
+		"initialHeight": w.initialHeight,
+		"minWidth":      w.minWidth,
+		"minHeight":     w.minHeight,
+		"maxWidth":      w.maxWidth,
+		"maxHeight":     w.maxHeight,
+		"callbacks":     callbacks,
 	}
 }

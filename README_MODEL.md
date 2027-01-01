@@ -39,7 +39,7 @@ The model system is the bridge between file import and GPU rendering. It stores:
 3. **Animations** — `AnimationClip` objects containing per-bone keyframe channels (translation, rotation, scale).
 4. **Materials** — Both raw `ImportedMaterial` data (from the loader) and GPU-configured `material.Material` instances (for draw calls).
 
-The `Model` interface exposes all of these through a read-heavy API with selective setters for fields that change after construction (render materials, effect provider, compute pipeline key).
+The `Model` interface exposes all of these through a read-heavy API with selective setters for fields that change after construction (source metadata, mesh data, render materials, effect provider, compute pipeline key, and shadow settings).
 
 ---
 
@@ -270,6 +270,8 @@ GPU-aligned vertex for static (non-skinned) meshes. Size: **64 bytes**.
 
 Methods: `Size() int`, `Marshal() []byte`
 
+Stride constant: `StaticVertexStride = 64` (equals `GPUVertex.Size()`).
+
 ### GPUSkinnedVertex
 
 Extends `GPUVertex` with bone skinning data. Size: **96 bytes** (64 base + 32 skinning).
@@ -281,6 +283,8 @@ Extends `GPUVertex` with bone skinning data. Size: **96 bytes** (64 base + 32 sk
 | `BoneWeights` | `[4]float32` | 80     | 16 bytes | Blend weights (must sum to 1.0)      |
 
 Methods: `Size() int`, `Marshal() []byte`
+
+Stride constant: `SkinnedVertexStride = 96` (equals `GPUSkinnedVertex.Size()`).
 
 ### GPUModelData
 
@@ -354,7 +358,8 @@ obj := game_object.NewGameObject(
 
 | File               | Contents                                                                                                                       |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `model.go`         | `Model` interface, `ShadowCullMode` constants, and exported method implementations                                             |
+| `model.go`         | `Model` interface and exported method implementations                                                                           |
+| `model_types.go`   | `Transform`, `Bone`, `Skeleton`, animation and import types, `ShadowCullMode` and `SourceLoadMode` constants                   |
 | `model_impl.go`    | Unexported `model` struct definition                                                                                           |
 | `model_builder.go` | `ModelBuilderOption` type, all `With*` builder functions, `NewModel` constructor                                               |
 | `gpu_types.go`     | `GPUVertex`, `GPUSkinnedVertex`, `GPUModelData` structs with `Size()`/`Marshal()`, WGSL embed sources, `ComputeBoundingRadius` |

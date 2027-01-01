@@ -229,3 +229,62 @@ func (suite *cameraTest) TestSetBindGroupProvider() {
 		suite.Equal(newBGP, suite.camera.BindGroupProvider())
 	})
 }
+
+func (suite *cameraTest) TestSnapshot() {
+	suite.Run("includes perspective settings and controller parameters", func() {
+		ctrl := camera_mocks.NewMockCameraController(suite.T())
+		ctrl.EXPECT().Position().Return(float32(1), float32(2), float32(3)).Maybe()
+		ctrl.EXPECT().Target().Return(float32(4), float32(5), float32(6)).Maybe()
+		ctrl.EXPECT().Radius().Return(float32(7)).Maybe()
+		ctrl.EXPECT().Azimuth().Return(float32(0.5)).Maybe()
+		ctrl.EXPECT().Elevation().Return(float32(0.25)).Maybe()
+		ctrl.EXPECT().MinRadius().Return(float32(1)).Maybe()
+		ctrl.EXPECT().MaxRadius().Return(float32(100)).Maybe()
+		ctrl.EXPECT().MinElevation().Return(float32(-0.9)).Maybe()
+		ctrl.EXPECT().MaxElevation().Return(float32(1.5)).Maybe()
+		ctrl.EXPECT().OrbitSpeed().Return(float32(2)).Maybe()
+		ctrl.EXPECT().MouseSensitivity().Return(float32(0.1)).Maybe()
+		ctrl.EXPECT().ZoomSpeed().Return(float32(0.2)).Maybe()
+		ctrl.EXPECT().PanSpeed().Return(float32(0.3)).Maybe()
+
+		c := camera.NewCamera(
+			camera.WithUp(0, 1, 0),
+			camera.WithFov(float32(math.Pi/3)),
+			camera.WithAspect(1.777),
+			camera.WithNear(0.05),
+			camera.WithFar(500),
+			camera.WithController(ctrl),
+		)
+
+		snap := c.Snapshot()
+		suite.Equal([3]float32{0, 1, 0}, snap["up"])
+		suite.InDelta(float32(math.Pi/3), snap["fov"].(float32), 1e-6)
+		suite.InDelta(float32(1.777), snap["aspect"].(float32), 1e-6)
+		suite.InDelta(float32(0.05), snap["near"].(float32), 1e-6)
+		suite.InDelta(float32(500), snap["far"].(float32), 1e-6)
+		suite.Equal([3]float32{1, 2, 3}, snap["position"])
+		suite.Equal([3]float32{4, 5, 6}, snap["target"])
+
+		controller := snap["controller"].(map[string]any)
+		suite.InDelta(float32(7), controller["radius"].(float32), 1e-6)
+		suite.InDelta(float32(0.5), controller["azimuth"].(float32), 1e-6)
+		suite.InDelta(float32(0.25), controller["elevation"].(float32), 1e-6)
+		suite.Equal([3]float32{4, 5, 6}, controller["target"])
+		suite.InDelta(float32(1), controller["minRadius"].(float32), 1e-6)
+		suite.InDelta(float32(100), controller["maxRadius"].(float32), 1e-6)
+		suite.InDelta(float32(-0.9), controller["minElevation"].(float32), 1e-6)
+		suite.InDelta(float32(1.5), controller["maxElevation"].(float32), 1e-6)
+		suite.InDelta(float32(2), controller["orbitSpeed"].(float32), 1e-6)
+		suite.InDelta(float32(0.1), controller["mouseSensitivity"].(float32), 1e-6)
+		suite.InDelta(float32(0.2), controller["zoomSpeed"].(float32), 1e-6)
+		suite.InDelta(float32(0.3), controller["panSpeed"].(float32), 1e-6)
+	})
+
+	suite.Run("omits controller when none is attached", func() {
+		c := camera.NewCamera()
+		snap := c.Snapshot()
+		suite.NotContains(snap, "controller")
+		suite.Equal([3]float32{}, snap["position"])
+		suite.Equal([3]float32{}, snap["target"])
+	})
+}
